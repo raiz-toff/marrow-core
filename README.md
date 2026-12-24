@@ -53,6 +53,13 @@ npm run lint:css && npm run typecheck && npm test && npm run build
 - `web/` — CAD-blueprint React Host Shell, 6 schema-driven views, and `marrow.ui.sdk/v1` sandbox hosts.
 - `docs/architecture/` — Ratified [Constitution](docs/architecture/constitution.md), [Architecture](docs/architecture/ARCHITECTURE.md), [Design System](docs/architecture/DESIGN.md), [Data Model](docs/architecture/data-model.md), ADRs, and contracts.
 
+## Documentation
+
+- [Quickstart](docs/quickstart.md) — Boot PostgreSQL 18, mint a PASETO `v4.public` token, run `marrow serve`, and merge a Branch.
+- [Schema Packs, UI Extensions & Overlays](docs/guides/packs-and-plugins.md) — Author `marrow.pack/v1` packs, 1:1 Sidecar Aspects, Tier A/B plugins, and `ui/{theme,views}.yaml`.
+- [CLI, HTTP API & MCP Reference](docs/reference/cli-and-api.md) — Complete CLI flags, `/v1/*` endpoints, redaction rules, and the 13-tool `/mcp` surface.
+- [Architecture & ADRs](docs/architecture/ARCHITECTURE.md) — Modular monolith DAG, [Constitution](docs/architecture/constitution.md), [Design System](docs/architecture/DESIGN.md), and [Data Model](docs/architecture/data-model.md).
+
 ## License
 
 Licensed under the [Apache License, Version 2.0](LICENSE).
