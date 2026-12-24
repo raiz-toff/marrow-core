@@ -1,0 +1,13 @@
+api_version: marrow.migration/v1
+pack_id: net.core
+from_version: "1.0.0"
+to_version: "2.0.0"
+signature:
+  alg: ed25519
+  key_id: "org:neteng/signing-key-2026"
+  digest: "sha256:c41c8049e0e7aba3a8a9cad0bc50cfc0ac562a88507448b302013ee844a18a09"
+  sig: "6C5iAVdB7EAtjKV+yW9UgVSBamvaXdmbKGNOCr38h7tnsgdb8K+wuGGXw5KDRALMMiuEDo8G4et1RAH017GnCQ=="
+rules:
+  - { target: "Endpoint.mtu", plane: intended, op: set_default_if_null, value: 1500 }
+  - { target: "Endpoint.mtu", plane: intended, op: clamp_range, min: 1500, max: 9000 }
+  - { target: "RelationKind.uplink", op: reject_on_cycle }
