@@ -58,6 +58,7 @@ npm run lint:css && npm run typecheck && npm test && npm run build
 - [Quickstart](docs/quickstart.md) — Boot PostgreSQL 18, mint a PASETO `v4.public` token, run `marrow serve`, and merge a Branch.
 - [Schema Packs, UI Extensions & Overlays](docs/guides/packs-and-plugins.md) — Author `marrow.pack/v1` packs, 1:1 Sidecar Aspects, Tier A/B plugins, and `ui/{theme,views}.yaml`.
 - [CLI, HTTP API & MCP Reference](docs/reference/cli-and-api.md) — Complete CLI flags, `/v1/*` endpoints, redaction rules, and the 13-tool `/mcp` surface.
+- [Milestones & Roadmap](docs/milestones.md) — Verified `M0`–`M5` engineering slices and `M6`–`M8` path to `v1.0` GA.
 - [Architecture & ADRs](docs/architecture/ARCHITECTURE.md) — Modular monolith DAG, [Constitution](docs/architecture/constitution.md), [Design System](docs/architecture/DESIGN.md), and [Data Model](docs/architecture/data-model.md).
 
 ## License

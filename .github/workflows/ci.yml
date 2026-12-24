@@ -1,0 +1,129 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  web:
+    name: Web Host Shell (Stylelint, TypeScript, Vitest & Bundle Sync)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install exact locked dependencies
+        run: npm ci
+
+      - name: Stylelint Jail check
+        run: npm run lint:css
+
+      - name: TypeScript strict typecheck
+        run: npm run typecheck
+
+      - name: Vitest + axe-core + designParity suite
+        run: npm test
+
+      - name: Build embedded static bundle and verify sync
+        run: |
+          npm run build
+          test ! -d ../internal/api/static/utils
+          test ! -d ../internal/api/static/helpers
+          DRIFT="$(git status --porcelain ../internal/api/static/)"
+          if [ -n "$DRIFT" ]; then
+            echo "Embedded static assets in internal/api/static/ are out of sync with web/src/:"
+            echo "$DRIFT"
+            echo "Run 'cd web && npm run build' and commit the updated bundle."
+            exit 1
+          fi
+
+  go-pg18:
+    name: Go Governance, Static/CVE Gates & PostgreSQL 18 -race
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: marrow
+          POSTGRES_PASSWORD: ci_pg18_test_pw_9x2
+          POSTGRES_DB: marrow
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd="pg_isready -U marrow -d marrow"
+          --health-interval=2s
+          --health-timeout=3s
+          --health-retries=15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go from go.mod
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Verify gofmt formatting
+        run: |
+          UNFORMATTED="$(gofmt -l .)"
+          if [ -n "$UNFORMATTED" ]; then
+            echo "Unformatted Go files:"
+            echo "$UNFORMATTED"
+            exit 1
+          fi
+
+      - name: Architectural governance gate (GOV-01..GOV-11)
+        run: go run ./tools/repocheck --root . --docs-root docs/architecture --json
+
+      - name: Go vet & staticcheck
+        run: |
+          go vet ./...
+          go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+
+      - name: Go vulnerability scan (govulncheck)
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.2.0 ./...
+
+      - name: Offline Go unit suite
+        run: go test -count=1 ./...
+
+      - name: Full race-enabled suite on live PostgreSQL 18
+        env:
+          MARROW_TEST_PG_DSN: "postgres://marrow:ci_pg18_test_pw_9x2@127.0.0.1:5432/marrow?sslmode=disable"
+        run: go test -race -count=1 ./...
+
+      - name: CLI binary & Schema Pack / UI Plugin smoke check
+        env:
+          DSN: "postgres://marrow:ci_pg18_test_pw_9x2@127.0.0.1:5432/marrow?sslmode=disable"
+        run: |
+          TMP_CI="$(mktemp -d)"
+          trap 'rm -rf "$TMP_CI"' EXIT
+          go build -o "$TMP_CI/marrow" ./cmd/marrow
+          "$TMP_CI/marrow" repo check --root . --docs-root docs/architecture --json
+          "$TMP_CI/marrow" init pack ci.smoke --out "$TMP_CI/pack" --json
+          "$TMP_CI/marrow" pack lint --json "$TMP_CI/pack"
+          "$TMP_CI/marrow" pack test --dsn "$DSN" --json "$TMP_CI/pack"
+          "$TMP_CI/marrow" init plugin org/ci-worker --tier=worker --out "$TMP_CI/worker" --json
+          "$TMP_CI/marrow" plugin verify --json "$TMP_CI/worker"
+          "$TMP_CI/marrow" init plugin org/ci-view --tier=webview --out "$TMP_CI/webview" --json
+          "$TMP_CI/marrow" plugin verify --json "$TMP_CI/webview"
