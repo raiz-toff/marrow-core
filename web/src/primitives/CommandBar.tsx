@@ -1,0 +1,205 @@
+import React from "react";
+import "../styles/primitives.css";
+
+export interface CommandItem {
+  id: string;
+  group: "Navigation" | "Schema Kinds" | "Branches";
+  label: string;
+  meta?: string;
+  shortcut?: string;
+  onSelect: () => void;
+}
+
+export interface CommandBarProps {
+  open: boolean;
+  items: ReadonlyArray<CommandItem>;
+  onClose: () => void;
+  placeholder?: string;
+}
+
+const GROUP_ORDER: ReadonlyArray<CommandItem["group"]> = [
+  "Navigation",
+  "Schema Kinds",
+  "Branches",
+];
+
+export function CommandBar({
+  open,
+  items,
+  onClose,
+  placeholder = "Filter Schema Kinds, Branches, and views",
+}: CommandBarProps): React.JSX.Element | null {
+  const titleId = React.useId();
+  const inputId = React.useId();
+  const [query, setQuery] = React.useState("");
+  const [activeIndex, setActiveIndex] = React.useState(0);
+
+  React.useEffect(() => {
+    if (!open) {
+      setQuery("");
+      setActiveIndex(0);
+    }
+  }, [open]);
+
+  if (!open) {
+    return null;
+  }
+
+  const normalized = query.trim().toLowerCase();
+  const filtered = items.filter((item) => {
+    if (!normalized) {
+      return true;
+    }
+    return (
+      item.label.toLowerCase().includes(normalized) ||
+      item.group.toLowerCase().includes(normalized) ||
+      (item.meta ? item.meta.toLowerCase().includes(normalized) : false)
+    );
+  });
+
+  const grouped: Array<{
+    group: CommandItem["group"];
+    entries: Array<{ item: CommandItem; flatIndex: number }>;
+  }> = [];
+  const orderedFlat: CommandItem[] = [];
+
+  for (const groupName of GROUP_ORDER) {
+    const groupItems = filtered.filter((item) => item.group === groupName);
+    if (groupItems.length === 0) {
+      continue;
+    }
+    const entries: Array<{ item: CommandItem; flatIndex: number }> = [];
+    for (const item of groupItems) {
+      entries.push({ item, flatIndex: orderedFlat.length });
+      orderedFlat.push(item);
+    }
+    grouped.push({ group: groupName, entries });
+  }
+
+  const clampedIndex =
+    orderedFlat.length === 0
+      ? 0
+      : Math.min(activeIndex, orderedFlat.length - 1);
+
+  return (
+    <div className="marrow-command-backdrop" onClick={onClose}>
+      <div
+        className="marrow-command-bar"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        onClick={(event) => event.stopPropagation()}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            event.stopPropagation();
+            onClose();
+          }
+        }}
+      >
+        <h2 id={titleId} className="marrow-sr-only">
+          Command palette
+        </h2>
+        <div className="marrow-command-bar__search">
+          <label htmlFor={inputId} className="marrow-sr-only">
+            Filter commands
+          </label>
+          <input
+            id={inputId}
+            type="text"
+            className="marrow-command-bar__input"
+            value={query}
+            placeholder={placeholder}
+            autoFocus
+            onChange={(event) => {
+              setQuery(event.target.value);
+              setActiveIndex(0);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "ArrowDown") {
+                event.preventDefault();
+                if (orderedFlat.length > 0) {
+                  setActiveIndex((clampedIndex + 1) % orderedFlat.length);
+                }
+              } else if (event.key === "ArrowUp") {
+                event.preventDefault();
+                if (orderedFlat.length > 0) {
+                  setActiveIndex(
+                    (clampedIndex - 1 + orderedFlat.length) % orderedFlat.length,
+                  );
+                }
+              } else if (event.key === "Enter") {
+                const target = orderedFlat[clampedIndex];
+                if (target) {
+                  event.preventDefault();
+                  target.onSelect();
+                  onClose();
+                }
+              }
+            }}
+          />
+        </div>
+        <div className="marrow-command-bar__groups">
+          {grouped.length === 0 ? (
+            <div className="marrow-command-bar__empty" role="status">
+              No matching commands exist. Change the filter query.
+            </div>
+          ) : (
+            grouped.map(({ group, entries }) => {
+              const groupHeadingId = `${titleId}-${group.replace(/\s+/g, "-").toLowerCase()}`;
+              return (
+                <section
+                  key={group}
+                  className="marrow-command-bar__group"
+                  aria-labelledby={groupHeadingId}
+                >
+                  <h3
+                    id={groupHeadingId}
+                    className="marrow-command-bar__group-title"
+                  >
+                    {group}
+                  </h3>
+                  <ul className="marrow-command-bar__list">
+                    {entries.map(({ item, flatIndex }) => {
+                      const isActive = flatIndex === clampedIndex;
+                      return (
+                        <li key={item.id}>
+                          <button
+                            type="button"
+                            className={
+                              isActive
+                                ? "marrow-command-bar__item marrow-command-bar__item--active"
+                                : "marrow-command-bar__item"
+                            }
+                            onMouseEnter={() => setActiveIndex(flatIndex)}
+                            onClick={() => {
+                              item.onSelect();
+                              onClose();
+                            }}
+                          >
+                            <span className="marrow-command-bar__item-main">
+                              <span>{item.label}</span>
+                              {item.meta ? (
+                                <span className="marrow-command-bar__meta marrow-mono">
+                                  {item.meta}
+                                </span>
+                              ) : null}
+                            </span>
+                            {item.shortcut ? (
+                              <kbd className="marrow-command-bar__shortcut marrow-mono">
+                                {item.shortcut}
+                              </kbd>
+                            ) : null}
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </section>
+              );
+            })
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
