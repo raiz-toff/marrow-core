@@ -9,15 +9,16 @@ import {
 } from "@marrow/ui-primitives";
 import { allocatePool, commitMutations, createBranch } from "../api/client";
 import { MarrowApiError } from "../api/errors";
-import type {
-  BranchRecord,
-  ConstraintDescriptor,
-  EntityMutationInput,
-  EntityRecord,
-  FieldDescriptor,
-  KindDescriptor,
-  PrincipalSummary,
-  RejectedFieldOwnership,
+import {
+  MARROW_LOCAL_OWNER,
+  type BranchRecord,
+  type ConstraintDescriptor,
+  type EntityMutationInput,
+  type EntityRecord,
+  type FieldDescriptor,
+  type KindDescriptor,
+  type PrincipalSummary,
+  type RejectedFieldOwnership,
 } from "../api/types";
 import "../styles/views.css";
 import { generateUuidV7, isValidSecretRefUri } from "./schemaHints";
@@ -29,6 +30,7 @@ export interface TypedFormDrawerProps {
   existingEntity: EntityRecord | null;
   lockedJoinField?: { field: string; entityId: string } | null;
   principal?: PrincipalSummary;
+  onRequestCutover?: (entity: EntityRecord, fromPrincipal: string) => void;
   onClose: () => void;
   onCommitted: (targetBranchId: number) => void;
 }
@@ -188,6 +190,7 @@ export function TypedFormDrawer({
   existingEntity,
   lockedJoinField,
   principal,
+  onRequestCutover,
   onClose,
   onCommitted,
 }: TypedFormDrawerProps): React.JSX.Element | null {
@@ -280,15 +283,27 @@ export function TypedFormDrawer({
 
   const isFieldOwnerLocked = (field: FieldDescriptor): string | null => {
     const managedOwner = existingEntity?.managed_fields?.[field.name];
-    if (
-      typeof managedOwner === "string" &&
-      managedOwner.trim().length > 0 &&
-      managedOwner !== principal?.principal_id
-    ) {
-      return managedOwner;
+    if (typeof managedOwner === "string") {
+      const trimmedOwner = managedOwner.trim();
+      if (
+        trimmedOwner.length > 0 &&
+        trimmedOwner !== MARROW_LOCAL_OWNER &&
+        trimmedOwner !== principal?.principal_id
+      ) {
+        return trimmedOwner;
+      }
     }
     return null;
   };
+
+  const lockedExternalOwners = editableFields
+    .map((field) => isFieldOwnerLocked(field))
+    .filter((owner): owner is string => owner !== null);
+  const firstExternalOwner = lockedExternalOwners[0] ?? null;
+  const allFieldsExternallyLocked =
+    Boolean(existingEntity) &&
+    editableFields.length > 0 &&
+    lockedExternalOwners.length === editableFields.length;
 
   const isFieldJoinLocked = (field: FieldDescriptor): boolean =>
     Boolean(lockedJoinField && lockedJoinField.field === field.name);
@@ -368,6 +383,9 @@ export function TypedFormDrawer({
     event: React.FormEvent<HTMLFormElement>,
   ): Promise<void> => {
     event.preventDefault();
+    if (allFieldsExternallyLocked) {
+      return;
+    }
     setLocalFieldErrors({});
     setWitnessError(null);
 
@@ -510,6 +528,25 @@ export function TypedFormDrawer({
               Branch main rejects direct writes. Submitting creates a staging
               Branch automatically.
             </span>
+          </div>
+        ) : null}
+
+        {allFieldsExternallyLocked && existingEntity && firstExternalOwner ? (
+          <div className="marrow-view-banner" role="status">
+            <span className="marrow-muted-meta">
+              {`External owner ${firstExternalOwner} locks all Intended fields on this Entity. Cut over ownership to edit.`}
+            </span>
+            {onRequestCutover ? (
+              <Button
+                variant="secondary"
+                compact
+                onClick={() =>
+                  onRequestCutover(existingEntity, firstExternalOwner)
+                }
+              >
+                Cut Over Ownership
+              </Button>
+            ) : null}
           </div>
         ) : null}
 
@@ -755,7 +792,11 @@ export function TypedFormDrawer({
           <Button variant="secondary" onClick={onClose} disabled={submitting}>
             Cancel
           </Button>
-          <Button variant="primary" type="submit" disabled={submitting}>
+          <Button
+            variant="primary"
+            type="submit"
+            disabled={submitting || allFieldsExternallyLocked}
+          >
             {submitting
               ? "Committing..."
               : branch.branch_id === 0

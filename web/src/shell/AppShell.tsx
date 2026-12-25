@@ -62,6 +62,10 @@ import { BranchDiffView } from "../views/BranchDiffView";
 import { DriftInboxView } from "../views/DriftInboxView";
 import { EntityDetailView } from "../views/EntityDetailView";
 import { ListView } from "../views/ListView";
+import {
+  OwnershipCutoverDrawer,
+  formatOwnershipCutoverSummary,
+} from "../views/OwnershipCutoverDrawer";
 import { ProvenanceRevertDrawer } from "../views/ProvenanceRevertDrawer";
 import { RelationInspectorView } from "../views/RelationInspectorView";
 import { TypedFormDrawer } from "../views/TypedFormDrawer";
@@ -99,6 +103,13 @@ interface BlueprintDrawerState {
   open: boolean;
   rootKindId: string;
   blueprintId?: string;
+}
+
+interface OwnershipCutoverDrawerState {
+  kind: KindDescriptor;
+  targetEntity: EntityRecord | null;
+  equalsFilters?: Readonly<Record<string, string | number | boolean>>;
+  initialFromPrincipal?: string;
 }
 
 interface RailKindEntry {
@@ -615,6 +626,8 @@ function ShellWorkspace({
     });
   const [adoptDriftRecords, setAdoptDriftRecords] =
     useState<ReadonlyArray<DriftRecord> | null>(null);
+  const [cutoverDrawerState, setCutoverDrawerState] =
+    useState<OwnershipCutoverDrawerState | null>(null);
   const [provenanceOpen, setProvenanceOpen] = useState<boolean>(
     () => store.getSnapshot().query.drawer === "provenance",
   );
@@ -623,6 +636,10 @@ function ShellWorkspace({
 
   const [commandBarOpen, setCommandBarOpen] = useState<boolean>(false);
   const [bannerError, setBannerError] = useState<{
+    code: string;
+    message: string;
+  } | null>(null);
+  const [bannerNotice, setBannerNotice] = useState<{
     code: string;
     message: string;
   } | null>(null);
@@ -1004,6 +1021,7 @@ function ShellWorkspace({
       setTypedFormState(null);
       setBlueprintDrawerState({ open: false, rootKindId: "" });
       setAdoptDriftRecords(null);
+      setCutoverDrawerState(null);
       setProvenanceOpen(true);
     } else {
       setProvenanceOpen(false);
@@ -1083,6 +1101,7 @@ function ShellWorkspace({
       setTypedFormState(null);
       setBlueprintDrawerState({ open: false, rootKindId: "" });
       setAdoptDriftRecords(null);
+      setCutoverDrawerState(null);
       closeProvenanceDrawer();
       setPendingExtensionProposal((current) => {
         if (current !== null && current !== proposal) {
@@ -1103,6 +1122,7 @@ function ShellWorkspace({
       dismissPendingExtensionProposal();
       setBlueprintDrawerState({ open: false, rootKindId: "" });
       setAdoptDriftRecords(null);
+      setCutoverDrawerState(null);
       closeProvenanceDrawer();
       setTypedFormState({
         kind,
@@ -1118,6 +1138,7 @@ function ShellWorkspace({
       dismissPendingExtensionProposal();
       setTypedFormState(null);
       setAdoptDriftRecords(null);
+      setCutoverDrawerState(null);
       closeProvenanceDrawer();
       setBlueprintDrawerState({
         open: true,
@@ -1133,6 +1154,7 @@ function ShellWorkspace({
       dismissPendingExtensionProposal();
       setBlueprintDrawerState({ open: false, rootKindId: "" });
       setAdoptDriftRecords(null);
+      setCutoverDrawerState(null);
       closeProvenanceDrawer();
       setTypedFormState({
         kind,
@@ -1152,6 +1174,7 @@ function ShellWorkspace({
       dismissPendingExtensionProposal();
       setBlueprintDrawerState({ open: false, rootKindId: "" });
       setAdoptDriftRecords(null);
+      setCutoverDrawerState(null);
       closeProvenanceDrawer();
       setTypedFormState({
         kind: aspectKind,
@@ -1170,8 +1193,21 @@ function ShellWorkspace({
       dismissPendingExtensionProposal();
       setTypedFormState(null);
       setBlueprintDrawerState({ open: false, rootKindId: "" });
+      setCutoverDrawerState(null);
       closeProvenanceDrawer();
       setAdoptDriftRecords(records);
+    },
+    [dismissPendingExtensionProposal, closeProvenanceDrawer],
+  );
+
+  const openOwnershipCutoverDrawer = useCallback(
+    (next: OwnershipCutoverDrawerState) => {
+      dismissPendingExtensionProposal();
+      setTypedFormState(null);
+      setBlueprintDrawerState({ open: false, rootKindId: "" });
+      setAdoptDriftRecords(null);
+      closeProvenanceDrawer();
+      setCutoverDrawerState(next);
     },
     [dismissPendingExtensionProposal, closeProvenanceDrawer],
   );
@@ -1181,6 +1217,7 @@ function ShellWorkspace({
     setTypedFormState(null);
     setBlueprintDrawerState({ open: false, rootKindId: "" });
     setAdoptDriftRecords(null);
+    setCutoverDrawerState(null);
     setProvenanceOpen(true);
     if (store.getSnapshot().query.drawer !== "provenance") {
       store.updateQueryImmediate({ drawer: "provenance" });
@@ -1191,6 +1228,7 @@ function ShellWorkspace({
     typedFormState !== null ||
     blueprintDrawerState.open ||
     adoptDriftRecords !== null ||
+    cutoverDrawerState !== null ||
     provenanceOpen ||
     pendingExtensionProposal !== null;
 
@@ -1211,6 +1249,10 @@ function ShellWorkspace({
       setAdoptDriftRecords(null);
       return;
     }
+    if (cutoverDrawerState !== null) {
+      setCutoverDrawerState(null);
+      return;
+    }
     if (provenanceOpen) {
       closeProvenanceDrawer();
     }
@@ -1220,6 +1262,7 @@ function ShellWorkspace({
     typedFormState,
     blueprintDrawerState.open,
     adoptDriftRecords,
+    cutoverDrawerState,
     provenanceOpen,
     closeProvenanceDrawer,
   ]);
@@ -1363,6 +1406,13 @@ function ShellWorkspace({
       },
     ];
 
+    const activeDetailEntityForCmd =
+      entitiesSubView.mode === "detail" ? entitiesSubView.entity : null;
+    const activeDetailKindForCmd =
+      activeDetailEntityForCmd !== null
+        ? (kindDescriptorById.get(activeDetailEntityForCmd.kind_id) ?? null)
+        : null;
+
     if (activeKindDescriptor !== null) {
       items.push({
         id: `op-create-${activeKindDescriptor.kind_id}`,
@@ -1372,6 +1422,30 @@ function ShellWorkspace({
         onSelect: () => {
           setCommandBarOpen(false);
           openCreateEntityDrawer(activeKindDescriptor);
+        },
+      });
+    }
+
+    const cutoverTargetKind =
+      activeDetailKindForCmd ??
+      activeKindDescriptor ??
+      allKindDescriptors[0] ??
+      null;
+    if (cutoverTargetKind !== null) {
+      items.push({
+        id: "op-cutover-ownership",
+        group: "Navigation",
+        label: "Cut Over Field Ownership",
+        meta:
+          activeDetailEntityForCmd !== null
+            ? `${cutoverTargetKind.kind_id} · ${activeDetailEntityForCmd.entity_id}`
+            : `${cutoverTargetKind.kind_id} on main`,
+        onSelect: () => {
+          setCommandBarOpen(false);
+          openOwnershipCutoverDrawer({
+            kind: cutoverTargetKind,
+            targetEntity: activeDetailEntityForCmd,
+          });
         },
       });
     }
@@ -1450,6 +1524,8 @@ function ShellWorkspace({
     activeBranch,
     activeKindDescriptor,
     allKindDescriptors,
+    kindDescriptorById,
+    entitiesSubView,
     branches,
     fullPageMounts,
     paletteActionMounts,
@@ -1457,6 +1533,7 @@ function ShellWorkspace({
     selectKindAndNavigate,
     openProvenanceDrawer,
     openCreateEntityDrawer,
+    openOwnershipCutoverDrawer,
     openAdoptDriftDrawer,
     selectBranch,
     store,
@@ -1536,6 +1613,15 @@ function ShellWorkspace({
           actionLabel="Retry"
           onAction={() => setRefreshTick((t) => t + 1)}
           onDismiss={() => setBannerError(null)}
+        />
+      )}
+
+      {bannerNotice !== null && (
+        <StatusBanner
+          tone="ok"
+          code={bannerNotice.code}
+          message={bannerNotice.message}
+          onDismiss={() => setBannerNotice(null)}
         />
       )}
 
@@ -1653,6 +1739,14 @@ function ShellWorkspace({
             onCreateFromBlueprint={(blueprint) =>
               openCreateFromBlueprintDrawer(blueprint)
             }
+            onCutoverKindOwnership={(kind, activeFilter, detectedOwner) => {
+              openOwnershipCutoverDrawer({
+                kind,
+                targetEntity: null,
+                equalsFilters: activeFilter,
+                initialFromPrincipal: detectedOwner,
+              });
+            }}
             onError={handleApiFailure}
             refreshTick={refreshTick}
             plugins={activePlugins}
@@ -1687,6 +1781,21 @@ function ShellWorkspace({
             onAdoptDrift={(records) => openAdoptDriftDrawer(records)}
             onOpenRelations={(entity) => {
               store.openRelations(entity.kind_id, entity.entity_id, entity);
+            }}
+            onCutoverOwnership={(entity, fromPrincipal) => {
+              const resolvedKind =
+                activeDetailKind ??
+                kindDescriptorById.get(entity.kind_id) ?? {
+                  kind_id: entity.kind_id,
+                  pack_id: "core",
+                  name: entity.kind_id,
+                  fields: [],
+                };
+              openOwnershipCutoverDrawer({
+                kind: resolvedKind,
+                targetEntity: entity,
+                initialFromPrincipal: fromPrincipal,
+              });
             }}
             onError={handleApiFailure}
             refreshTick={refreshTick}
@@ -2471,10 +2580,44 @@ function ShellWorkspace({
             existingEntity={typedFormState?.existingEntity ?? null}
             lockedJoinField={typedFormState?.lockedJoinField ?? null}
             principal={principal}
+            onRequestCutover={(entity, fromPrincipal) => {
+              const targetKind =
+                typedFormState?.kind ?? kindDescriptorById.get(entity.kind_id);
+              if (targetKind) {
+                openOwnershipCutoverDrawer({
+                  kind: targetKind,
+                  targetEntity: entity,
+                  initialFromPrincipal: fromPrincipal,
+                });
+              }
+            }}
             onClose={() => setTypedFormState(null)}
             onCommitted={(targetBranchId) => {
               setTypedFormState(null);
               selectBranch(targetBranchId);
+              setRefreshTick((t) => t + 1);
+            }}
+          />
+
+          <OwnershipCutoverDrawer
+            open={cutoverDrawerState !== null}
+            kind={cutoverDrawerState?.kind ?? null}
+            targetEntity={cutoverDrawerState?.targetEntity ?? null}
+            equalsFilters={cutoverDrawerState?.equalsFilters}
+            initialFromPrincipal={cutoverDrawerState?.initialFromPrincipal}
+            principal={principal}
+            onClose={() => setCutoverDrawerState(null)}
+            onCutoverComplete={(res) => {
+              setCutoverDrawerState(null);
+              setBannerError(null);
+              setBannerNotice({
+                code:
+                  res.mode === "release"
+                    ? "OWNERSHIP_RELEASED"
+                    : "OWNERSHIP_CUTOVER",
+                message: formatOwnershipCutoverSummary(res),
+              });
+              lastHydratedEntityRef.current = null;
               setRefreshTick((t) => t + 1);
             }}
           />

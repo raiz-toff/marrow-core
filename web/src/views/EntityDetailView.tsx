@@ -6,16 +6,17 @@ import {
   SecretPill,
   StatusDot,
 } from "@marrow/ui-primitives";
-import type {
-  BootstrapPlugin,
-  BranchRecord,
-  DriftRecord,
-  EntityRecord,
-  FieldDescriptor,
-  FieldSectionHint,
-  KindDescriptor,
-  KindViewOverride,
-  PrincipalSummary,
+import {
+  MARROW_LOCAL_OWNER,
+  type BootstrapPlugin,
+  type BranchRecord,
+  type DriftRecord,
+  type EntityRecord,
+  type FieldDescriptor,
+  type FieldSectionHint,
+  type KindDescriptor,
+  type KindViewOverride,
+  type PrincipalSummary,
 } from "../api/types";
 import {
   DeclarativeWorkerHost,
@@ -56,6 +57,7 @@ export interface EntityDetailViewProps {
   ) => void;
   onAdoptDrift: (records: ReadonlyArray<DriftRecord>) => void;
   onOpenRelations: (entity: EntityRecord) => void;
+  onCutoverOwnership?: (entity: EntityRecord, fromPrincipal: string) => void;
   onError: (err: unknown) => void;
   refreshTick: number;
   plugins?: ReadonlyArray<BootstrapPlugin>;
@@ -168,6 +170,7 @@ export function EntityDetailView({
   onEditSidecarAspect,
   onAdoptDrift,
   onOpenRelations,
+  onCutoverOwnership,
   onError,
   refreshTick,
   plugins,
@@ -252,6 +255,24 @@ export function EntityDetailView({
   }, [hasCustomSections, sections, fieldByName]);
 
   const displayField = resolveDisplayField(kind, null, entity);
+  const firstExternalOwner = React.useMemo(() => {
+    if (!entity.managed_fields) {
+      return null;
+    }
+    for (const owner of Object.values(entity.managed_fields)) {
+      if (typeof owner === "string") {
+        const trimmed = owner.trim();
+        if (
+          trimmed.length > 0 &&
+          trimmed !== MARROW_LOCAL_OWNER &&
+          trimmed !== principal?.principal_id
+        ) {
+          return trimmed;
+        }
+      }
+    }
+    return null;
+  }, [entity.managed_fields, principal?.principal_id]);
   const rawTitleVal =
     displayField === "entity_id"
       ? entity.entity_id
@@ -736,6 +757,15 @@ export function EntityDetailView({
               compact
             />
           ))}
+          {firstExternalOwner !== null && onCutoverOwnership ? (
+            <Button
+              variant="secondary"
+              compact
+              onClick={() => onCutoverOwnership(entity, firstExternalOwner)}
+            >
+              Cut Over Ownership
+            </Button>
+          ) : null}
           <Button
             variant="secondary"
             compact

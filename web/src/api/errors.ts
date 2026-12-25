@@ -243,6 +243,10 @@ export function formatApiError(error: ApiErrorPayload): string {
       return `DIRECT_MAIN_WRITE_FORBIDDEN${idSuffix}: Branch main rejects direct writes. Open a Branch and merge.`;
     }
 
+    case "EXTERNAL_CHECK_BLOCKED": {
+      return "EXTERNAL_CHECK_BLOCKED: Required external proposal checks have not passed on the current Snapshot.";
+    }
+
     case "UNAUTHENTICATED": {
       return "UNAUTHENTICATED: Request requires a valid PASETO Bearer token. Enter a Bearer token to continue.";
     }

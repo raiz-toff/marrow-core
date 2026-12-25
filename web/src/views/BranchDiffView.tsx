@@ -194,6 +194,7 @@ export function BranchDiffView({
   );
   const [proposal, setProposal] = useState<ProposalRecord | null>(null);
   const [checks, setChecks] = useState<ReadonlyArray<ExternalCheckRecord>>([]);
+  const [refreshingChecks, setRefreshingChecks] = useState<boolean>(false);
   const [selectedDiffRowIdx, setSelectedDiffRowIdx] = useState<number>(0);
 
   const isMainBranch = branch.branch_id === 0;
@@ -349,6 +350,61 @@ export function BranchDiffView({
       cancelled = true;
     };
   }, [branch.branch_id, branch.snapshot_id, isMainBranch, refreshTick, onError]);
+
+  const activeProposalId =
+    !isMainBranch && proposal !== null ? proposal.proposal_id : null;
+  const hasPendingExternalCheck = useMemo(
+    () => checks.some((chk) => chk.status === "pending"),
+    [checks],
+  );
+
+  const handleRefreshChecks = useCallback(async (): Promise<void> => {
+    if (activeProposalId === null) {
+      return;
+    }
+    setRefreshingChecks(true);
+    try {
+      const latest = await listProposalChecks(activeProposalId);
+      setChecks(latest);
+    } catch (err) {
+      onError(err);
+    } finally {
+      setRefreshingChecks(false);
+    }
+  }, [activeProposalId, onError]);
+
+  useEffect(() => {
+    if (activeProposalId === null || !hasPendingExternalCheck) {
+      return;
+    }
+    let cancelled = false;
+    let inFlight = false;
+    const timerId = setInterval(() => {
+      if (cancelled || inFlight) {
+        return;
+      }
+      inFlight = true;
+      void listProposalChecks(activeProposalId)
+        .then((latest) => {
+          if (!cancelled) {
+            setChecks(latest);
+          }
+        })
+        .catch((err: unknown) => {
+          if (!cancelled) {
+            onError(err);
+          }
+        })
+        .finally(() => {
+          inFlight = false;
+        });
+    }, 3000);
+
+    return () => {
+      cancelled = true;
+      clearInterval(timerId);
+    };
+  }, [activeProposalId, hasPendingExternalCheck, onError]);
 
   const handleCreateBranch = async (): Promise<void> => {
     if (busyAction !== null) {
@@ -699,7 +755,9 @@ export function BranchDiffView({
             <span className="marrow-mono">{chk.name}</span>
             {chk.required_for_merge ? (
               <span className="marrow-brand-tag">Required</span>
-            ) : null}
+            ) : (
+              <span className="marrow-brand-tag">Advisory</span>
+            )}
           </span>
         ),
       },
@@ -1051,13 +1109,34 @@ export function BranchDiffView({
         />
       )}
 
-      <HairlineTable
-        caption={`External Proposal checks for Branch ${branch.name}`}
-        columns={externalCheckColumns}
-        rows={checks}
-        getRowKey={(chk) => chk.check_id}
-        emptyMessage="No external checks exist for this Branch. Submit a Proposal to attach CI or reconciler checks."
-      />
+      <section
+        aria-label={`External Proposal checks for Branch ${branch.name}`}
+      >
+        <div className="marrow-section-header">
+          <h3 className="marrow-section-title">
+            External Proposal Checks ({checks.length})
+          </h3>
+          {proposal !== null ? (
+            <Button
+              variant="secondary"
+              compact
+              disabled={refreshingChecks}
+              onClick={() => {
+                void handleRefreshChecks();
+              }}
+            >
+              {refreshingChecks ? "Refreshing..." : "Refresh Checks"}
+            </Button>
+          ) : null}
+        </div>
+        <HairlineTable
+          caption={`External Proposal checks for Branch ${branch.name}`}
+          columns={externalCheckColumns}
+          rows={checks}
+          getRowKey={(chk) => chk.check_id}
+          emptyMessage="No external checks exist for this Branch. Submit a Proposal to attach CI or reconciler checks."
+        />
+      </section>
     </>
   );
 

@@ -485,6 +485,36 @@ export interface PoolLeaseRecord {
   leased_range?: string;
 }
 
+export const MARROW_LOCAL_OWNER = "@marrow";
+
+export interface OwnershipCutoverInput {
+  namespace_id?: string;
+  kind_id: string;
+  entity_ids?: string[];
+  equals_filters?: Record<string, string | number | boolean>;
+  fields?: string[];
+  plane?: "intended" | "observed";
+  from_principal: string;
+  to_principal?: string;
+  mode?: "transfer" | "release";
+  idempotency_key?: string;
+  rationale?: string;
+}
+
+export interface OwnershipCutoverResponse {
+  mode: "transfer" | "release";
+  kind_id: string;
+  from_principal: string;
+  to_principal: string;
+  affected_entities: number;
+  affected_fields: number;
+  snapshot_seq: number;
+  snapshot_id: string;
+  provenance_id: string;
+  outbox_seq?: number | null;
+  replayed: boolean;
+}
+
 export interface RejectedFieldOwnership {
   entity_id?: string;
   kind_id?: string;

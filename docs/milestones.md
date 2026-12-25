@@ -4,7 +4,7 @@ Tracks verified engineering milestones from initial architectural ratification t
 
 ---
 
-## Completed Milestones (`M0`–`M6`)
+## Completed Milestones (`M0`–`M7`)
 
 | Milestone | Slices | Delivered Capabilities | Verification Status |
 | :--- | :--- | :--- | :--- |
@@ -15,14 +15,14 @@ Tracks verified engineering milestones from initial architectural ratification t
 | **M4 — HTTP API, 13-Tool MCP, Outbox/GC & Hardening** | `Slices 4A–4F-2` | `/v1/*` HTTP transport, principal-aware `secret_ref` & `untrusted_observed` redaction, Proposals + 16-slot `retry_hash_ring` + External Checks + Intended-only `PrepareRevert`, 13-tool MCP safety surface + runtime CEL policy gate, partitioned `outbox_events` poller & bounded GC, `--workspace` overlay, rotating CSPRNG Profile 2 CSP nonces, `govulncheck` & `staticcheck` clean. | **Complete** (`0` CVEs, `0` `staticcheck` findings) |
 | **M5 — Blueprint Host Shell, 6 Views & UI Extension SDK** | `Slices 5A–5C` | 13-token `--marrow-*` CAD-blueprint `@marrow/ui-primitives` kit (Stylelint Jail + `axe-core` light/dark WCAG AA), 6 zero-plugin schema-driven views + automatic **1:1 Sidecar Aspect** discovery, Tier A Dedicated Worker (`<= 50 ms`, closed 15-primitive AST) + Tier B Profile 2 null-origin `MessageChannel` sandbox host (`LRU=3`, WCAG 2.1.2 external focus-exit, live `TokenSyncService`, mandatory host-owned `MutationProposalSheet`). | **Complete** (`321/321` PG 18.7 `-race` PASS, `71/71` Vitest + `axe-core` PASS) |
 | **M6 — Reference Schema Packs, Blueprints & Visual Extensions** | `Slices 6A–6C` | First-party `net.dcim`, `net.ipam`, and `net.topology` packs, cross-pack 1:1 Sidecar Aspects (`net.bgp`, `dcim.poe`), declarative `blueprints` (`switch-48p-sfp28`, `tor-leaf-8p`) with `POST /v1/branches/{id}/blueprints` and `template_origin_ref` audit tags, 3 visual plugins (`marrow/ipam-prefix-inspector` Tier A Worker, `marrow/dcim-rack-elevation` & `marrow/topology-canvas-lens` Tier B Profile 2), and locked `examples/reference` PG 18 end-to-end verification. | **Complete** (`examples/reference` lockfile, packs, plugins & PG 18 E2E PASS) |
+| **M7 — Tier 2 Reconcilers & Brownfield Cutover** | `Slices 7A–7C` | External Reconciler Go client (`pkg/reconciler` SSE/poll outbox consumer, `/v1/ingest` Observed-plane batcher, `/v1/proposals/{id}/checks` reporter), `cmd/marrow-reconciler-netbox` brownfield shadow-sync + Proposal verifier, atomic `POST /v1/ownership/cutover` (`@marrow` local authority sentinel), and Host Shell `OwnershipCutoverDrawer`. | **Complete** (PG 18 `-race` + `18/18` Vitest & `axe-core` PASS) |
 
 ---
 
-## Upcoming Milestones (`M7`–`M8` — Roadmap to `v1.0` GA)
+## Upcoming Milestones (`M8` — Roadmap to `v1.0` GA)
 
 | Milestone | Governing Specs | Scope & Exit Criteria | Status |
 | :--- | :--- | :--- | :--- |
-| **M7 — Tier 2 Reconcilers & Brownfield Cutover** | [ADR-0003](architecture/adr/0003-extension-seams-and-spec-vs-observed-ownership.md), [ADR-0011](architecture/adr/0011-reference-packs-blueprints-and-netbox.md) | External Reconciler client kit (outbox consumer + `/v1/ingest` Observed-plane reporter + `/v1/proposals/{id}/checks` publisher) and `reconciler-netbox` brownfield shadow-sync + per-field `managed_fields` authority handoff. | **Planned** |
 | **M8 — Production Lifecycle, DR Drills & `v1.0` GA** | [ADR-0007](architecture/adr/0007-storage-lifecycle-gc-and-dr.md), [ADR-0010](architecture/adr/0010-security-threat-model-and-supply-chain.md) | Published OpenAPI & JSON Schema artifacts (`marrow.pack/v1`, `marrow.migration/v1`, `marrow.ui.sdk/v1`), GiST `40%` bloat reindex runbooks, automated `restore_epoch` PITR verification drill, and Profile 1 distinct-eTLD+1 sandbox deployment guide. | **Planned** |
 
 ---

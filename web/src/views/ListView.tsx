@@ -12,17 +12,18 @@ import {
   formatEmptyEntityListMessage,
   formatTruncatedListMessage,
 } from "../api/errors";
-import type {
-  BlueprintDescriptor,
-  BootstrapPlugin,
-  BranchRecord,
-  DriftRecord,
-  EntityListPage,
-  EntityRecord,
-  FieldDescriptor,
-  KindDescriptor,
-  KindViewOverride,
-  SchemaKindRecord,
+import {
+  MARROW_LOCAL_OWNER,
+  type BlueprintDescriptor,
+  type BootstrapPlugin,
+  type BranchRecord,
+  type DriftRecord,
+  type EntityListPage,
+  type EntityRecord,
+  type FieldDescriptor,
+  type KindDescriptor,
+  type KindViewOverride,
+  type SchemaKindRecord,
 } from "../api/types";
 import {
   DeclarativeWorkerHost,
@@ -56,6 +57,11 @@ export interface ListViewProps {
   onCreateEntity: (kind: KindDescriptor) => void;
   blueprints?: ReadonlyArray<BlueprintDescriptor>;
   onCreateFromBlueprint?: (blueprint: BlueprintDescriptor) => void;
+  onCutoverKindOwnership?: (
+    kind: KindDescriptor,
+    activeFilter?: Record<string, string | number | boolean>,
+    detectedOwner?: string,
+  ) => void;
   onError: (err: unknown) => void;
   refreshTick: number;
   plugins?: ReadonlyArray<BootstrapPlugin>;
@@ -210,6 +216,7 @@ export function ListView({
   onCreateEntity,
   blueprints,
   onCreateFromBlueprint,
+  onCutoverKindOwnership,
   onError,
   refreshTick,
   plugins,
@@ -677,6 +684,24 @@ export function ListView({
     : undefined;
 
   const activeFilterEntries = Object.entries(activeFilters);
+  let detectedExternalOwner: string | undefined;
+  for (const item of sortedRows) {
+    if (!item.managed_fields) {
+      continue;
+    }
+    for (const owner of Object.values(item.managed_fields)) {
+      if (typeof owner === "string") {
+        const trimmed = owner.trim();
+        if (trimmed.length > 0 && trimmed !== MARROW_LOCAL_OWNER) {
+          detectedExternalOwner = trimmed;
+          break;
+        }
+      }
+    }
+    if (detectedExternalOwner !== undefined) {
+      break;
+    }
+  }
 
   return (
     <section className="marrow-view-pane" aria-label={`${activeKindId} List`}>
@@ -718,6 +743,22 @@ export function ListView({
               </option>
             ))}
           </select>
+          {kind && onCutoverKindOwnership ? (
+            <Button
+              variant="secondary"
+              compact
+              onClick={() => {
+                const hasFilter = activeFilterEntries.length > 0;
+                onCutoverKindOwnership(
+                  kind,
+                  hasFilter ? { ...activeFilters } : undefined,
+                  detectedExternalOwner,
+                );
+              }}
+            >
+              Cut Over Ownership
+            </Button>
+          ) : null}
           {kind &&
           primaryBlueprint !== undefined &&
           onCreateFromBlueprint ? (

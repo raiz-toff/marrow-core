@@ -522,6 +522,47 @@
     padding: 0;
   }
 
+  .marrow-cutover-scope {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 0;
+    padding: 8px 12px;
+    background-color: var(--marrow-bg-canvas);
+    color: var(--marrow-fg-primary);
+    border: 1px solid var(--marrow-border-default);
+    border-radius: var(--marrow-radius-sm);
+    box-shadow: none;
+  }
+
+  .marrow-cutover-fields {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    margin: 0;
+    padding: 0 12px;
+    background-color: var(--marrow-bg-surface);
+    color: var(--marrow-fg-primary);
+    border: 1px solid var(--marrow-border-default);
+    border-radius: var(--marrow-radius-sm);
+    box-shadow: none;
+  }
+
+  .marrow-cutover-field-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 0;
+    padding: 2px 0;
+    border-bottom: 1px solid var(--marrow-border-default);
+  }
+
+  .marrow-cutover-field-item:last-child {
+    border-bottom: none;
+  }
+
   @container (max-width: 560px) {
     .marrow-split-planes {
       grid-template-columns: minmax(0, 1fr);

@@ -1,5 +1,6 @@
 import { MarrowApiError } from "./errors";
 import { sanitizeSecretPayload } from "./secretMask";
+import { MARROW_LOCAL_OWNER } from "./types";
 import type {
   AdoptDriftInput,
   AdoptDriftResponse,
@@ -29,6 +30,8 @@ import type {
   MergeConflictItem,
   NeighborhoodPage,
   NeighborhoodRelation,
+  OwnershipCutoverInput,
+  OwnershipCutoverResponse,
   PluginCapabilities,
   PluginSlot,
   PluginSlotLayout,
@@ -403,8 +406,29 @@ export function normalizeEntityRecord(
   if (isRecord(rawManaged)) {
     const cleanManaged: Record<string, string> = {};
     for (const [key, owner] of Object.entries(rawManaged)) {
-      if (typeof owner === "string") {
-        cleanManaged[key] = owner;
+      if (typeof owner !== "string") {
+        continue;
+      }
+      const trimmedOwner = owner.trim();
+      if (trimmedOwner.length === 0) {
+        continue;
+      }
+      if (key.includes(":")) {
+        const parts = key.split(":");
+        if (parts.length >= 3 && parts[1] === "intended") {
+          const fieldName = parts.slice(2).join(":").trim();
+          if (fieldName.length > 0) {
+            cleanManaged[fieldName] = trimmedOwner;
+          }
+          continue;
+        }
+        if (parts.length >= 3 && parts[1] === "observed") {
+          continue;
+        }
+      }
+      const cleanKey = key.trim();
+      if (cleanKey.length > 0) {
+        cleanManaged[cleanKey] = trimmedOwner;
       }
     }
     if (Object.keys(cleanManaged).length > 0) {
@@ -2184,6 +2208,93 @@ function normalizePoolLeaseRecord(
   return record;
 }
 
+function normalizeOwnershipCutoverResponse(
+  raw: unknown,
+  fallbackInput: OwnershipCutoverInput,
+): OwnershipCutoverResponse {
+  const sanitized = sanitizeSecretPayload(raw);
+  if (!isRecord(sanitized)) {
+    throw new MarrowApiError(502, {
+      code: "INVALID_RESPONSE",
+      message: "Ownership cutover response payload is not an object.",
+      fix_hint: "Check /v1/ownership/cutover response format.",
+    });
+  }
+
+  const rawMode = readString(
+    sanitized.mode ?? sanitized.Mode,
+    fallbackInput.mode ?? "transfer",
+  )
+    .trim()
+    .toLowerCase();
+  const mode: "transfer" | "release" =
+    rawMode === "release" ? "release" : "transfer";
+
+  const kindId =
+    readString(
+      sanitized.kind_id ?? sanitized.KindID,
+      fallbackInput.kind_id,
+    ).trim() || fallbackInput.kind_id.trim();
+  const fromPrincipal =
+    readString(
+      sanitized.from_principal ?? sanitized.FromPrincipal,
+      fallbackInput.from_principal,
+    ).trim() || fallbackInput.from_principal.trim();
+  const defaultTarget =
+    mode === "release"
+      ? ""
+      : (fallbackInput.to_principal?.trim() || MARROW_LOCAL_OWNER);
+  const toPrincipal = readString(
+    sanitized.to_principal ?? sanitized.ToPrincipal,
+    defaultTarget,
+  ).trim();
+
+  const affectedEntities = readSafeNonNegativeInt(
+    sanitized.affected_entities ?? sanitized.AffectedEntities,
+    0,
+  );
+  const affectedFields = readSafeNonNegativeInt(
+    sanitized.affected_fields ?? sanitized.AffectedFields,
+    0,
+  );
+  const snapshotSeq = readSafeNonNegativeInt(
+    sanitized.snapshot_seq ?? sanitized.SnapshotSeq,
+    0,
+  );
+  const snapshotId =
+    readString(sanitized.snapshot_id ?? sanitized.SnapshotID, "").trim() ||
+    `0@${snapshotSeq}`;
+  const provenanceId = readString(
+    sanitized.provenance_id ?? sanitized.ProvenanceID,
+    "",
+  ).trim();
+
+  const rawOutbox = sanitized.outbox_seq ?? sanitized.OutboxSeq;
+  let outboxSeq: number | null | undefined;
+  if (rawOutbox === null) {
+    outboxSeq = null;
+  } else if (typeof rawOutbox === "number") {
+    outboxSeq = readSafeNonNegativeInt(rawOutbox, 0);
+  }
+
+  const response: OwnershipCutoverResponse = {
+    mode,
+    kind_id: kindId,
+    from_principal: fromPrincipal,
+    to_principal: toPrincipal,
+    affected_entities: affectedEntities,
+    affected_fields: affectedFields,
+    snapshot_seq: snapshotSeq,
+    snapshot_id: snapshotId,
+    provenance_id: provenanceId,
+    replayed: Boolean(sanitized.replayed ?? sanitized.Replayed ?? false),
+  };
+  if (outboxSeq !== undefined) {
+    response.outbox_seq = outboxSeq;
+  }
+  return response;
+}
+
 export interface ApiClientOptions {
   baseUrl?: string;
   fetchImpl?: FetchImplementation;
@@ -3001,6 +3112,123 @@ export function createApiClient(options: ApiClientOptions = {}) {
       return normalizePoolLeaseRecord(body, safeBranch, safeBinding);
     },
 
+    async cutoverOwnership(
+      input: OwnershipCutoverInput,
+    ): Promise<OwnershipCutoverResponse> {
+      const trimmedKind = input.kind_id.trim();
+      const trimmedFrom = input.from_principal.trim();
+      if (trimmedKind.length === 0 || trimmedFrom.length === 0) {
+        throw new MarrowApiError(400, {
+          code: "INVALID_REQUEST",
+          message:
+            "Ownership cutover requires non-empty kind_id and from_principal.",
+          fix_hint: "Supply non-empty kind_id and from_principal.",
+        });
+      }
+
+      const mode: "transfer" | "release" =
+        input.mode === "release" ? "release" : "transfer";
+      const plane: "intended" | "observed" =
+        input.plane === "observed" ? "observed" : "intended";
+
+      const payload: Record<string, unknown> = {
+        kind_id: trimmedKind,
+        from_principal: trimmedFrom,
+        mode,
+        plane,
+      };
+
+      if (mode === "transfer") {
+        payload.to_principal =
+          input.to_principal !== undefined &&
+          input.to_principal.trim().length > 0
+            ? input.to_principal.trim()
+            : MARROW_LOCAL_OWNER;
+      } else if (
+        input.to_principal !== undefined &&
+        input.to_principal.trim().length > 0
+      ) {
+        payload.to_principal = input.to_principal.trim();
+      }
+
+      if (
+        input.namespace_id !== undefined &&
+        input.namespace_id.trim().length > 0
+      ) {
+        payload.namespace_id = input.namespace_id.trim();
+      }
+
+      if (input.entity_ids !== undefined && input.entity_ids.length > 0) {
+        const cleanEntityIds = input.entity_ids
+          .map((id) => id.trim())
+          .filter((id) => id.length > 0);
+        if (cleanEntityIds.length > 0) {
+          payload.entity_ids = cleanEntityIds;
+        }
+      }
+
+      if (
+        input.equals_filters !== undefined &&
+        Object.keys(input.equals_filters).length > 0
+      ) {
+        const cleanFilters: Record<string, string | number | boolean> = {};
+        for (const [rawKey, val] of Object.entries(input.equals_filters)) {
+          const cleanKey = rawKey.trim();
+          if (
+            cleanKey.length > 0 &&
+            (typeof val === "string" ||
+              typeof val === "number" ||
+              typeof val === "boolean")
+          ) {
+            cleanFilters[cleanKey] = val;
+          }
+        }
+        if (Object.keys(cleanFilters).length > 0) {
+          payload.equals_filters = cleanFilters;
+        }
+      }
+
+      if (input.fields !== undefined && input.fields.length > 0) {
+        const cleanFields: string[] = [];
+        for (const rawField of input.fields) {
+          const trimmedField = rawField.trim();
+          if (
+            trimmedField.length > 0 &&
+            !cleanFields.includes(trimmedField)
+          ) {
+            cleanFields.push(trimmedField);
+          }
+        }
+        if (cleanFields.length > 0) {
+          payload.fields = cleanFields;
+        }
+      }
+
+      if (
+        input.idempotency_key !== undefined &&
+        input.idempotency_key.trim().length > 0
+      ) {
+        payload.idempotency_key = input.idempotency_key.trim();
+      }
+
+      if (
+        input.rationale !== undefined &&
+        input.rationale.trim().length > 0
+      ) {
+        payload.rationale = input.rationale.trim();
+      }
+
+      const body = await requestJson(
+        "/v1/ownership/cutover",
+        {
+          method: "POST",
+          body: JSON.stringify(payload),
+        },
+        options,
+      );
+      return normalizeOwnershipCutoverResponse(body, input);
+    },
+
     async publishActiveUiContext(
       payload: ActiveUiContextPayload,
       reqOptions?: { signal?: AbortSignal },
@@ -3243,5 +3471,6 @@ export const listBranchProvenance = defaultClient.listBranchProvenance;
 export const revertProvenance = defaultClient.revertProvenance;
 export const queryNeighborhood = defaultClient.queryNeighborhood;
 export const allocatePool = defaultClient.allocatePool;
+export const cutoverOwnership = defaultClient.cutoverOwnership;
 export const publishActiveUiContext = defaultClient.publishActiveUiContext;
 export const streamOutboxEvents = defaultClient.streamOutboxEvents;
