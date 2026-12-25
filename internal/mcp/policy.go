@@ -6,8 +6,11 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
+	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,7 +20,17 @@ import (
 
 const verdictAllow, verdictRequireHuman, verdictDeny = "ALLOW", "REQUIRE_HUMAN", "DENY"
 
-var validVerdicts = []string{verdictAllow, verdictRequireHuman, verdictDeny}
+var (
+	validVerdicts      = []string{verdictAllow, verdictRequireHuman, verdictDeny}
+	intRangeLiteralRe  = regexp.MustCompile(`^([\[\(])(-?\d+),(-?\d+)([\]\)])$`)
+	reservedEntityKeys = map[string]bool{
+		"entity_id":    true,
+		"kind_id":      true,
+		"namespace_id": true,
+		"intended":     true,
+		"observed":     true,
+	}
+)
 
 // PolicyInput holds immutable context passed to PolicyEvaluatorSeam during proposal submission.
 type PolicyInput struct {
@@ -97,9 +110,22 @@ func (e *CELPolicyEvaluator) EvaluatePolicy(ctx context.Context, in PolicyInput)
 	}
 	evalCtx, cancel := context.WithTimeout(ctx, e.timeout)
 	defer cancel()
-	host, entities := e.buildHostBindings(in.BranchID, in.SnapshotSeq, in.Mutations), in.ProposedEntities
-	if len(entities) == 0 {
-		entities = []map[string]any{{"branch_id": in.BranchID, "proposal_id": in.ProposalID, "principal_id": in.PrincipalID, "principal_type": in.PrincipalType}}
+	host := e.buildHostBindings(in.BranchID, in.SnapshotSeq, in.Mutations)
+	var entities []map[string]any
+	if len(in.ProposedEntities) == 0 {
+		entities = []map[string]any{{
+			"branch_id":      in.BranchID,
+			"proposal_id":    in.ProposalID,
+			"principal_id":   in.PrincipalID,
+			"principal_type": in.PrincipalType,
+			"intended":       map[string]any{},
+			"observed":       map[string]any{},
+		}}
+	} else {
+		entities = make([]map[string]any, len(in.ProposedEntities))
+		for i, ent := range in.ProposedEntities {
+			entities[i] = normalizeProposedEntityMap(ent)
+		}
 	}
 	reqHuman := ""
 	for _, r := range e.rules {
@@ -131,22 +157,58 @@ func (e *CELPolicyEvaluator) buildHostBindings(branchID, snapSeq int64, muts []k
 	}
 	kinds := map[string]string{}
 	for _, m := range muts {
-		kinds[m.EntityID] = m.KindID
+		if m.EntityID != "" && m.KindID != "" {
+			kinds[m.EntityID] = m.KindID
+		}
 	}
+	var activeKinds []kernel.KindTableRecord
+	activeKindsLoaded := false
 	return cel.HostBindings{
 		EvalTimeout: e.timeout,
 		ResolveRef: func(ctx context.Context, id string) (map[string]any, bool, error) {
+			if strings.TrimSpace(id) == "" {
+				return nil, false, nil
+			}
 			if k := kinds[id]; k != "" {
 				ev, ok, err := e.store.ReadEntity(ctx, branchID, snapSeq, k, id)
-				return mergeEntityFields(ev), ok && err == nil, err
+				if err != nil || !ok {
+					return nil, false, err
+				}
+				return mergeEntityFields(ev), true, nil
 			}
 			pg, err := e.store.QueryNeighborhood(ctx, kernel.NeighborhoodQuery{BranchID: branchID, SnapshotSeq: snapSeq, SeedIDs: []string{id}, MaxHops: 1, MaxEntities: 1, MaxRelations: 1})
+			if err != nil {
+				return nil, false, err
+			}
 			for _, ent := range pg.Entities {
-				if err == nil && ent.EntityID == id {
+				if ent.EntityID == id {
+					if ent.KindID != "" {
+						kinds[id] = ent.KindID
+					}
 					return mergeEntityFields(ent), true, nil
 				}
 			}
-			return nil, false, err
+			if !activeKindsLoaded {
+				activeKinds, err = e.store.ListActiveKinds(ctx)
+				if err != nil {
+					return nil, false, err
+				}
+				activeKindsLoaded = true
+			}
+			for _, kr := range activeKinds {
+				if kr.KindID == "" {
+					continue
+				}
+				ev, ok, rErr := e.store.ReadEntity(ctx, branchID, snapSeq, kr.KindID, id)
+				if rErr != nil {
+					return nil, false, rErr
+				}
+				if ok {
+					kinds[id] = kr.KindID
+					return mergeEntityFields(ev), true, nil
+				}
+			}
+			return nil, false, nil
 		},
 		ResolveNeighbors: func(ctx context.Context, id, dir, relKind string, limit int) ([]map[string]any, error) {
 			var rk []string
@@ -176,12 +238,176 @@ func (e *CELPolicyEvaluator) buildHostBindings(branchID, snapSeq int64, muts []k
 		},
 	}
 }
+
 func mergeEntityFields(ev kernel.EntityView) map[string]any {
-	out := map[string]any{"entity_id": ev.EntityID, "kind_id": ev.KindID, "namespace_id": ev.NamespaceID}
-	for k, v := range ev.Intended {
-		out[k] = v
+	intended := normalizeCELFieldMap(ev.Intended)
+	observed := normalizeCELFieldMap(ev.Observed)
+	out := make(map[string]any, len(intended)+5)
+	out["entity_id"] = ev.EntityID
+	out["kind_id"] = ev.KindID
+	out["namespace_id"] = ev.NamespaceID
+	out["intended"] = intended
+	out["observed"] = observed
+	for k, v := range intended {
+		if !reservedEntityKeys[k] {
+			out[k] = v
+		}
 	}
 	return out
+}
+
+func readEntityIfSupported(ctx context.Context, store kernel.KernelStore, branchID, snapSeq int64, kindID, entityID string) (ev kernel.EntityView, ok bool) {
+	if store == nil || kindID == "" || entityID == "" {
+		return kernel.EntityView{}, false
+	}
+	defer func() {
+		if recover() != nil {
+			ev, ok = kernel.EntityView{}, false
+		}
+	}()
+	loaded, found, err := store.ReadEntity(ctx, branchID, snapSeq, kindID, entityID)
+	if err != nil || !found {
+		return kernel.EntityView{}, false
+	}
+	return loaded, true
+}
+
+func projectProposedMutation(ctx context.Context, store kernel.KernelStore, branchID, snapSeq int64, m kernel.EntityMutation) map[string]any {
+	ev := kernel.EntityView{
+		BranchID:    branchID,
+		SnapshotSeq: snapSeq,
+		EntityID:    m.EntityID,
+		KindID:      m.KindID,
+		NamespaceID: m.NamespaceID,
+		Intended:    map[string]any{},
+		Observed:    map[string]any{},
+	}
+	if m.Op != "delete" {
+		if loaded, ok := readEntityIfSupported(ctx, store, branchID, snapSeq, m.KindID, m.EntityID); ok {
+			if ev.NamespaceID == "" {
+				ev.NamespaceID = loaded.NamespaceID
+			}
+			for k, v := range loaded.Intended {
+				ev.Intended[k] = v
+			}
+			for k, v := range loaded.Observed {
+				ev.Observed[k] = v
+			}
+		}
+	}
+	if m.Plane == "observed" {
+		for k, v := range m.Fields {
+			ev.Observed[k] = v
+		}
+	} else {
+		for k, v := range m.Fields {
+			ev.Intended[k] = v
+		}
+	}
+	row := mergeEntityFields(ev)
+	if _, exists := row["plane"]; !exists {
+		row["plane"] = m.Plane
+	}
+	if _, exists := row["op"]; !exists {
+		row["op"] = m.Op
+	}
+	return row
+}
+
+func normalizeProposedEntityMap(raw map[string]any) map[string]any {
+	var rawIntended, rawObserved map[string]any
+	if m, ok := raw["intended"].(map[string]any); ok {
+		rawIntended = m
+	}
+	if m, ok := raw["observed"].(map[string]any); ok {
+		rawObserved = m
+	}
+	intended := normalizeCELFieldMap(rawIntended)
+	observed := normalizeCELFieldMap(rawObserved)
+	out := make(map[string]any, len(raw)+len(intended)+2)
+	for k, v := range raw {
+		if k == "intended" || k == "observed" {
+			continue
+		}
+		nv := normalizeCELValue(v)
+		out[k] = nv
+		if !reservedEntityKeys[k] && k != "plane" && k != "op" {
+			if _, exists := intended[k]; !exists {
+				intended[k] = nv
+			}
+		}
+	}
+	out["intended"] = intended
+	out["observed"] = observed
+	for k, v := range intended {
+		if !reservedEntityKeys[k] {
+			if _, exists := out[k]; !exists {
+				out[k] = v
+			}
+		}
+	}
+	return out
+}
+
+func normalizeCELFieldMap(in map[string]any) map[string]any {
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		out[k] = normalizeCELValue(v)
+	}
+	return out
+}
+
+func isNormalizedRangeMap(m map[string]any) bool {
+	if len(m) != 3 {
+		return false
+	}
+	_, okL := m["lower"].(int64)
+	_, okU := m["upper"].(int64)
+	_, okR := m["raw"].(string)
+	return okL && okU && okR
+}
+
+func normalizeCELValue(v any) any {
+	switch x := v.(type) {
+	case string:
+		m := intRangeLiteralRe.FindStringSubmatch(x)
+		if len(m) != 5 {
+			return x
+		}
+		lo, errLo := strconv.ParseInt(m[2], 10, 64)
+		hi, errHi := strconv.ParseInt(m[3], 10, 64)
+		if errLo != nil || errHi != nil {
+			return x
+		}
+		if m[1] == "(" {
+			if lo == math.MaxInt64 {
+				return x
+			}
+			lo++
+		}
+		if m[4] == "]" {
+			if hi == math.MaxInt64 {
+				return x
+			}
+			hi++
+		}
+		return map[string]any{"lower": lo, "upper": hi, "raw": x}
+	case [16]byte:
+		return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", x[0:4], x[4:6], x[6:8], x[8:10], x[10:16])
+	case map[string]any:
+		if isNormalizedRangeMap(x) {
+			return map[string]any{"lower": x["lower"], "upper": x["upper"], "raw": x["raw"]}
+		}
+		return normalizeCELFieldMap(x)
+	case []any:
+		out := make([]any, len(x))
+		for i, elem := range x {
+			out[i] = normalizeCELValue(elem)
+		}
+		return out
+	default:
+		return v
+	}
 }
 func evaluatePolicySafe(ctx context.Context, seam PolicyEvaluatorSeam, in PolicyInput) (dec PolicyDecision) {
 	defer func() {

@@ -42,6 +42,10 @@ type stubStore struct {
 	dryRunRes          kernel.MergeResult
 	mergeRes           kernel.MergeResult
 	relStaged          bool
+	entities           map[string]kernel.EntityView
+	neighborhoodPage   kernel.NeighborhoodPage
+	listKindsCalls     int
+	readKinds          []string
 }
 
 func (s *stubStore) IsPrincipalRevoked(context.Context, string, time.Time) (bool, error) {
@@ -95,7 +99,20 @@ func (s *stubStore) AbortBranch(_ context.Context, id int64, _ string, _ time.Ti
 	return kernel.BranchRecord{BranchID: id, Status: "aborted", PinState: "released"}, nil
 }
 func (s *stubStore) ListActiveKinds(context.Context) ([]kernel.KindTableRecord, error) {
+	s.listKindsCalls++
 	return s.activeKinds, nil
+}
+func (s *stubStore) ReadEntity(_ context.Context, _ int64, _ int64, kindID, entityID string) (kernel.EntityView, bool, error) {
+	s.readKinds = append(s.readKinds, kindID+":"+entityID)
+	if s.entities != nil {
+		if ev, ok := s.entities[kindID+"\x00"+entityID]; ok {
+			return ev, true, nil
+		}
+	}
+	return kernel.EntityView{}, false, nil
+}
+func (s *stubStore) QueryNeighborhood(context.Context, kernel.NeighborhoodQuery) (kernel.NeighborhoodPage, error) {
+	return s.neighborhoodPage, nil
 }
 func (s *stubStore) ListConstraintBindings(context.Context, string, string) ([]kernel.ConstraintBindingRecord, error) {
 	return s.constraintBindings, nil
@@ -913,5 +930,171 @@ extensions:
 	}
 	if !slices.Equal(sf["demo.core.Device"], []string{"cred_uri"}) || fr["demo.core.Device"]["hostname"].Owner != "netops" || len(ps) != 1 || ps[0].Verdict != "REQUIRE_HUMAN" {
 		t.Fatalf("unexpected workspace config: sf=%+v fr=%+v ps=%+v", sf, fr, ps)
+	}
+}
+
+func TestCELPolicyDualPlaneRangeAndCrossKindRef(t *testing.T) {
+	// 1. Gap B: strict integer range [lower, upper) normalization and non-range string preservation.
+	rangeCases := []struct {
+		raw       string
+		wantLower int64
+		wantUpper int64
+	}{
+		{raw: "[1,5)", wantLower: 1, wantUpper: 5},
+		{raw: "[10,20]", wantLower: 10, wantUpper: 21},
+		{raw: "(0,10)", wantLower: 1, wantUpper: 10},
+		{raw: "(0,10]", wantLower: 1, wantUpper: 11},
+		{raw: "[-5,0)", wantLower: -5, wantUpper: 0},
+	}
+	for _, tc := range rangeCases {
+		got, ok := normalizeCELValue(tc.raw).(map[string]any)
+		if !ok || got["lower"] != tc.wantLower || got["upper"] != tc.wantUpper || got["raw"] != tc.raw {
+			t.Fatalf("normalizeCELValue(%q) = %+v, want lower=%d upper=%d", tc.raw, got, tc.wantLower, tc.wantUpper)
+		}
+		again, ok := normalizeCELValue(got).(map[string]any)
+		if !ok || again["raw"] != tc.raw || again["lower"] != tc.wantLower || again["upper"] != tc.wantUpper {
+			t.Fatalf("normalizeCELValue idempotency failed for %q: %+v", tc.raw, again)
+		}
+	}
+	for _, untouched := range []string{
+		"10.0.0.0/24",
+		"2026-01-01T00:00:00Z",
+		"[2026-01-01T00:00:00Z,2026-01-02T00:00:00Z)",
+		"[1.5,2.5)",
+		"[1,)",
+		"empty",
+		"core-rtr",
+	} {
+		if got := normalizeCELValue(untouched); got != untouched {
+			t.Fatalf("normalizeCELValue(%q) mutated string to %#v", untouched, got)
+		}
+	}
+	uuidBytes := [16]byte{0x01, 0x94, 0x00, 0x00, 0x00, 0x00, 0x70, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x01}
+	if got := normalizeCELValue(uuidBytes); got != "01940000-0000-7000-8000-000000000301" {
+		t.Fatalf("normalizeCELValue([16]byte) = %#v", got)
+	}
+
+	// 2. Gap A: dual-plane self.intended / self.observed projection + flat intended compatibility + reserved key guards.
+	emptyProj := mergeEntityFields(kernel.EntityView{EntityID: "e0", KindID: "k0", NamespaceID: defaultNS})
+	if emptyProj["intended"] == nil || emptyProj["observed"] == nil {
+		t.Fatalf("expected non-nil intended and observed maps, got %+v", emptyProj)
+	}
+	proj := mergeEntityFields(kernel.EntityView{
+		EntityID:    "e1",
+		KindID:      "net.core.Device",
+		NamespaceID: defaultNS,
+		Intended: map[string]any{
+			"hostname":  "leaf-01",
+			"kind_id":   "spoofed.kind",
+			"entity_id": "spoofed-id",
+			"observed":  "spoofed-observed",
+		},
+		Observed: map[string]any{
+			"oper_status": "up",
+			"only_obs":    "telemetry",
+		},
+	})
+	if proj["kind_id"] != "net.core.Device" || proj["entity_id"] != "e1" || proj["hostname"] != "leaf-01" {
+		t.Fatalf("unexpected top-level projection: %+v", proj)
+	}
+	if _, leaked := proj["only_obs"]; leaked {
+		t.Fatalf("observed field must not leak to top-level flat map: %+v", proj)
+	}
+	if obsMap, ok := proj["observed"].(map[string]any); !ok || obsMap["oper_status"] != "up" {
+		t.Fatalf("observed map corrupted: %+v", proj["observed"])
+	}
+
+	eval, err := cel.NewEvaluator()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dualEval, err := NewCELPolicyEvaluator(eval, nil, []PolicyRule{
+		{ID: "r_dual", Expression: `self.intended.hostname == "leaf-01" && self.observed.oper_status == "up"`, Verdict: "ALLOW"},
+		{ID: "r_flat", Expression: `self.hostname == "leaf-01"`, Verdict: "ALLOW"},
+	}, 50*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dec, err := dualEval.EvaluatePolicy(context.Background(), PolicyInput{ProposedEntities: []map[string]any{proj}}); err != nil || dec.Verdict != "ALLOW" {
+		t.Fatalf("expected dual-plane + flat ALLOW, got dec=%+v err=%v", dec, err)
+	}
+
+	// 3. Gap C: cross-kind ref() resolution against unmodified main Rack using net-core pack.yaml gate.
+	specs, err := schema.ExtractPackPolicyRules(filepath.Join("..", "..", "workspace", "packs", "net-core"))
+	if err != nil || len(specs) == 0 {
+		t.Fatalf("ExtractPackPolicyRules(net-core): specs=%+v err=%v", specs, err)
+	}
+	const (
+		rackID = "01940000-0000-7000-8000-000000000301"
+		devID  = "01940000-0000-7000-8000-000000000302"
+		alloc1 = "01940000-0000-7000-8000-000000000311"
+		alloc2 = "01940000-0000-7000-8000-000000000312"
+		rackK  = "net.core.Rack"
+		devK   = "net.core.Device"
+		allocK = "net.core.RackUnitAllocation"
+	)
+	now := time.Now().UTC()
+	v, priv := newTestSigner(t)
+	st := &stubStore{
+		branches: map[int64]kernel.BranchRecord{
+			0:  {BranchID: 0, Name: "main", PinnedSchemaBundleID: "bndl_net", LastSnapshotSeq: 1},
+			15: {BranchID: 15, Name: "b/rack", PinnedSchemaBundleID: "bndl_net", BaseSnapshotSeq: 1, LastSnapshotSeq: 2},
+		},
+		activeKinds: []kernel.KindTableRecord{
+			{KindID: devK, PackID: "net.core"},
+			{KindID: rackK, PackID: "net.core"},
+			{KindID: allocK, PackID: "net.core"},
+		},
+		entities: map[string]kernel.EntityView{
+			rackK + "\x00" + rackID: {
+				BranchID: 0, SnapshotSeq: 1, NamespaceID: defaultNS, KindID: rackK, EntityID: rackID,
+				Intended: map[string]any{"name": "R01", "site": "dc1", "u_height": int32(42)},
+			},
+		},
+		diffReport: kernel.BranchDiffReport{
+			SourceBranchID: 15, TargetBranchID: 0, BaseSnapshotSeq: 1, SourceSnapshotSeq: 2, TargetSnapshotSeq: 1,
+			Mutations: []kernel.EntityMutation{
+				{
+					Op: "create", NamespaceID: defaultNS, KindID: allocK, EntityID: alloc1, Plane: "intended",
+					Fields: map[string]any{"rack_id": rackID, "device_id": devID, "face": "front", "u_span": "[1,21)"},
+				},
+				{
+					Op: "create", NamespaceID: defaultNS, KindID: allocK, EntityID: alloc2, Plane: "intended",
+					Fields: map[string]any{"rack_id": rackID, "device_id": devID, "face": "rear", "u_span": "[21,43)"},
+				},
+			},
+		},
+	}
+	h, err := NewHTTPHandler(st, v, nil, nil, nil, specs, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatalf("NewHTTPHandler(net-core): %v", err)
+	}
+	agentTok := signCap(t, priv, auth.Capability{
+		CapVersion: "1.0", TokenID: "t_rack", PrincipalID: "agt_rack", PrincipalType: "agent",
+		IssuedAt: now.Add(-time.Second), ExpiresAt: now.Add(10 * time.Minute),
+		AllowedNamespaces: []string{defaultNS}, AllowedBranches: []string{"b/rack"},
+		AllowedPlanes: []string{"intended"}, AllowedOperations: []string{"proposal.submit"},
+		SchemaScopes: []auth.SchemaScope{{Kind: allocK}}, MaxEntitiesBatch: 10,
+	})
+	if res, isErr := invokeHandlerTool(t, h, agentTok, "proposal.submit", map[string]any{"branch_id": 15}); isErr || res["status"] != "merged" {
+		t.Fatalf("expected ALLOW merge for [1,21) and [21,43) in 42U rack, got isErr=%v res=%+v", isErr, res)
+	}
+	if st.listKindsCalls != 1 {
+		t.Fatalf("expected ListActiveKinds cached to 1 call per EvaluatePolicy, got %d", st.listKindsCalls)
+	}
+	devProbes := 0
+	for _, rk := range st.readKinds {
+		if rk == devK+":"+rackID {
+			devProbes++
+		}
+	}
+	if devProbes != 1 {
+		t.Fatalf("expected cached kinds[rackID] to probe %s once across 2 mutations, got %d (%v)", devK, devProbes, st.readKinds)
+	}
+
+	// Out-of-bounds u_span [40,45) > 42 + 1 must return POLICY_DENIED.
+	st.diffReport.Mutations[1].Fields["u_span"] = "[40,45)"
+	if res, isErr := invokeHandlerTool(t, h, agentTok, "proposal.submit", map[string]any{"branch_id": 15}); !isErr || res["code"] != "POLICY_DENIED" {
+		t.Fatalf("expected POLICY_DENIED for u_span [40,45) on 42U rack, got isErr=%v res=%+v", isErr, res)
 	}
 }

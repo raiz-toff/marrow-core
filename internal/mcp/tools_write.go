@@ -377,11 +377,7 @@ func (s *Server) toolProposalSubmit(ctx context.Context, cap auth.Capability, ra
 	}
 	propEnts := make([]map[string]any, 0, len(diff.Mutations))
 	for _, m := range diff.Mutations {
-		row := map[string]any{"entity_id": m.EntityID, "kind_id": m.KindID, "namespace_id": m.NamespaceID, "plane": m.Plane, "op": m.Op}
-		for k, v := range m.Fields {
-			row[k] = v
-		}
-		propEnts = append(propEnts, row)
+		propEnts = append(propEnts, projectProposedMutation(ctx, s.store, a.BranchID, src.LastSnapshotSeq, m))
 	}
 	pol := evaluatePolicySafe(ctx, s.policy, PolicyInput{PrincipalID: cap.PrincipalID, PrincipalType: cap.PrincipalType, CapabilityID: cap.TokenID, BranchID: a.BranchID, ProposalID: a.ProposalID, TargetSchemaBundleID: tgt.PinnedSchemaBundleID, SnapshotSeq: src.LastSnapshotSeq, Mutations: diff.Mutations, ProposedEntities: propEnts})
 	mrReq.PolicyEvalDigest = pol.PolicyEvalDigest

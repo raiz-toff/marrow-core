@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -655,5 +656,166 @@ func TestPG_NewHTTPHandler_CELPolicySharedCursorKeysAndReadScopes(t *testing.T) 
 	}
 	if res, isErr := invokeHandlerTool(t, hPol, writeTok, "proposal.submit", map[string]any{"branch_id": bidD, "proposal_id": pidD}); !isErr || res["code"] != "POLICY_DENIED" {
 		t.Fatalf("DENY failed: isErr=%v res=%+v", isErr, res)
+	}
+}
+
+func TestPG_NetCoreRackUnitAllocationCELGate(t *testing.T) {
+	dsn := os.Getenv("MARROW_TEST_PG_DSN")
+	if dsn == "" {
+		t.Skip("MARROW_TEST_PG_DSN not set")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	pg, ts, err := kernel.OpenTempSchemaStore(ctx, dsn)
+	if err != nil {
+		t.Fatalf("OpenTempSchemaStore: %v", err)
+	}
+	defer func() {
+		pg.Close()
+		_ = kernel.DropTempSchema(context.Background(), ts)
+	}()
+	if err := pg.Bootstrap(ctx); err != nil {
+		t.Fatalf("Bootstrap: %v", err)
+	}
+
+	const (
+		rackKind  = "net.core.Rack"
+		devKind   = "net.core.Device"
+		allocKind = "net.core.RackUnitAllocation"
+		bundleID  = "bndl_0000000000000000"
+	)
+	for _, plan := range []kernel.KindDDLPlan{
+		{
+			PackID: "net.core", KindName: "Rack", KindID: rackKind, SchemaBundleID: bundleID, StorageEpoch: 1,
+			SpecTable:   kernel.BuildIdentifier("kind_", "net.core\x00Rack", "net_core_rack", "_e1_spec"),
+			ObsTable:    kernel.BuildIdentifier("kind_", "net.core\x00Rack", "net_core_rack", "_e1_obs"),
+			SpecColumns: []kernel.ColumnDef{{Name: "name", SQLType: "text"}, {Name: "site", SQLType: "text"}, {Name: "u_height", SQLType: "integer"}},
+		},
+		{
+			PackID: "net.core", KindName: "Device", KindID: devKind, SchemaBundleID: bundleID, StorageEpoch: 1,
+			SpecTable:   kernel.BuildIdentifier("kind_", "net.core\x00Device", "net_core_device", "_e1_spec"),
+			ObsTable:    kernel.BuildIdentifier("kind_", "net.core\x00Device", "net_core_device", "_e1_obs"),
+			SpecColumns: []kernel.ColumnDef{{Name: "hostname", SQLType: "text"}, {Name: "role", SQLType: "text"}, {Name: "admin_state", SQLType: "text"}},
+			ObsColumns:  []kernel.ColumnDef{{Name: "oper_status", SQLType: "text"}},
+		},
+		{
+			PackID: "net.core", KindName: "RackUnitAllocation", KindID: allocKind, SchemaBundleID: bundleID, StorageEpoch: 1,
+			SpecTable: kernel.BuildIdentifier("kind_", "net.core\x00RackUnitAllocation", "net_core_rua", "_e1_spec"),
+			ObsTable:  kernel.BuildIdentifier("kind_", "net.core\x00RackUnitAllocation", "net_core_rua", "_e1_obs"),
+			SpecColumns: []kernel.ColumnDef{
+				{Name: "rack_id", SQLType: "uuid"},
+				{Name: "device_id", SQLType: "uuid"},
+				{Name: "face", SQLType: "text"},
+				{Name: "u_span", SQLType: "int4range"},
+			},
+		},
+	} {
+		if err := pg.ApplyKindDDL(ctx, plan); err != nil {
+			t.Fatalf("ApplyKindDDL(%s): %v", plan.KindID, err)
+		}
+	}
+
+	const (
+		rackID      = "01940000-0000-7000-8000-000000000401"
+		devID       = "01940000-0000-7000-8000-000000000402"
+		allocPassID = "01940000-0000-7000-8000-000000000411"
+		allocDenyID = "01940000-0000-7000-8000-000000000412"
+	)
+	seedRec, err := pg.CommitMutation(ctx, kernel.MutationBatch{
+		BranchID: 0, CommitPlane: "intended", PrincipalID: "hum_1", PrincipalType: "human",
+		Entities: []kernel.EntityMutation{
+			{Op: "create", KindID: rackKind, EntityID: rackID, Plane: "intended", Fields: map[string]any{"name": "R01", "site": "dc1", "u_height": 42}},
+			{Op: "create", KindID: devKind, EntityID: devID, Plane: "intended", Fields: map[string]any{"hostname": "leaf-01", "role": "leaf", "admin_state": "active"}},
+		},
+	})
+	if err != nil || seedRec.SnapshotID != "0@1" {
+		t.Fatalf("seed main (0@1) failed: rec=%+v err=%v", seedRec, err)
+	}
+
+	specs, err := schema.ExtractPackPolicyRules(filepath.Join("..", "..", "workspace", "packs", "net-core"))
+	if err != nil || len(specs) == 0 {
+		t.Fatalf("ExtractPackPolicyRules(net-core): specs=%+v err=%v", specs, err)
+	}
+	now := time.Now().UTC()
+	v, priv := newTestSigner(t)
+	h, err := NewHTTPHandler(pg, v, nil, nil, nil, specs, nil)
+	if err != nil {
+		t.Fatalf("NewHTTPHandler: %v", err)
+	}
+	writeTok := signCap(t, priv, auth.Capability{
+		CapVersion: "1.0", TokenID: "pg_rua_w", PrincipalID: "agt_rua", PrincipalType: "agent",
+		IssuedAt: now.Add(-time.Second), ExpiresAt: now.Add(10 * time.Minute),
+		AllowedNamespaces: []string{defaultNS},
+		AllowedBranches:   []string{"b/rack-pass", "b/rack-deny", "b/rack-partial"},
+		AllowedPlanes:     []string{"intended"},
+		AllowedOperations: []string{"branch.open", "branch.patch", "proposal.submit"},
+		SchemaScopes:      []auth.SchemaScope{{Kind: allocKind}},
+		MaxEntitiesBatch:  10,
+	})
+
+	// 1. Valid allocation [1,43) fits 42U Rack committed on main (0@1) -> proposal.submit merges.
+	boPass, isErr := invokeHandlerTool(t, h, writeTok, "branch.open", map[string]any{"name": "b/rack-pass", "create_proposal": true})
+	if isErr {
+		t.Fatalf("branch.open b/rack-pass: %+v", boPass)
+	}
+	bidPass, pidPass := int64(boPass["branch_id"].(float64)), boPass["proposal_id"].(string)
+	if res, isErr := invokeHandlerTool(t, h, writeTok, "branch.patch", map[string]any{
+		"branch_id": bidPass,
+		"entities": []map[string]any{{
+			"Op": "create", "KindID": allocKind, "EntityID": allocPassID, "Plane": "intended",
+			"Fields": map[string]any{"rack_id": rackID, "device_id": devID, "face": "front", "u_span": "[1,43)"},
+		}},
+	}); isErr {
+		t.Fatalf("branch.patch b/rack-pass: %+v", res)
+	}
+	subPass, isErr := invokeHandlerTool(t, h, writeTok, "proposal.submit", map[string]any{"branch_id": bidPass, "proposal_id": pidPass})
+	if isErr || subPass["status"] != "merged" {
+		t.Fatalf("expected proposal.submit ALLOW merge for u_span [1,43) on 42U rack, got isErr=%v res=%+v", isErr, subPass)
+	}
+	if mergedEV, found, rErr := pg.ReadEntity(ctx, 0, 2, allocKind, allocPassID); rErr != nil || !found || mergedEV.Intended["u_span"] != "[1,43)" {
+		t.Fatalf("expected merged RackUnitAllocation on main 0@2, got found=%v ev=%+v err=%v", found, mergedEV, rErr)
+	}
+
+	// 2. Out-of-bounds allocation [40,45) exceeds 42U Rack (45 > 42 + 1) -> proposal.submit returns POLICY_DENIED.
+	boDeny, isErr := invokeHandlerTool(t, h, writeTok, "branch.open", map[string]any{"name": "b/rack-deny", "create_proposal": true})
+	if isErr {
+		t.Fatalf("branch.open b/rack-deny: %+v", boDeny)
+	}
+	bidDeny, pidDeny := int64(boDeny["branch_id"].(float64)), boDeny["proposal_id"].(string)
+	if res, isErr := invokeHandlerTool(t, h, writeTok, "branch.patch", map[string]any{
+		"branch_id": bidDeny,
+		"entities": []map[string]any{{
+			"Op": "create", "KindID": allocKind, "EntityID": allocDenyID, "Plane": "intended",
+			"Fields": map[string]any{"rack_id": rackID, "device_id": devID, "face": "rear", "u_span": "[40,45)"},
+		}},
+	}); isErr {
+		t.Fatalf("branch.patch b/rack-deny: %+v", res)
+	}
+	subDeny, isErr := invokeHandlerTool(t, h, writeTok, "proposal.submit", map[string]any{"branch_id": bidDeny, "proposal_id": pidDeny})
+	if !isErr || subDeny["code"] != "POLICY_DENIED" {
+		t.Fatalf("expected POLICY_DENIED for u_span [40,45) on 42U rack, got isErr=%v res=%+v", isErr, subDeny)
+	}
+	if _, found, _ := pg.ReadEntity(ctx, 0, 2, allocKind, allocDenyID); found {
+		t.Fatal("denied RackUnitAllocation must not exist on main")
+	}
+
+	// 3. Partial update modifying only u_span (inheriting rack_id from main overlay) with closed [10,20] -> merges as [10,21).
+	boPart, isErr := invokeHandlerTool(t, h, writeTok, "branch.open", map[string]any{"name": "b/rack-partial", "create_proposal": true})
+	if isErr {
+		t.Fatalf("branch.open b/rack-partial: %+v", boPart)
+	}
+	bidPart, pidPart := int64(boPart["branch_id"].(float64)), boPart["proposal_id"].(string)
+	if res, isErr := invokeHandlerTool(t, h, writeTok, "branch.patch", map[string]any{
+		"branch_id": bidPart,
+		"entities": []map[string]any{{
+			"Op": "update", "KindID": allocKind, "EntityID": allocPassID, "Plane": "intended",
+			"Fields": map[string]any{"u_span": "[10,20]"},
+		}},
+	}); isErr {
+		t.Fatalf("branch.patch b/rack-partial: %+v", res)
+	}
+	subPart, isErr := invokeHandlerTool(t, h, writeTok, "proposal.submit", map[string]any{"branch_id": bidPart, "proposal_id": pidPart})
+	if isErr || subPart["status"] != "merged" {
+		t.Fatalf("expected partial update ALLOW merge for [10,20], got isErr=%v res=%+v", isErr, subPart)
 	}
 }
