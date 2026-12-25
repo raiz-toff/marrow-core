@@ -561,3 +561,152 @@ func TestPG_SyncBundleDDL_AllAllowedColumnSQLTypesRoundTrip(t *testing.T) {
 		t.Fatalf("SyncBundleDDL all types idempotent v2 failed: rep1=%+v rep2=%+v err=%v", rep1, rep2, err)
 	}
 }
+
+func TestPG_SyncBundleDDL_DeactivatesRetiredKindsPreservingPhysicalTables(t *testing.T) {
+	if os.Getenv("MARROW_TEST_PG_DSN") == "" {
+		t.Skip("MARROW_TEST_PG_DSN not set")
+	}
+	store, _ := openTestPGStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+
+	kindAID := "net.legacy.LegacyRack"
+	specA := BuildIdentifier("kind_", "net.legacy\x00LegacyRack", "net_legacy_LegacyRack", "_e1_spec")
+	obsA := BuildIdentifier("kind_", "net.legacy\x00LegacyRack", "net_legacy_LegacyRack", "_e1_obs")
+	kindPlanA := KindDDLPlan{
+		PackID:       "net.legacy",
+		KindName:     "LegacyRack",
+		KindID:       kindAID,
+		StorageEpoch: 1,
+		SpecTable:    specA,
+		ObsTable:     obsA,
+		SpecColumns:  []ColumnDef{{Name: "rack_code", SQLType: "text"}},
+		ObsColumns:   []ColumnDef{{Name: "power_watts", SQLType: "integer"}},
+	}
+
+	kindBID := "net.core.ActiveDevice"
+	specB := BuildIdentifier("kind_", "net.core\x00ActiveDevice", "net_core_ActiveDevice", "_e1_spec")
+	obsB := BuildIdentifier("kind_", "net.core\x00ActiveDevice", "net_core_ActiveDevice", "_e1_obs")
+	kindPlanB := KindDDLPlan{
+		PackID:       "net.core",
+		KindName:     "ActiveDevice",
+		KindID:       kindBID,
+		StorageEpoch: 1,
+		SpecTable:    specB,
+		ObsTable:     obsB,
+		SpecColumns:  []ColumnDef{{Name: "hostname", SQLType: "text"}},
+		ObsColumns:   []ColumnDef{{Name: "uptime_sec", SQLType: "bigint"}},
+	}
+
+	planV1 := BundleDDLPlan{
+		BundleID: "bndl_retire_v1",
+		Kinds:    []KindDDLPlan{kindPlanA, kindPlanB},
+	}
+	rep1, err := store.SyncBundleDDL(ctx, planV1, 3*time.Second)
+	if err != nil {
+		t.Fatalf("SyncBundleDDL v1: %v", err)
+	}
+	if !slices.Equal(rep1.CreatedKinds, []string{kindAID, kindBID}) {
+		t.Fatalf("expected created kinds [%s %s], got %+v", kindAID, kindBID, rep1)
+	}
+
+	// Seed an entity on kindA and verify historical data + provenance exist before retirement.
+	entA, _ := newUUIDv7String()
+	rcA, err := store.CommitMutation(ctx, MutationBatch{
+		BranchID:        0,
+		CommitPlane:     "intended",
+		PrincipalID:     "usr_ops",
+		PrincipalType:   "human",
+		CausalRequestID: "retire-seed-a",
+		Entities: []EntityMutation{{
+			Op:       "create",
+			KindID:   kindAID,
+			EntityID: entA,
+			Fields:   map[string]any{"rack_code": "RACK-42"},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("seed kindA entity: %v", err)
+	}
+
+	activeV1, err := store.ListActiveKinds(ctx)
+	if err != nil {
+		t.Fatalf("ListActiveKinds v1: %v", err)
+	}
+	activeIDsV1 := make([]string, 0, len(activeV1))
+	for _, k := range activeV1 {
+		activeIDsV1 = append(activeIDsV1, k.KindID)
+	}
+	if !slices.Contains(activeIDsV1, kindAID) || !slices.Contains(activeIDsV1, kindBID) {
+		t.Fatalf("expected both %s and %s active in v1, got %v", kindAID, kindBID, activeIDsV1)
+	}
+
+	// Sync Bundle V2 with kindB ONLY (same or new bundle_id -> test same bundle_id too to ensure deactivation alone bumps ddl_epoch!).
+	planV2 := BundleDDLPlan{
+		BundleID: "bndl_retire_v2",
+		Kinds:    []KindDDLPlan{kindPlanB},
+	}
+	epochBeforeV2 := store.CurrentDDLEpoch()
+	rep2, err := store.SyncBundleDDL(ctx, planV2, 3*time.Second)
+	if err != nil {
+		t.Fatalf("SyncBundleDDL v2 (retire kindA): %v", err)
+	}
+	if rep2.DDLEpoch <= epochBeforeV2 || rep2.DDLEpoch <= rep1.DDLEpoch {
+		t.Fatalf("expected ddl_epoch bump on kind retirement: before=%d got=%d", epochBeforeV2, rep2.DDLEpoch)
+	}
+	if !slices.Equal(rep2.DeactivatedKinds, []string{kindAID}) {
+		t.Fatalf("expected DeactivatedKinds=[%s], got %+v", kindAID, rep2)
+	}
+
+	// Re-running planV2 is an idempotent no-op without bumping ddl_epoch.
+	rep2Noop, err := store.SyncBundleDDL(ctx, planV2, 3*time.Second)
+	if err != nil || rep2Noop.DDLEpoch != rep2.DDLEpoch || len(rep2Noop.DeactivatedKinds) != 0 {
+		t.Fatalf("expected idempotent v2 re-run at epoch %d, got rep=%+v err=%v", rep2.DDLEpoch, rep2Noop, err)
+	}
+
+	// ListActiveKinds hides retired kindA while keeping kindB active.
+	activeV2, err := store.ListActiveKinds(ctx)
+	if err != nil {
+		t.Fatalf("ListActiveKinds v2: %v", err)
+	}
+	var activeIDsV2 []string
+	for _, k := range activeV2 {
+		activeIDsV2 = append(activeIDsV2, k.KindID)
+	}
+	if slices.Contains(activeIDsV2, kindAID) || !slices.Contains(activeIDsV2, kindBID) {
+		t.Fatalf("expected %s deactivated and %s active, got %v", kindAID, kindBID, activeIDsV2)
+	}
+	if _, err := store.ActiveKindTable(ctx, kindAID); err == nil {
+		t.Fatalf("expected ActiveKindTable(%s) to fail after deactivation", kindAID)
+	}
+
+	// Physical tables, registry row (is_active=false), historical entity row, and provenance MUST remain intact.
+	var regActive, hasSpecTbl, hasObsTbl bool
+	if err := store.pool.QueryRow(ctx, `SELECT is_active FROM schema_kind_registry WHERE kind_id = $1 AND storage_epoch = 1`, kindAID).Scan(&regActive); err != nil {
+		t.Fatalf("query retired registry row: %v", err)
+	}
+	if regActive {
+		t.Fatalf("expected schema_kind_registry.is_active=false for %s", kindAID)
+	}
+	if err := store.pool.QueryRow(ctx, `
+		SELECT
+			to_regclass(pg_catalog.quote_ident(current_schema()) || '.' || pg_catalog.quote_ident($1)) IS NOT NULL,
+			to_regclass(pg_catalog.quote_ident(current_schema()) || '.' || pg_catalog.quote_ident($2)) IS NOT NULL`,
+		specA, obsA).Scan(&hasSpecTbl, &hasObsTbl); err != nil {
+		t.Fatalf("check physical tables for retired kind: %v", err)
+	}
+	if !hasSpecTbl || !hasObsTbl {
+		t.Fatalf("expected physical tables intact for retired kind, got spec=%v obs=%v", hasSpecTbl, hasObsTbl)
+	}
+	qSpecA, err := QuoteIdentifier(specA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var savedCode string
+	if err := store.pool.QueryRow(ctx, `SELECT "rack_code" FROM `+qSpecA+` WHERE "branch_id" = 0 AND "entity_id" = $1::uuid`, entA).Scan(&savedCode); err != nil || savedCode != "RACK-42" {
+		t.Fatalf("expected historical entity row preserved in %s, got code=%q err=%v", specA, savedCode, err)
+	}
+	if prov, ok, err := store.GetProvenance(ctx, rcA.ProvenanceID); err != nil || !ok || prov.ProvenanceID != rcA.ProvenanceID {
+		t.Fatalf("expected provenance preserved after kind deactivation, ok=%v err=%v", ok, err)
+	}
+}

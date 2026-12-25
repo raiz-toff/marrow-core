@@ -451,6 +451,124 @@ rules:
 	requireDiagCode(t, diags, "PACK_SYMLINK_FORBIDDEN")
 }
 
+func writeTarGzEntries(t *testing.T, outPath string, files map[string]string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, 0, len(files))
+	for name := range files {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	var buf bytes.Buffer
+	gzw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gzw)
+	for _, name := range names {
+		content := files[name]
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(content))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gzw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(outPath, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestResolveWorkspaceBundle_ArchivePackLintAndMigrations(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, otherPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubKeys := map[string]ed25519.PublicKey{"k1": pub}
+
+	packBody := strings.TrimSpace(`
+api_version: marrow.pack/v1
+id: net.arch
+version: 1.1.0
+kernel_api_range: ">=1.0.0 <2.0.0"
+schema_kinds:
+  - name: Link
+    fields:
+      mtu: { type: int32, plane: intended }
+`) + "\n"
+	packSum := sha256.Sum256([]byte(packBody))
+	packDig := "sha256:" + hex.EncodeToString(packSum[:])
+	packSig := hex.EncodeToString(ed25519.Sign(priv, []byte(packDig)))
+	signedPack := packBody + fmt.Sprintf("signature:\n  alg: ed25519\n  key_id: k1\n  digest: %q\n  sig: %q\n", packDig, packSig)
+
+	migBody := `api_version: marrow.migration/v1
+pack_id: net.arch
+from_version: "1.0.0"
+to_version: "1.1.0"
+rules:
+  - { target: "Link.mtu", plane: intended, op: clamp_range, min: 1280, max: 9000 }
+`
+	var mb migrationBundle
+	if mDiags := decodeYAMLStrict("001.yaml", []byte(migBody), &mb, false); len(mDiags) > 0 {
+		t.Fatal(mDiags)
+	}
+	migPayload, migDig, err := canonicalMigrationPayload(&mb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	validMigSig := hex.EncodeToString(ed25519.Sign(priv, migPayload))
+	signedMig := migBody + fmt.Sprintf("signature:\n  alg: ed25519\n  key_id: k1\n  digest: %q\n  sig: %q\n", migDig, validMigSig)
+
+	// 1. Valid signed .tar.gz archive with signed clamp_range migration passes LintPath and extracts MigrationOps.
+	wsValid := t.TempDir()
+	writeTarGzEntries(t, filepath.Join(wsValid, "packs", "arch.tar.gz"), map[string]string{
+		"pack.yaml":           signedPack,
+		"migrations/001.yaml": signedMig,
+	})
+	bundle, diags, err := ResolveWorkspaceBundle(wsValid, noSysPath(t), pubKeys)
+	if err != nil || len(diags) != 0 {
+		t.Fatalf("expected valid .tar.gz pack with signed migration to pass, err=%v diags=%+v", err, diags)
+	}
+	if len(bundle.Extensions) != 1 || !bundle.Extensions[0].SignatureVerified || !slices.Equal(bundle.Extensions[0].MigrationOps, []string{"clamp_range"}) {
+		t.Fatalf("unexpected resolved archive extension: %+v", bundle.Extensions)
+	}
+
+	// 2. .tar.gz archive with unsigned clamp_range migration fails via LintPath with UNSIGNED_MIGRATION_RULE.
+	wsUnsignedMig := t.TempDir()
+	writeTarGzEntries(t, filepath.Join(wsUnsignedMig, "packs", "arch.tar.gz"), map[string]string{
+		"pack.yaml":           signedPack,
+		"migrations/001.yaml": migBody,
+	})
+	_, diags, err = ResolveWorkspaceBundle(wsUnsignedMig, noSysPath(t), pubKeys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireDiagCode(t, diags, "UNSIGNED_MIGRATION_RULE")
+
+	// 3. .tar.gz archive with untrusted migration signature fails via LintPath with MIGRATION_SIGNATURE_INVALID.
+	badMigSig := hex.EncodeToString(ed25519.Sign(otherPriv, migPayload))
+	badSignedMig := migBody + fmt.Sprintf("signature:\n  alg: ed25519\n  key_id: k1\n  digest: %q\n  sig: %q\n", migDig, badMigSig)
+	wsBadMigSig := t.TempDir()
+	writeTarGzEntries(t, filepath.Join(wsBadMigSig, "packs", "arch.tar.gz"), map[string]string{
+		"pack.yaml":           signedPack,
+		"migrations/001.yaml": badSignedMig,
+	})
+	_, diags, err = ResolveWorkspaceBundle(wsBadMigSig, noSysPath(t), pubKeys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireDiagCode(t, diags, "MIGRATION_SIGNATURE_INVALID")
+}
+
 func TestWorkspaceLockfile_CapabilityGateRelockAndCheckOnly(t *testing.T) {
 	noSys := filepath.Join(t.TempDir(), "no-sys")
 	ws := t.TempDir()
@@ -632,6 +750,22 @@ relation_kinds:
 	// 2. Clean match -> nil, nil.
 	if d, unapplied = DiffBundleAgainstStore(baseBundle.DDLPlan, activeKinds, activeBindings); len(d) != 0 || len(unapplied) != 0 {
 		t.Fatalf("expected clean match, got diags=%+v unapplied=%v", d, unapplied)
+	}
+
+	// 2b. Retired active kind in store absent from non-empty plan.Kinds -> unapplied deactivate:<kind_id>.
+	withRetired := append(slices.Clone(activeKinds), kernel.KindTableRecord{
+		KindID:         "net.legacy.OldSwitch",
+		PackID:         "net.legacy",
+		KindName:       "OldSwitch",
+		SchemaBundleID: kp.SchemaBundleID,
+		StorageEpoch:   1,
+		SpecColumns:    []string{"hostname"},
+	})
+	if d, unapplied = DiffBundleAgainstStore(baseBundle.DDLPlan, withRetired, activeBindings); len(d) != 0 || !slices.Equal(unapplied, []string{"deactivate:net.legacy.OldSwitch"}) {
+		t.Fatalf("expected unapplied retired kind deactivation, got diags=%+v unapplied=%v", d, unapplied)
+	}
+	if d, unapplied = DiffBundleAgainstStore(kernel.BundleDDLPlan{}, withRetired, nil); len(d) != 0 || len(unapplied) != 0 {
+		t.Fatalf("expected empty plan.Kinds not to deactivate store kinds, got diags=%+v unapplied=%v", d, unapplied)
 	}
 
 	// 3. Additive nullable column -> unapplied net.dcim.Device(+asset_tag), zero diagnostics.

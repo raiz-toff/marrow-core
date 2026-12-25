@@ -46,28 +46,29 @@ var (
 
 // ServeConfig configures the HTTP server, mounted extra handlers, and background workers.
 type ServeConfig struct {
-	DSN                  string
-	Addr                 string
-	Verifier             *auth.Verifier
-	SecretFields         map[string][]string
-	FieldRules           map[string]map[string]ownership.FieldRule
-	AllowedOrigins       []string
-	CursorKeys           []kernel.CursorKey
-	WorkspaceDir         string
-	SystemDir            string
-	UIDir                string
-	PubKeys              map[string]ed25519.PublicKey
-	Overlay              *Overlay
-	MCPEnable            bool
-	MCPBuilder           func(kernel.KernelStore, *auth.Verifier, map[string][]string, map[string]map[string]ownership.FieldRule, []kernel.CursorKey, []schema.CELPolicySpec, *slog.Logger) (http.Handler, error)
-	MCPActiveViewBuilder func(kernel.KernelStore, *auth.Verifier, map[string][]string, map[string]map[string]ownership.FieldRule, []kernel.CursorKey, []schema.CELPolicySpec, func(string) (map[string]any, bool), *slog.Logger) (http.Handler, error)
-	OutboxEnable         bool
-	OutboxSink           OutboxSinkAdapter
-	SyncDDL              bool
-	GCInterval           time.Duration
-	ExtraHandlers        map[string]http.Handler
-	Logger               *slog.Logger
-	OnReady              func(addr string)
+	DSN                    string
+	Addr                   string
+	Verifier               *auth.Verifier
+	SecretFields           map[string][]string
+	FieldRules             map[string]map[string]ownership.FieldRule
+	AllowedOrigins         []string
+	CursorKeys             []kernel.CursorKey
+	WorkspaceDir           string
+	AllowUnlockedWorkspace bool
+	SystemDir              string
+	UIDir                  string
+	PubKeys                map[string]ed25519.PublicKey
+	Overlay                *Overlay
+	MCPEnable              bool
+	MCPBuilder             func(kernel.KernelStore, *auth.Verifier, map[string][]string, map[string]map[string]ownership.FieldRule, []kernel.CursorKey, []schema.CELPolicySpec, *slog.Logger) (http.Handler, error)
+	MCPActiveViewBuilder   func(kernel.KernelStore, *auth.Verifier, map[string][]string, map[string]map[string]ownership.FieldRule, []kernel.CursorKey, []schema.CELPolicySpec, func(string) (map[string]any, bool), *slog.Logger) (http.Handler, error)
+	OutboxEnable           bool
+	OutboxSink             OutboxSinkAdapter
+	SyncDDL                bool
+	GCInterval             time.Duration
+	ExtraHandlers          map[string]http.Handler
+	Logger                 *slog.Logger
+	OnReady                func(addr string)
 }
 
 // RunServe boots the PostgreSQL store, serves HTTP endpoints until ctx ends,
@@ -112,7 +113,7 @@ func RunServe(ctx context.Context, cfg ServeConfig) error {
 
 	overlay := cfg.Overlay
 	if overlay == nil {
-		if err := verifyServeLockfile(cfg.WorkspaceDir, cfg.SystemDir, cfg.PubKeys); err != nil {
+		if err := verifyServeLockfile(cfg.WorkspaceDir, cfg.SystemDir, cfg.PubKeys, cfg.AllowUnlockedWorkspace); err != nil {
 			return fmt.Errorf("verify workspace lockfile: %s", sanitizeSecret(err.Error(), rawPass))
 		}
 		var err error
@@ -322,6 +323,7 @@ func runServeCLI(
 	pasetoKeyPath := fs.String("paseto-key", "", "required Ed25519 public keyring JSON file")
 	cursorKeysPath := fs.String("cursor-keys", "", "optional HMAC cursor keyring JSON file")
 	workspaceDir := fs.String("workspace", "", "optional workspace overlay directory")
+	allowUnlockedWorkspace := fs.Bool("allow-unlocked-workspace", false, "allow workspace with active extensions without extensions.lock.yaml")
 	uiDir := fs.String("ui-dir", "", "optional directory containing index.html and assets/ overriding embedded Host Shell")
 	mcpEnable := fs.Bool("mcp-enable", false, "enable HTTP MCP endpoint at /mcp")
 	outboxEnable := fs.Bool("outbox-enable", false, "enable outbox poller loop")
@@ -392,20 +394,21 @@ func runServeCLI(
 
 	logger := slog.New(slog.NewJSONHandler(stderr, nil))
 	err = RunServe(ctx, ServeConfig{
-		DSN:                  *dsn,
-		Addr:                 *addr,
-		Verifier:             verifier,
-		CursorKeys:           cursorKeys,
-		WorkspaceDir:         *workspaceDir,
-		UIDir:                *uiDir,
-		PubKeys:              pubKeys,
-		MCPEnable:            *mcpEnable,
-		MCPBuilder:           builder,
-		MCPActiveViewBuilder: activeViewBuilder,
-		OutboxEnable:         *outboxEnable,
-		SyncDDL:              *syncDDL,
-		GCInterval:           *gcInterval,
-		Logger:               logger,
+		DSN:                    *dsn,
+		Addr:                   *addr,
+		Verifier:               verifier,
+		CursorKeys:             cursorKeys,
+		WorkspaceDir:           *workspaceDir,
+		AllowUnlockedWorkspace: *allowUnlockedWorkspace,
+		UIDir:                  *uiDir,
+		PubKeys:                pubKeys,
+		MCPEnable:              *mcpEnable,
+		MCPBuilder:             builder,
+		MCPActiveViewBuilder:   activeViewBuilder,
+		OutboxEnable:           *outboxEnable,
+		SyncDDL:                *syncDDL,
+		GCInterval:             *gcInterval,
+		Logger:                 logger,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "marrow serve: %s\n", sanitizeSecret(redactDSN(err.Error()), extractDSNPassword(*dsn)))
@@ -542,25 +545,30 @@ func sanitizeSecret(s, secret string) string {
 	return out
 }
 
-func verifyServeLockfile(workspaceDir, systemDir string, pubKeys map[string]ed25519.PublicKey) error {
+func verifyServeLockfile(workspaceDir, systemDir string, pubKeys map[string]ed25519.PublicKey, allowUnlocked bool) error {
 	ws := strings.TrimSpace(workspaceDir)
-	if ws == "" {
+	if ws == "" || allowUnlocked {
 		return nil
 	}
 	lockPath := filepath.Join(ws, "extensions.lock.yaml")
-	if _, err := os.Lstat(lockPath); errors.Is(err, os.ErrNotExist) {
-		return nil
-	} else if err != nil {
-		return err
+	_, statErr := os.Lstat(lockPath)
+	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		return statErr
 	}
-	bundle, diags, err := schema.ResolveWorkspaceBundle(ws, systemDir, pubKeys)
+	resolved, diags, err := schema.ResolveWorkspaceBundle(ws, systemDir, pubKeys)
 	if err != nil {
 		return err
 	}
 	if len(diags) > 0 {
 		return fmt.Errorf("%s: %s", diags[0].Code, diags[0].Message)
 	}
-	if _, lDiags, err := schema.PlanWorkspaceLockfile(bundle, lockPath, schema.SyncLockfileOptions{CheckOnly: true}); err != nil {
+	if errors.Is(statErr, os.ErrNotExist) {
+		if len(resolved.Extensions) > 0 || len(resolved.DDLPlan.Kinds) > 0 {
+			return errors.New(`LOCKFILE_MISSING: workspace has active extensions without extensions.lock.yaml (run "marrow workspace sync" or pass --allow-unlocked-workspace)`)
+		}
+		return nil
+	}
+	if _, lDiags, err := schema.PlanWorkspaceLockfile(resolved, lockPath, schema.SyncLockfileOptions{CheckOnly: true}); err != nil {
 		return err
 	} else if len(lDiags) > 0 {
 		return fmt.Errorf("%s: %s (%s)", lDiags[0].Code, lDiags[0].Message, lDiags[0].FixHint)
@@ -598,7 +606,7 @@ func enforceServeDDL(ctx context.Context, store *kernel.PGStore, ov *Overlay, sy
 	if err != nil {
 		return fmt.Errorf("sync workspace DDL: %w", err)
 	}
-	logger.Info("workspace_ddl_synced", "bundle_id", rep.BundleID, "created_kinds", rep.CreatedKinds, "added_columns", rep.AddedColumns, "ddl_epoch", rep.DDLEpoch)
+	logger.Info("workspace_ddl_synced", "bundle_id", rep.BundleID, "created_kinds", rep.CreatedKinds, "deactivated_kinds", rep.DeactivatedKinds, "added_columns", rep.AddedColumns, "ddl_epoch", rep.DDLEpoch)
 	return nil
 }
 

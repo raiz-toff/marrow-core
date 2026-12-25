@@ -95,10 +95,11 @@ type BundleDDLPlan struct {
 
 // DDLSyncReport summarizes additive Schema Bundle DDL changes applied by SyncBundleDDL.
 type DDLSyncReport struct {
-	BundleID     string
-	CreatedKinds []string
-	AddedColumns map[string][]string
-	DDLEpoch     int64
+	BundleID         string
+	CreatedKinds     []string
+	DeactivatedKinds []string
+	AddedColumns     map[string][]string
+	DDLEpoch         int64
 }
 
 // AddColumnsSpec describes a Tier 2 additive ALTER TABLE ADD COLUMN update.
@@ -209,6 +210,7 @@ func (s *PGStore) SyncBundleDDL(ctx context.Context, plan BundleDDLPlan, lockTim
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 
 	changed, report := false, DDLSyncReport{BundleID: plan.BundleID, AddedColumns: map[string][]string{}}
+	activeKindIDs := make([]string, 0, len(plan.Kinds))
 	for _, kindPlan := range plan.Kinds {
 		if kindPlan.SchemaBundleID == "" {
 			kindPlan.SchemaBundleID = plan.BundleID
@@ -216,7 +218,8 @@ func (s *PGStore) SyncBundleDDL(ctx context.Context, plan BundleDDLPlan, lockTim
 		if err = validateKindDDLPlan(kindPlan); err != nil {
 			return DDLSyncReport{}, err
 		}
-		curRec, qErr := scanKindTableRecord(tx.QueryRow(ctx, `SELECT `+kindRegistryCols+` FROM schema_kind_registry WHERE kind_id = $1 AND is_active = true ORDER BY storage_epoch DESC LIMIT 1 FOR UPDATE`, kindPlan.KindID))
+		activeKindIDs = append(activeKindIDs, kindPlan.KindID)
+		curRec, wasActive, qErr := scanKindTableRecordWithActive(tx.QueryRow(ctx, `SELECT `+kindRegistryCols+`, is_active FROM schema_kind_registry WHERE kind_id = $1 ORDER BY is_active DESC, storage_epoch DESC LIMIT 1 FOR UPDATE`, kindPlan.KindID))
 		if errors.Is(qErr, pgx.ErrNoRows) {
 			if err = applyKindDDLTx(ctx, tx, kindPlan, true); err != nil {
 				return DDLSyncReport{}, wrapDDLLockTimeout(err)
@@ -227,7 +230,7 @@ func (s *PGStore) SyncBundleDDL(ctx context.Context, plan BundleDDLPlan, lockTim
 		var addedCols []string
 		var kindChanged bool
 		if err = qErr; err == nil {
-			addedCols, kindChanged, err = syncExistingKindTx(ctx, tx, plan.BundleID, kindPlan, curRec, plan.RelationBindings)
+			addedCols, kindChanged, err = syncExistingKindTx(ctx, tx, plan.BundleID, kindPlan, curRec, wasActive, plan.RelationBindings)
 		}
 		if err != nil {
 			return DDLSyncReport{}, wrapDDLLockTimeout(err)
@@ -236,6 +239,24 @@ func (s *PGStore) SyncBundleDDL(ctx context.Context, plan BundleDDLPlan, lockTim
 			report.AddedColumns[kindPlan.KindID] = addedCols
 		}
 		changed = changed || kindChanged
+	}
+	if len(plan.Kinds) > 0 {
+		rows, dErr := tx.Query(ctx, `UPDATE schema_kind_registry SET is_active = false WHERE is_active = true AND NOT (kind_id = ANY($1::text[])) RETURNING kind_id`, activeKindIDs)
+		var retiredID string
+		var deactivated []string
+		if dErr == nil {
+			_, dErr = pgx.ForEachRow(rows, []any{&retiredID}, func() error {
+				deactivated = append(deactivated, retiredID)
+				return nil
+			})
+		}
+		if dErr != nil {
+			return DDLSyncReport{}, wrapDDLLockTimeout(dErr)
+		}
+		if len(deactivated) > 0 {
+			report.DeactivatedKinds = slices.Compact(slices.Sorted(slices.Values(deactivated)))
+			changed = true
+		}
 	}
 	relChanged, rErr := syncRelationBindingsTx(ctx, tx, plan.BundleID, plan.RelationBindings)
 	tag, pErr := tx.Exec(ctx, `UPDATE branches SET pinned_schema_bundle_id = $1 WHERE branch_id = 0 AND pinned_schema_bundle_id <> $1`, plan.BundleID)
@@ -488,6 +509,30 @@ func scanKindTableRecord(row pgx.Row) (KindTableRecord, error) {
 	return rec, nil
 }
 
+func scanKindTableRecordWithActive(row pgx.Row) (KindTableRecord, bool, error) {
+	var rec KindTableRecord
+	var rulesRaw, idsRaw []byte
+	var isActive bool
+	if err := row.Scan(
+		&rec.KindID, &rec.PackID, &rec.KindName, &rec.SchemaBundleID, &rec.StorageEpoch,
+		&rec.SpecTable, &rec.ObsTable, &rec.SpecColumns, &rec.ObsColumns,
+		&rulesRaw, &idsRaw, &isActive,
+	); err != nil {
+		return KindTableRecord{}, false, err
+	}
+	if len(rulesRaw) > 0 {
+		if err := json.Unmarshal(rulesRaw, &rec.FieldConstraints); err != nil {
+			return KindTableRecord{}, false, fmt.Errorf("decode field_rules_json for %q: %w", rec.KindID, err)
+		}
+	}
+	ids, err := decodeFieldIDs(idsRaw)
+	if err != nil {
+		return KindTableRecord{}, false, fmt.Errorf("decode field_ids_json for %q: %w", rec.KindID, err)
+	}
+	rec.FieldIDs = ids
+	return rec, isActive, nil
+}
+
 func decodeFieldIDs(raw []byte) (map[string]int16, error) {
 	if len(raw) == 0 {
 		return make(map[string]int16), nil
@@ -667,7 +712,7 @@ func upsertConstraintBindingRowTx(ctx context.Context, tx pgx.Tx, bundleID strin
 	return tag.RowsAffected() > 0, nil
 }
 
-func syncExistingKindTx(ctx context.Context, tx pgx.Tx, bundleID string, kindPlan KindDDLPlan, curRec KindTableRecord, relBindings []ConstraintBindingSpec) ([]string, bool, error) {
+func syncExistingKindTx(ctx context.Context, tx pgx.Tx, bundleID string, kindPlan KindDDLPlan, curRec KindTableRecord, wasActive bool, relBindings []ConstraintBindingSpec) ([]string, bool, error) {
 	addSpec, curSpec, nextSpec, sErr := verifyPlaneDeltaTx(ctx, tx, kindPlan.KindID, "intended", curRec.SpecTable, curRec.SpecColumns, kindPlan.SpecColumns)
 	if sErr != nil {
 		return nil, false, sErr
@@ -679,7 +724,7 @@ func syncExistingKindTx(ctx context.Context, tx pgx.Tx, bundleID string, kindPla
 	if err := checkFieldConstraintDelta(kindPlan.KindID, curSpec, curObs, nextSpec, nextObs, curRec.FieldConstraints, kindPlan.FieldConstraints); err != nil {
 		return nil, false, err
 	}
-	if err := checkAndSyncKindBindingsTx(ctx, tx, bundleID, kindPlan, curRec.SchemaBundleID, relBindings); err != nil || (len(addSpec) == 0 && len(addObs) == 0 && curRec.SchemaBundleID == bundleID) {
+	if err := checkAndSyncKindBindingsTx(ctx, tx, bundleID, kindPlan, curRec.SchemaBundleID, relBindings); err != nil || (len(addSpec) == 0 && len(addObs) == 0 && curRec.SchemaBundleID == bundleID && wasActive) {
 		return nil, false, err
 	}
 	nextSpecCols, nextObsCols := mergeColumnNames(curRec.SpecColumns, addSpec), mergeColumnNames(curRec.ObsColumns, addObs)
@@ -690,7 +735,7 @@ func syncExistingKindTx(ctx context.Context, tx pgx.Tx, bundleID string, kindPla
 	if err := firstErr(rErr, iErr,
 		addColumnsToTableTx(ctx, tx, curRec.SpecTable, addSpec),
 		addColumnsToTableTx(ctx, tx, curRec.ObsTable, addObs),
-		execTx(ctx, tx, `UPDATE schema_kind_registry SET spec_columns = $1, obs_columns = $2, schema_bundle_id = $3, field_rules_json = $4::jsonb, field_ids_json = $5::jsonb WHERE kind_id = $6 AND storage_epoch = $7`,
+		execTx(ctx, tx, `UPDATE schema_kind_registry SET spec_columns = $1, obs_columns = $2, schema_bundle_id = $3, field_rules_json = $4::jsonb, field_ids_json = $5::jsonb, is_active = true WHERE kind_id = $6 AND storage_epoch = $7`,
 			nextSpecCols, nextObsCols, bundleID, rulesJSON, nextIDsJSON, kindPlan.KindID, curRec.StorageEpoch),
 	); err != nil {
 		return nil, false, err

@@ -866,17 +866,18 @@ func TestPG_Overlay_RunServeBootstrapAssetsAndMCP(t *testing.T) {
 	scopedDSN := testDSNWithSearchPath(t, ts.DSN, ts.Name)
 	go func() {
 		done <- RunServe(srvCtx, ServeConfig{
-			DSN:          scopedDSN,
-			Addr:         "127.0.0.1:0",
-			Verifier:     verifier,
-			WorkspaceDir: wsDir,
-			SystemDir:    filepath.Join(wsDir, "no-sys"),
-			MCPEnable:    true,
-			MCPBuilder:   mcp.NewHTTPHandler,
-			SyncDDL:      true,
-			GCInterval:   0,
-			Logger:       slog.New(slog.NewJSONHandler(&logBuf, nil)),
-			OnReady:      func(addr string) { readyCh <- addr },
+			DSN:                    scopedDSN,
+			Addr:                   "127.0.0.1:0",
+			Verifier:               verifier,
+			WorkspaceDir:           wsDir,
+			SystemDir:              filepath.Join(wsDir, "no-sys"),
+			AllowUnlockedWorkspace: true,
+			MCPEnable:              true,
+			MCPBuilder:             mcp.NewHTTPHandler,
+			SyncDDL:                true,
+			GCInterval:             0,
+			Logger:                 slog.New(slog.NewJSONHandler(&logBuf, nil)),
+			OnReady:                func(addr string) { readyCh <- addr },
 		})
 	}()
 

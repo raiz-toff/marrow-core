@@ -1,19 +1,24 @@
 package schema
 
 import (
+	"archive/tar"
 	"bytes"
 	"cmp"
+	"compress/gzip"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -286,10 +291,32 @@ func loadPackCand(root, ep, name string, isDir bool, pubKeys map[string]ed25519.
 		return name, extCand{diags: []Diagnostic{newError("PACK_READ_ERROR", "packs/"+name, "schema_manifest", err.Error(), "Provide a readable contained pack manifest.", nil)}}
 	}
 	var m packManifest
-	rep, lErr := LintPath(pick(isDir, ep, ""), LintOptions{PubKeys: pubKeys, RequirePubKeys: len(pubKeys) > 0})
-	diags := pick(isDir && lErr == nil, rep.Diagnostics, lintPackBytes(label, raw))
+	lowerName := strings.ToLower(name)
+	isArchive := !isDir && (strings.HasSuffix(lowerName, ".tar") || strings.HasSuffix(lowerName, ".tar.gz") || strings.HasSuffix(lowerName, ".tgz"))
+	lintOpts := LintOptions{PubKeys: pubKeys, RequirePubKeys: len(pubKeys) > 0}
+	var diags []Diagnostic
+	var migs []namedYAML
+	if isDir {
+		rep, lErr := LintPath(ep, lintOpts)
+		if lErr != nil {
+			return name, extCand{diags: []Diagnostic{newError("PACK_READ_ERROR", "packs/"+name, "schema_manifest", lErr.Error(), "Provide a readable contained pack manifest.", nil)}}
+		}
+		diags = rep.Diagnostics
+		migs, _ = readYAMLFiles(filepath.Join(ep, "migrations"))
+	} else {
+		diags = lintPackBytes(label, raw)
+		if isArchive {
+			var mErr error
+			migs, mErr = readArchiveMigrationYAMLs(ep)
+			if mErr != nil {
+				return name, extCand{diags: []Diagnostic{newError("PACK_READ_ERROR", "packs/"+name, "schema_manifest", mErr.Error(), "Provide a readable contained pack archive.", nil)}}
+			}
+			for _, mg := range migs {
+				diags = append(diags, lintMigrationBytes("migrations/"+mg.name, mg.raw, lintOpts)...)
+			}
+		}
+	}
 	parsed, s0, ops, h := !hasBlockingParseError(diags) && yaml.Unmarshal(raw, &m) == nil, sha256.Sum256(raw), []string(nil), sha256.New()
-	migs, _ := readYAMLFiles(pick(isDir, filepath.Join(ep, "migrations"), ""))
 	_, _ = fmt.Fprintf(h, "pack.yaml\x00%x\n", s0)
 	for _, mg := range migs {
 		var mb migrationBundle
@@ -414,7 +441,9 @@ func DiffBundleAgainstStore(plan kernel.BundleDDLPlan, activeKinds []kernel.Kind
 	for _, kr := range activeKinds {
 		byKind[kr.KindID] = pick(kr.StorageEpoch >= byKind[kr.KindID].StorageEpoch, kr, byKind[kr.KindID])
 	}
+	plannedKinds := make(map[string]bool, len(plan.Kinds))
 	for _, kp := range plan.Kinds {
+		plannedKinds[kp.KindID] = true
 		kr, exists := byKind[kp.KindID]
 		if !exists {
 			unapplied = append(unapplied, kp.KindID)
@@ -451,7 +480,85 @@ func DiffBundleAgainstStore(plan kernel.BundleDDLPlan, activeKinds []kernel.Kind
 		}
 		unapplied = append(unapplied, pick(!exact && !emitIf(&diags, !exact && sameID, "SCHEMA_MIGRATION_REQUIRED", rb.TargetKind+":"+rb.ConstraintID, "schema_evolution", fmt.Sprintf("Relation constraint %s on %s changed.", rb.ConstraintID, rb.TargetKind), "Run a signed Schema Upgrade.", nil), []string{"relation:" + rb.TargetKind + ":" + rb.ConstraintID}, nil)...)
 	}
+	if len(plan.Kinds) > 0 {
+		for kindID := range byKind {
+			if !plannedKinds[kindID] {
+				unapplied = append(unapplied, "deactivate:"+kindID)
+			}
+		}
+	}
 	return finishDiags(diags), cleanSorted(unapplied)
+}
+
+func readArchiveMigrationYAMLs(target string) ([]namedYAML, error) {
+	f, err := os.Open(target)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var r io.Reader = f
+	low := strings.ToLower(target)
+	if strings.HasSuffix(low, ".tar.gz") || strings.HasSuffix(low, ".tgz") {
+		gz, gErr := gzip.NewReader(f)
+		if gErr != nil {
+			return nil, gErr
+		}
+		defer gz.Close()
+		r = gz
+	}
+	tr := tar.NewReader(r)
+	hasRootPack, nestedPrefix := false, ""
+	rootMigs, byPrefix := []namedYAML(nil), map[string][]namedYAML{}
+	for {
+		hdr, nErr := tr.Next()
+		if errors.Is(nErr, io.EOF) {
+			break
+		}
+		if nErr != nil {
+			return nil, nErr
+		}
+		rawName := strings.TrimPrefix(hdr.Name, "./")
+		if rawName == "" || strings.HasPrefix(rawName, "/") || hdr.Typeflag != tar.TypeReg || hdr.Size > maxYAMLBytes {
+			continue
+		}
+		cleanName := path.Clean(rawName)
+		if cleanName == ".." || strings.HasPrefix(cleanName, "../") {
+			continue
+		}
+		if cleanName == "pack.yaml" {
+			hasRootPack = true
+			continue
+		}
+		if path.Base(cleanName) == "pack.yaml" && strings.Count(cleanName, "/") == 1 && nestedPrefix == "" {
+			nestedPrefix = path.Dir(cleanName)
+			continue
+		}
+		ext := strings.ToLower(path.Ext(cleanName))
+		if ext != ".yaml" && ext != ".yml" {
+			continue
+		}
+		dir := path.Dir(cleanName)
+		if dir != "migrations" && !(strings.Count(dir, "/") == 1 && path.Base(dir) == "migrations") {
+			continue
+		}
+		data, rErr := io.ReadAll(io.LimitReader(tr, maxYAMLBytes+1))
+		if rErr != nil || len(data) > maxYAMLBytes {
+			return nil, cmp.Or(rErr, fmt.Errorf("%s exceeds %d bytes", cleanName, maxYAMLBytes))
+		}
+		item := namedYAML{name: path.Base(cleanName), raw: data}
+		if dir == "migrations" {
+			rootMigs = append(rootMigs, item)
+		} else {
+			pfx := path.Dir(dir)
+			byPrefix[pfx] = append(byPrefix[pfx], item)
+		}
+	}
+	out := rootMigs
+	if !hasRootPack && nestedPrefix != "" {
+		out = byPrefix[nestedPrefix]
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].name < out[j].name })
+	return out, nil
 }
 func mapSlice[A, B any](in []A, fn func(A) B) []B {
 	out := make([]B, len(in))

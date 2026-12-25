@@ -22,6 +22,7 @@ import (
 
 	"github.com/marrow-nsot/marrow/internal/auth"
 	"github.com/marrow-nsot/marrow/internal/kernel"
+	"github.com/marrow-nsot/marrow/internal/schema"
 )
 
 type recordingSink struct {
@@ -508,6 +509,31 @@ func TestRunServeCLI_ValidationAndKeyringFormats(t *testing.T) {
 	if code := RunServeCLI([]string{"--dsn", "postgres://127.0.0.1:5432/marrow", "--paseto-key", validArray, "--cursor-keys", badCKShort}, &cOut, &cErr); code != 2 {
 		t.Fatalf("RunServeCLI bad --cursor-keys exit=%d want=2 stderr=%s", code, cErr.String())
 	}
+
+	// Missing extensions.lock.yaml on non-empty workspace fails closed before opening PostgreSQL unless --allow-unlocked-workspace is passed.
+	unlockedWS := t.TempDir()
+	mustWriteFile(t, filepath.Join(unlockedWS, "packs", "dcim", "pack.yaml"), `api_version: marrow.pack/v1
+id: cli.dcim
+version: 1.0.0
+kernel_api_range: ">=1.0.0 <2.0.0"
+schema_kinds:
+  - name: Rack
+    fields:
+      name: { type: string, plane: intended, required: true }
+`)
+	out.Reset()
+	errBuf.Reset()
+	if code := RunServeCLI([]string{"--dsn", secretDSN, "--paseto-key", validArray, "--workspace", unlockedWS}, &out, &errBuf); code != 2 || !strings.Contains(errBuf.String(), "LOCKFILE_MISSING") {
+		t.Fatalf("expected LOCKFILE_MISSING exit=2 without --allow-unlocked-workspace, got code=%d stderr=%s", code, errBuf.String())
+	}
+	if strings.Contains(errBuf.String(), "cliSecretPW88") {
+		t.Fatalf("RunServeCLI LOCKFILE_MISSING leaked DSN password: %s", errBuf.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := RunServeCLI([]string{"--dsn", secretDSN, "--paseto-key", validArray, "--workspace", unlockedWS, "--allow-unlocked-workspace"}, &out, &errBuf); code != 2 || strings.Contains(errBuf.String(), "LOCKFILE_MISSING") {
+		t.Fatalf("expected --allow-unlocked-workspace to pass lockfile guard, got code=%d stderr=%s", code, errBuf.String())
+	}
 }
 
 func TestPG_RunServe_WorkspaceDDLGuardrailLockfileAndEmbeddedOnly(t *testing.T) {
@@ -550,7 +576,8 @@ schema_kinds:
       name: { type: string, plane: intended, required: true }
 `)
 
-	// 1. Unapplied workspace pack without SyncDDL fails fast with WORKSPACE_DDL_UNAPPLIED and zero DSN leak.
+	// 0. Non-empty workspace without extensions.lock.yaml fails closed with LOCKFILE_MISSING by default,
+	// while an empty workspace without extensions.lock.yaml is allowed cleanly.
 	err = RunServe(ctx, ServeConfig{
 		DSN:          scopedDSN,
 		Addr:         "127.0.0.1:0",
@@ -558,6 +585,50 @@ schema_kinds:
 		WorkspaceDir: wsDir,
 		SystemDir:    noSys,
 		GCInterval:   0,
+	})
+	if err == nil || !strings.Contains(err.Error(), "LOCKFILE_MISSING") {
+		t.Fatalf("expected LOCKFILE_MISSING on unlocked non-empty workspace, got: %v", err)
+	}
+	if pw := extractDSNPassword(scopedDSN); pw != "" && strings.Contains(err.Error(), pw) {
+		t.Fatalf("LOCKFILE_MISSING leaked DSN password: %v", err)
+	}
+
+	emptyWS := t.TempDir()
+	emptyCtx, emptyCancel := context.WithCancel(ctx)
+	emptyReady := make(chan string, 1)
+	emptyDone := make(chan error, 1)
+	go func() {
+		emptyDone <- RunServe(emptyCtx, ServeConfig{
+			DSN:          scopedDSN,
+			Addr:         "127.0.0.1:0",
+			Verifier:     verifier,
+			WorkspaceDir: emptyWS,
+			SystemDir:    noSys,
+			GCInterval:   0,
+			OnReady:      func(a string) { emptyReady <- a },
+		})
+	}()
+	select {
+	case <-emptyReady:
+	case err := <-emptyDone:
+		t.Fatalf("RunServe on empty workspace without lockfile failed: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for RunServe on empty workspace")
+	}
+	emptyCancel()
+	if err := <-emptyDone; err != nil {
+		t.Fatalf("shutdown empty workspace: %v", err)
+	}
+
+	// 1. Unapplied workspace pack with AllowUnlockedWorkspace: true (without SyncDDL) fails fast with WORKSPACE_DDL_UNAPPLIED and zero DSN leak.
+	err = RunServe(ctx, ServeConfig{
+		DSN:                    scopedDSN,
+		Addr:                   "127.0.0.1:0",
+		Verifier:               verifier,
+		WorkspaceDir:           wsDir,
+		AllowUnlockedWorkspace: true,
+		SystemDir:              noSys,
+		GCInterval:             0,
 	})
 	if err == nil || !strings.Contains(err.Error(), "WORKSPACE_DDL_UNAPPLIED") {
 		t.Fatalf("expected WORKSPACE_DDL_UNAPPLIED error, got: %v", err)
@@ -587,32 +658,46 @@ schema_kinds:
 		t.Fatalf("expected WORKSPACE_DDL_UNAPPLIED when WorkspaceDir==\"\", got: %v", err)
 	}
 
-	// 3. SyncDDL: true applies additive workspace DDL automatically, and subsequent SyncDDL: false boots cleanly!
+	// 3. AllowUnlockedWorkspace: true + SyncDDL: true applies additive workspace DDL; writing extensions.lock.yaml then boots cleanly with AllowUnlockedWorkspace: false!
 	srvCtx1, srvCancel1 := context.WithCancel(ctx)
 	ready1 := make(chan string, 1)
 	done1 := make(chan error, 1)
 	go func() {
 		done1 <- RunServe(srvCtx1, ServeConfig{
-			DSN:          scopedDSN,
-			Addr:         "127.0.0.1:0",
-			Verifier:     verifier,
-			WorkspaceDir: wsDir,
-			SystemDir:    noSys,
-			SyncDDL:      true,
-			GCInterval:   0,
-			OnReady:      func(a string) { ready1 <- a },
+			DSN:                    scopedDSN,
+			Addr:                   "127.0.0.1:0",
+			Verifier:               verifier,
+			WorkspaceDir:           wsDir,
+			AllowUnlockedWorkspace: true,
+			SystemDir:              noSys,
+			SyncDDL:                true,
+			GCInterval:             0,
+			OnReady:                func(a string) { ready1 <- a },
 		})
 	}()
 	select {
 	case <-ready1:
 	case err := <-done1:
-		t.Fatalf("RunServe(SyncDDL=true) failed: %v", err)
+		t.Fatalf("RunServe(AllowUnlockedWorkspace=true, SyncDDL=true) failed: %v", err)
 	case <-time.After(10 * time.Second):
 		t.Fatal("timed out waiting for RunServe(SyncDDL=true)")
 	}
 	srvCancel1()
 	if err := <-done1; err != nil {
 		t.Fatalf("shutdown 1: %v", err)
+	}
+
+	lockPath := filepath.Join(wsDir, "extensions.lock.yaml")
+	resolvedBundle, rDiags, err := schema.ResolveWorkspaceBundle(wsDir, noSys, nil)
+	if err != nil || len(rDiags) != 0 {
+		t.Fatalf("ResolveWorkspaceBundle for lockfile failed: err=%v diags=%+v", err, rDiags)
+	}
+	lf, lDiags, err := schema.PlanWorkspaceLockfile(resolvedBundle, lockPath, schema.SyncLockfileOptions{})
+	if err != nil || len(lDiags) != 0 {
+		t.Fatalf("PlanWorkspaceLockfile failed: err=%v diags=%+v", err, lDiags)
+	}
+	if err := schema.WriteWorkspaceLockfile(lockPath, lf); err != nil {
+		t.Fatalf("WriteWorkspaceLockfile failed: %v", err)
 	}
 
 	srvCtx2, srvCancel2 := context.WithCancel(ctx)
@@ -633,7 +718,7 @@ schema_kinds:
 	select {
 	case <-ready2:
 	case err := <-done2:
-		t.Fatalf("RunServe(SyncDDL=false after sync) failed: %v", err)
+		t.Fatalf("RunServe(SyncDDL=false with valid lockfile) failed: %v", err)
 	case <-time.After(10 * time.Second):
 		t.Fatal("timed out waiting for RunServe(SyncDDL=false)")
 	}
