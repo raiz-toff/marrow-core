@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/marrow-nsot/marrow/internal/kernel"
 	"github.com/marrow-nsot/marrow/internal/ownership"
 	"github.com/marrow-nsot/marrow/internal/schema"
 )
@@ -34,6 +35,7 @@ type Overlay struct {
 	FieldRules   map[string]map[string]ownership.FieldRule
 
 	policyRules []schema.CELPolicySpec
+	ddlPlan     kernel.BundleDDLPlan
 	kinds       []schema.KindDescriptor
 	relations   []schema.RelationDescriptor
 	packs       map[string]packState
@@ -45,21 +47,21 @@ type Overlay struct {
 }
 
 type packState struct {
-	id, version, source, reason string
-	active                      bool
-	secretFields                map[string][]string
-	fieldPlanes                 map[string]map[string]string
-	fieldOwners                 map[string]map[string]string
-	policyRules                 []schema.CELPolicySpec
-	kinds                       []schema.KindDescriptor
-	relations                   []schema.RelationDescriptor
+	id, version, source, reason, entryPath string
+	active                                 bool
+	secretFields                           map[string][]string
+	fieldPlanes                            map[string]map[string]string
+	fieldOwners                            map[string]map[string]string
+	policyRules                            []schema.CELPolicySpec
+	kinds                                  []schema.KindDescriptor
+	relations                              []schema.RelationDescriptor
 }
 
 type pluginState struct {
 	id, version, sdkRange, tier, profile, source string
 	slug, baseURL, entryURL, index, digest       string
 	reason                                       string
-	active, clipboardWrite                       bool
+	active, clipboardWrite, wasm                 bool
 	requestedCaps                                *schema.PluginCapabilities
 	connectAllowlist                             []string
 	slots                                        []schema.PluginSlot
@@ -94,6 +96,7 @@ type bootstrapPlugin struct {
 	BundleDigest          string                     `json:"bundle_digest"`
 	Slots                 []schema.PluginSlot        `json:"slots"`
 	ClipboardWrite        bool                       `json:"clipboard_write"`
+	Wasm                  bool                       `json:"wasm,omitempty"`
 	RequestedCapabilities *schema.PluginCapabilities `json:"requested_capabilities,omitempty"`
 	GrantedCapabilities   []string                   `json:"granted_capabilities"`
 	ConnectAllowlist      []string                   `json:"connect_allowlist"`
@@ -274,7 +277,7 @@ func (ov *Overlay) loadPacksDir(layer, rootReal string, pubKeys map[string]ed255
 			ov.packs[id] = packState{id: id, version: version, source: layer, reason: "PACK_INVALID"}
 			continue
 		}
-		ov.packs[id] = packState{id: id, version: version, source: layer, active: true, secretFields: sf, fieldPlanes: fp, fieldOwners: fo, policyRules: polRules, kinds: kinds, relations: rels}
+		ov.packs[id] = packState{id: id, version: version, source: layer, entryPath: entryPath, active: true, secretFields: sf, fieldPlanes: fp, fieldOwners: fo, policyRules: polRules, kinds: kinds, relations: rels}
 	}
 }
 
@@ -329,7 +332,8 @@ func (ov *Overlay) loadPluginsDir(layer, rootReal string) {
 			}
 			baseURL := prefix + slug + "/"
 			entryURL := baseURL + strings.TrimPrefix(p.Index, "/")
-			ov.plugins[id] = pluginState{id: id, version: p.Version, sdkRange: p.SDKProtocolRange, tier: p.Tier, profile: p.Profile, source: layer, slug: slug, baseURL: baseURL, entryURL: entryURL, index: p.Index, digest: p.BundleDigest, active: true, clipboardWrite: p.ClipboardWrite, requestedCaps: clonePluginCaps(p.RequestedCapabilities, false), connectAllowlist: slices.Clone(p.ConnectAllowlist), slots: clonePluginSlots(p.Slots, false), assetDigests: cloneStringMap(p.AssetDigests), assets: p.Assets}
+			wasmAllowed := p.Wasm || (p.RequestedCapabilities != nil && p.RequestedCapabilities.Wasm)
+			ov.plugins[id] = pluginState{id: id, version: p.Version, sdkRange: p.SDKProtocolRange, tier: p.Tier, profile: p.Profile, source: layer, slug: slug, baseURL: baseURL, entryURL: entryURL, index: p.Index, digest: p.BundleDigest, active: true, clipboardWrite: p.ClipboardWrite, wasm: wasmAllowed, requestedCaps: clonePluginCaps(p.RequestedCapabilities, false), connectAllowlist: slices.Clone(p.ConnectAllowlist), slots: clonePluginSlots(p.Slots, false), assetDigests: cloneStringMap(p.AssetDigests), assets: p.Assets}
 		}
 	}
 }
@@ -369,14 +373,31 @@ func (ov *Overlay) rebuildIndexes() {
 	ov.SecretFields = map[string][]string{}
 	ov.FieldRules = map[string]map[string]ownership.FieldRule{}
 	ov.policyRules = nil
+	ov.ddlPlan = kernel.BundleDDLPlan{}
 	ov.kinds = nil
 	ov.relations = nil
 	ov.byAsset = map[string]map[string][]byte{}
 	packIDs := make([]string, 0, len(ov.packs))
-	for id := range ov.packs {
+	var activePaths []string
+	for id, p := range ov.packs {
 		packIDs = append(packIDs, id)
+		if p.active && p.entryPath != "" {
+			activePaths = append(activePaths, p.entryPath)
+		}
 	}
 	sort.Strings(packIDs)
+	sort.Strings(activePaths)
+	if len(activePaths) > 0 {
+		validIDs, plan := schema.CompileActivePacks(activePaths)
+		ov.ddlPlan = plan
+		for _, id := range packIDs {
+			p := ov.packs[id]
+			if p.active && p.entryPath != "" && !validIDs[id] {
+				p.active, p.reason = false, "PACK_INVALID"
+				ov.packs[id] = p
+			}
+		}
+	}
 	for _, id := range packIDs {
 		p := ov.packs[id]
 		if !p.active {
@@ -444,6 +465,18 @@ func (ov *Overlay) pluginConnectAllowlist(tier, slug string) []string {
 		}
 	}
 	return nil
+}
+
+func (ov *Overlay) pluginWasmAllowed(tier, slug string) bool {
+	if ov == nil {
+		return false
+	}
+	for _, p := range ov.plugins {
+		if p.active && p.tier == tier && p.slug == slug {
+			return p.wasm || (p.requestedCaps != nil && p.requestedCaps.Wasm)
+		}
+	}
+	return false
 }
 
 func (ov *Overlay) pluginAsset(tier, slug, relPath string) ([]byte, bool) {
@@ -521,7 +554,7 @@ func (ov *Overlay) bootstrapPayload() bootstrapPayload {
 					digests[redactLogString(k)] = redactLogString(v)
 				}
 			}
-			plugins = append(plugins, bootstrapPlugin{ID: redactLogString(p.id), Version: redactLogString(p.version), SDKProtocolRange: redactLogString(p.sdkRange), Tier: redactLogString(p.tier), Profile: redactLogString(p.profile), Source: redactLogString(p.source), BaseURL: redactLogString(p.baseURL), EntryURL: redactLogString(p.entryURL), Index: redactLogString(p.index), BundleDigest: redactLogString(p.digest), Slots: clonePluginSlots(p.slots, true), ClipboardWrite: p.clipboardWrite, RequestedCapabilities: clonePluginCaps(p.requestedCaps, true), GrantedCapabilities: []string{}, ConnectAllowlist: redactStrings(p.connectAllowlist), AssetDigests: digests})
+			plugins = append(plugins, bootstrapPlugin{ID: redactLogString(p.id), Version: redactLogString(p.version), SDKProtocolRange: redactLogString(p.sdkRange), Tier: redactLogString(p.tier), Profile: redactLogString(p.profile), Source: redactLogString(p.source), BaseURL: redactLogString(p.baseURL), EntryURL: redactLogString(p.entryURL), Index: redactLogString(p.index), BundleDigest: redactLogString(p.digest), Slots: clonePluginSlots(p.slots, true), ClipboardWrite: p.clipboardWrite, Wasm: p.wasm, RequestedCapabilities: clonePluginCaps(p.requestedCaps, true), GrantedCapabilities: []string{}, ConnectAllowlist: redactStrings(p.connectAllowlist), AssetDigests: digests})
 		} else {
 			disabled = append(disabled, disabledEntry{Kind: "plugin", ID: redactLogString(p.id), Version: redactLogString(p.version), Source: redactLogString(p.source), Reason: redactLogString(p.reason)})
 		}
@@ -594,9 +627,9 @@ func clonePluginCaps(in *schema.PluginCapabilities, redact bool) *schema.PluginC
 		return nil
 	}
 	if redact {
-		return &schema.PluginCapabilities{Operations: redactStrings(in.Operations), SchemaKinds: redactStrings(in.SchemaKinds), Planes: redactStrings(in.Planes), ClipboardWrite: in.ClipboardWrite}
+		return &schema.PluginCapabilities{Operations: redactStrings(in.Operations), SchemaKinds: redactStrings(in.SchemaKinds), Planes: redactStrings(in.Planes), ClipboardWrite: in.ClipboardWrite, Wasm: in.Wasm}
 	}
-	return &schema.PluginCapabilities{Operations: slices.Clone(in.Operations), SchemaKinds: slices.Clone(in.SchemaKinds), Planes: slices.Clone(in.Planes), ClipboardWrite: in.ClipboardWrite}
+	return &schema.PluginCapabilities{Operations: slices.Clone(in.Operations), SchemaKinds: slices.Clone(in.SchemaKinds), Planes: slices.Clone(in.Planes), ClipboardWrite: in.ClipboardWrite, Wasm: in.Wasm}
 }
 
 func redactStrings(in []string) []string {

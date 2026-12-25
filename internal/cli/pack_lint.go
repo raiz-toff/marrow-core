@@ -2,8 +2,6 @@ package cli
 
 import (
 	"crypto/ed25519"
-	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -93,34 +91,14 @@ func writeReport(report schema.LintReport, asJSON bool, stdout, stderr io.Writer
 }
 
 func loadPubKeys(path string) (map[string]ed25519.PublicKey, error) {
-	data, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
-	var raw map[string]string
-	if err := json.Unmarshal(data, &raw); err != nil {
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, (1<<20)+1))
+	if err != nil {
 		return nil, err
 	}
-	keys := make(map[string]ed25519.PublicKey, len(raw))
-	for id, encoded := range raw {
-		b, ok := decodePubKey(encoded)
-		if !ok {
-			return nil, fmt.Errorf("key %q is not a valid 32-byte Ed25519 public key", id)
-		}
-		keys[id] = ed25519.PublicKey(b)
-	}
-	return keys, nil
-}
-
-func decodePubKey(encoded string) ([]byte, bool) {
-	s := strings.TrimSpace(encoded)
-	if b, err := hex.DecodeString(s); err == nil && len(b) == ed25519.PublicKeySize {
-		return b, true
-	}
-	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
-		if b, err := enc.DecodeString(s); err == nil && len(b) == ed25519.PublicKeySize {
-			return b, true
-		}
-	}
-	return nil, false
+	return schema.ParseEd25519Keyring(data)
 }

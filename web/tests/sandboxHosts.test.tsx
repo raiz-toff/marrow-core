@@ -737,8 +737,10 @@ describe("IframeSandboxHost (Safeguard #2, Nonce Handshake, LRU=3 & WCAG 2.1.2)"
 
     const iframe = host.querySelector("iframe.marrow-ext-iframe") as HTMLIFrameElement;
     expect(iframe).not.toBeNull();
-    expect(iframe.getAttribute("sandbox")).toBe("allow-scripts allow-forms");
+    expect(iframe.getAttribute("sandbox")).toBe("allow-scripts");
     expect(iframe.getAttribute("sandbox")).not.toContain("allow-same-origin");
+    expect(iframe.getAttribute("sandbox")).not.toContain("allow-forms");
+    expect(iframe.getAttribute("referrerpolicy")).toBe("no-referrer");
 
     const realNonce = extractNonceFromSrc(iframe.getAttribute("src") ?? "");
     expect(realNonce.length).toBeGreaterThanOrEqual(16);
@@ -1023,6 +1025,250 @@ describe("IframeSandboxHost (Safeguard #2, Nonce Handshake, LRU=3 & WCAG 2.1.2)"
     });
     expect(document.activeElement).toBe(exitFocusBtn1);
     expect(exitFocusCount).toBe(2);
+  });
+
+  it("renders native <dialog> HostExtensionModal for ui.openHostModal from both IframeSandboxHost and DeclarativeWorkerHost and resolves confirmed", async () => {
+    // 1. IframeSandboxHost ui.openHostModal -> HostExtensionModal (<dialog>) -> Confirm
+    const { plugin: iframePlugin, slot: iframeSlot } = makeTierBPlugin(
+      "net.core.rack-elevation",
+    );
+    const { host: iframeHost } = await renderIntoDom(
+      <IframeSandboxHost
+        plugin={iframePlugin}
+        slot={iframeSlot}
+        contextEpoch={1}
+        branch={SAMPLE_BRANCH}
+        targetEntity={SAMPLE_ENTITY}
+      />,
+    );
+
+    const iframe = iframeHost.querySelector(
+      "iframe.marrow-ext-iframe",
+    ) as HTMLIFrameElement;
+    const nonce = extractNonceFromSrc(iframe.getAttribute("src") ?? "");
+    let iframePort: MessagePort | null = null;
+    const iframeReplies: Array<Record<string, unknown>> = [];
+
+    vi.spyOn(iframe.contentWindow!, "postMessage").mockImplementation(
+      (_message: unknown, _targetOrigin: string, transfer?: Transferable[]) => {
+        const transferred = (transfer?.[0] as MessagePort | undefined) ?? null;
+        if (transferred) {
+          iframePort = transferred;
+          iframePort.onmessage = (ev: MessageEvent) => {
+            if (ev.data && typeof ev.data === "object") {
+              iframeReplies.push(ev.data as Record<string, unknown>);
+            }
+          };
+          iframePort.start?.();
+        }
+      },
+    );
+
+    await act(async () => {
+      dispatchWindowMessageFromSource(iframe.contentWindow, "null", {
+        type: "marrow:ready",
+        nonce,
+      });
+    });
+    expect(iframePort).not.toBeNull();
+
+    await act(async () => {
+      iframePort!.postMessage({
+        jsonrpc: "2.0",
+        id: "iframe-modal-1",
+        method: "ui.openHostModal",
+        params: {
+          title: "Inspect Rack Power Feed",
+          confirm_label: "Confirm Feed Check",
+          cancel_label: "Cancel",
+          body: {
+            kind: "stack",
+            gap: "sm",
+            children: [
+              {
+                kind: "text",
+                text: "Check redundant power feed A/B telemetry.",
+              },
+              {
+                kind: "secret_pill",
+                label: "PDU Auth",
+                value: "vault://kv/prod/dc1/pdu_secret#v1",
+              },
+            ],
+          },
+        },
+      });
+      await waitMs(25);
+    });
+
+    const iframeDialog = document.body.querySelector("dialog");
+    expect(iframeDialog).not.toBeNull();
+    expect(
+      document.body.querySelector('[data-testid="host-extension-modal"]'),
+    ).not.toBeNull();
+    expect(document.body.textContent).toContain(
+      "Requested by net.core.rack-elevation@1.4.0",
+    );
+    expect(document.body.textContent).toContain("Inspect Rack Power Feed");
+    expect(document.body.textContent).toContain(
+      "Check redundant power feed A/B telemetry.",
+    );
+    expect(document.body.textContent).toContain("vault://…/pdu_secret");
+    expect(document.body.textContent).not.toContain("kv/prod/dc1");
+    expect(iframeDialog?.querySelector("[style]")).toBeNull();
+
+    const iframeConfirmBtn = Array.from(
+      document.body.querySelectorAll<HTMLButtonElement>("button"),
+    ).find((b) => b.textContent?.includes("Confirm Feed Check"));
+    expect(iframeConfirmBtn).toBeDefined();
+
+    await act(async () => {
+      iframeConfirmBtn?.click();
+      await waitMs(25);
+    });
+
+    expect(
+      document.body.querySelector('[data-testid="host-extension-modal"]'),
+    ).toBeNull();
+    const iframeModalReply = iframeReplies.find(
+      (msg) => msg.id === "iframe-modal-1",
+    );
+    expect(iframeModalReply?.result).toEqual({ outcome: "confirmed" });
+
+    // 2. DeclarativeWorkerHost ui.openHostModal -> HostExtensionModal (<dialog>) -> Confirm
+    const workerPlugin = makeTierAPlugin("net.core.port-inspector");
+    const workerReplies: Array<Record<string, unknown>> = [];
+
+    const modalWorkerFactory = (): WorkerLike => {
+      let port2: MessagePort | null = null;
+      return {
+        postMessage(_msg: unknown, transfer?: Transferable[]) {
+          const transferred = transfer?.[0];
+          if (transferred && "postMessage" in transferred) {
+            port2 = transferred as MessagePort;
+            port2.onmessage = (ev: MessageEvent) => {
+              const envelope = ev.data as Record<string, unknown> | null;
+              if (!envelope) {
+                return;
+              }
+              if (
+                !("method" in envelope) &&
+                ("result" in envelope || "error" in envelope)
+              ) {
+                workerReplies.push(envelope);
+                return;
+              }
+              if (
+                envelope.method === "slot.render" &&
+                envelope.id !== undefined
+              ) {
+                port2?.postMessage({
+                  jsonrpc: "2.0",
+                  id: envelope.id,
+                  result: {
+                    kind: "button",
+                    label: "Open Port Diagnostics",
+                    action_id: "open_port_diag",
+                    variant: "secondary",
+                  },
+                });
+                return;
+              }
+              if (
+                envelope.method === "slot.action" &&
+                envelope.id !== undefined
+              ) {
+                port2?.postMessage({
+                  jsonrpc: "2.0",
+                  id: envelope.id,
+                  result: { ok: true },
+                });
+                port2?.postMessage({
+                  jsonrpc: "2.0",
+                  id: "worker-modal-1",
+                  method: "ui.openHostModal",
+                  params: {
+                    title: "Port Optic Diagnostics",
+                    confirm_label: "Confirm",
+                    body: {
+                      kind: "kv_list",
+                      label: "Optic lanes",
+                      children: [
+                        {
+                          kind: "kv_item",
+                          label: "rx_power_dbm",
+                          value: "-1.8 dBm",
+                          mono: true,
+                        },
+                      ],
+                    },
+                  },
+                });
+              }
+            };
+            port2.start?.();
+          }
+        },
+        terminate() {
+          port2?.close();
+        },
+      };
+    };
+
+    const { host: workerHost } = await renderIntoDom(
+      <DeclarativeWorkerHost
+        plugin={workerPlugin}
+        slot={workerPlugin.slots[0]!}
+        contextEpoch={1}
+        branch={SAMPLE_BRANCH}
+        targetEntity={SAMPLE_ENTITY}
+        workerFactory={modalWorkerFactory}
+      />,
+    );
+
+    await act(async () => {
+      await waitMs(25);
+    });
+
+    const openModalTriggerBtn = Array.from(
+      workerHost.querySelectorAll<HTMLButtonElement>("button"),
+    ).find((b) => b.textContent?.includes("Open Port Diagnostics"));
+    expect(openModalTriggerBtn).toBeDefined();
+
+    await act(async () => {
+      openModalTriggerBtn?.click();
+      await waitMs(25);
+    });
+
+    const workerDialog = document.body.querySelector("dialog");
+    expect(workerDialog).not.toBeNull();
+    expect(
+      document.body.querySelector('[data-testid="host-extension-modal"]'),
+    ).not.toBeNull();
+    expect(document.body.textContent).toContain(
+      "Requested by net.core.port-inspector@1.2.0",
+    );
+    expect(document.body.textContent).toContain("Port Optic Diagnostics");
+    expect(document.body.textContent).toContain("-1.8 dBm");
+    expect(workerDialog?.querySelector("[style]")).toBeNull();
+
+    const workerConfirmBtn = Array.from(
+      workerDialog!.querySelectorAll<HTMLButtonElement>("button"),
+    ).find((b) => b.textContent?.trim() === "Confirm");
+    expect(workerConfirmBtn).toBeDefined();
+
+    await act(async () => {
+      workerConfirmBtn?.click();
+      await waitMs(25);
+    });
+
+    expect(
+      document.body.querySelector('[data-testid="host-extension-modal"]'),
+    ).toBeNull();
+    const workerModalReply = workerReplies.find(
+      (msg) => msg.id === "worker-modal-1",
+    );
+    expect(workerModalReply?.result).toEqual({ outcome: "confirmed" });
   });
 });
 

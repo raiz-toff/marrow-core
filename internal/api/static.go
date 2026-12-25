@@ -14,9 +14,9 @@ import (
 )
 
 const (
-	hostShellCSP      = "default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; frame-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+	hostShellCSP      = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; frame-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 	workerExtCSP      = "default-src 'none'; script-src 'self'; connect-src 'none'; worker-src 'none'"
-	iframeExtAssetCSP = "sandbox allow-scripts allow-forms; default-src 'none'; script-src blob: 'wasm-unsafe-eval'; style-src 'unsafe-inline' blob:; img-src data: blob:; font-src data: blob:; worker-src blob:; child-src blob:; connect-src 'none'; frame-ancestors 'self'; form-action 'none'; base-uri 'none'"
+	iframeExtAssetCSP = "sandbox allow-scripts; default-src 'none'; script-src blob:; style-src 'unsafe-inline' blob:; img-src data: blob:; font-src data: blob:; worker-src blob:; child-src blob:; connect-src 'none'; frame-ancestors 'self'; form-action 'none'; base-uri 'none'"
 	svgExtCSP         = "sandbox; default-src 'none'"
 )
 
@@ -24,7 +24,6 @@ var (
 	metaCSPTagRe    = regexp.MustCompile(`(?is)<meta\b[^>]*\bhttp-equiv\s*=\s*(?:"Content-Security-Policy"|'Content-Security-Policy'|Content-Security-Policy(?:\s|>|/))[^>]*>`)
 	metaContentRe   = regexp.MustCompile(`(?is)(\bcontent\s*=\s*)(?:"([^"]*)"|'([^']*)')`)
 	scriptSrcDirRe  = regexp.MustCompile(`(?i)(\bscript-src\s+)([^;]+)`)
-	scriptSrcTokRe  = regexp.MustCompile(`(?i)'(?:nonce-[^']*|unsafe-inline)'`)
 	scriptOpenTagRe = regexp.MustCompile(`(?is)<script\b([^>]*)>`)
 	nonceAttrRe     = regexp.MustCompile(`(?is)\bnonce\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>` + "`" + `]+)`)
 )
@@ -37,18 +36,22 @@ func buildRootHandler(apiHandler http.Handler, extra map[string]http.Handler, ov
 }
 
 func buildRootHandlerFromFS(staticFS fs.FS, apiHandler http.Handler, extra map[string]http.Handler, overlay *Overlay) (http.Handler, error) {
-	if err := validateExtraHandlers(extra); err != nil {
-		return nil, err
-	}
 	subFS, err := fs.Sub(staticFS, "static")
 	if err != nil {
 		return nil, err
 	}
-	indexBytes, err := fs.ReadFile(subFS, "index.html")
+	return buildRootHandlerFromRootFS(subFS, apiHandler, extra, overlay)
+}
+
+func buildRootHandlerFromRootFS(rootFS fs.FS, apiHandler http.Handler, extra map[string]http.Handler, overlay *Overlay) (http.Handler, error) {
+	if err := validateExtraHandlers(extra); err != nil {
+		return nil, err
+	}
+	indexBytes, err := fs.ReadFile(rootFS, "index.html")
 	if err != nil {
 		return nil, err
 	}
-	assetServer := http.FileServer(http.FS(subFS))
+	assetServer := http.FileServer(http.FS(rootFS))
 
 	mux := http.NewServeMux()
 	mux.Handle("/v1/", apiHandler)
@@ -70,10 +73,10 @@ func buildRootHandlerFromFS(staticFS fs.FS, apiHandler http.Handler, extra map[s
 	}
 
 	mux.HandleFunc("/ext/worker/", func(w http.ResponseWriter, r *http.Request) {
-		servePluginAsset(w, r, overlay, "declarative_worker", "/ext/worker/", workerExtCSP)
+		servePluginAsset(w, r, overlay, "declarative_worker", "/ext/worker/")
 	})
 	mux.HandleFunc("/ext/iframe/", func(w http.ResponseWriter, r *http.Request) {
-		servePluginAsset(w, r, overlay, "webview_iframe", "/ext/iframe/", iframeExtAssetCSP)
+		servePluginAsset(w, r, overlay, "webview_iframe", "/ext/iframe/")
 	})
 	mux.HandleFunc("/assets/", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -103,6 +106,14 @@ func buildRootHandlerFromFS(staticFS fs.FS, apiHandler http.Handler, extra map[s
 		}
 		if p == "/" || p == "/index.html" {
 			serveHostIndex(w, r, indexBytes)
+			return
+		}
+		if strings.HasPrefix(p, "/@") {
+			if len(p) > 2 && p[2] != '/' {
+				serveHostIndex(w, r, indexBytes)
+				return
+			}
+			http.NotFound(w, r)
 			return
 		}
 		if filepath.Ext(path.Base(p)) == "" {
@@ -147,7 +158,7 @@ func serveHostIndex(w http.ResponseWriter, r *http.Request, indexBytes []byte) {
 	}
 }
 
-func servePluginAsset(w http.ResponseWriter, r *http.Request, overlay *Overlay, tier, prefix, csp string) {
+func servePluginAsset(w http.ResponseWriter, r *http.Request, overlay *Overlay, tier, prefix string) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
@@ -169,17 +180,24 @@ func servePluginAsset(w http.ResponseWriter, r *http.Request, overlay *Overlay, 
 	}
 	ct := assetContentType(relPath)
 	ext := strings.ToLower(path.Ext(relPath))
+	wasmAllowed := overlay.pluginWasmAllowed(tier, slug)
 	body := data
-	if ext == ".svg" {
+	var csp string
+	switch {
+	case ext == ".svg":
 		csp = svgExtCSP
-	} else if tier == "webview_iframe" && (ext == ".html" || ext == ".htm") {
+	case tier == "declarative_worker":
+		csp = buildWorkerExtCSP(wasmAllowed)
+	case tier == "webview_iframe" && (ext == ".html" || ext == ".htm"):
 		nonce, err := generateCSPNonce()
 		if err != nil {
 			http.Error(w, "internal error", http.StatusInternalServerError)
 			return
 		}
-		csp = buildIframeHTMLCSP(nonce, overlay.pluginConnectAllowlist(tier, slug))
-		body = rewriteIframeHTMLNonce(data, nonce)
+		csp = buildIframeHTMLCSP(nonce, overlay.pluginConnectAllowlist(tier, slug), wasmAllowed)
+		body = rewriteIframeHTMLNonce(data, nonce, wasmAllowed)
+	default:
+		csp = buildIframeExtAssetCSP(wasmAllowed)
 	}
 	w.Header().Set("Content-Security-Policy", csp)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -214,11 +232,56 @@ func formatConnectSrc(allowlist []string) string {
 	return strings.Join(clean, " ")
 }
 
-func buildIframeHTMLCSP(nonce string, connectAllowlist []string) string {
-	return "sandbox allow-scripts allow-forms; default-src 'none'; script-src 'nonce-" + nonce + "' blob: 'wasm-unsafe-eval'; style-src 'unsafe-inline' blob:; img-src data: blob:; font-src data: blob:; worker-src blob:; child-src blob:; connect-src " + formatConnectSrc(connectAllowlist) + "; frame-ancestors 'self'; form-action 'none'; base-uri 'none'"
+func buildWorkerExtCSP(wasmAllowed bool) string {
+	if wasmAllowed {
+		return "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'none'; worker-src 'none'"
+	}
+	return workerExtCSP
 }
 
-func rewriteIframeHTMLNonce(src []byte, nonce string) []byte {
+func buildIframeExtAssetCSP(wasmAllowed bool) string {
+	if wasmAllowed {
+		return "sandbox allow-scripts; default-src 'none'; script-src blob: 'wasm-unsafe-eval'; style-src 'unsafe-inline' blob:; img-src data: blob:; font-src data: blob:; worker-src blob:; child-src blob:; connect-src 'none'; frame-ancestors 'self'; form-action 'none'; base-uri 'none'"
+	}
+	return iframeExtAssetCSP
+}
+
+func buildIframeHTMLCSP(nonce string, connectAllowlist []string, wasmAllowed bool) string {
+	wasmTok := ""
+	if wasmAllowed {
+		wasmTok = " 'wasm-unsafe-eval'"
+	}
+	return "sandbox allow-scripts; default-src 'none'; script-src 'nonce-" + nonce + "' blob:" + wasmTok + "; style-src 'unsafe-inline' blob:; img-src data: blob:; font-src data: blob:; worker-src blob:; child-src blob:; connect-src " + formatConnectSrc(connectAllowlist) + "; frame-ancestors 'self'; form-action 'none'; base-uri 'none'"
+}
+
+func rewriteScriptSrcTokens(rawTokens, nonceDirective string, wasmAllowed bool) string {
+	fields := strings.Fields(rawTokens)
+	kept := make([]string, 0, len(fields)+2)
+	hasNonce := false
+	for _, tok := range fields {
+		low := strings.ToLower(tok)
+		if low == "'wasm-unsafe-eval'" {
+			continue
+		}
+		if low == "'unsafe-inline'" || (strings.HasPrefix(low, "'nonce-") && strings.HasSuffix(low, "'")) {
+			if !hasNonce {
+				kept = append(kept, nonceDirective)
+				hasNonce = true
+			}
+			continue
+		}
+		kept = append(kept, tok)
+	}
+	if !hasNonce {
+		kept = append([]string{nonceDirective}, kept...)
+	}
+	if wasmAllowed {
+		kept = append(kept, "'wasm-unsafe-eval'")
+	}
+	return strings.Join(kept, " ")
+}
+
+func rewriteIframeHTMLNonce(src []byte, nonce string, wasmAllowed bool) []byte {
 	// Always work on a fresh copy so overlay.byAsset is never mutated.
 	nonceDirective := "'nonce-" + nonce + "'"
 	nonceAttr := `nonce="` + nonce + `"`
@@ -241,15 +304,8 @@ func rewriteIframeHTMLNonce(src []byte, nonce string) []byte {
 				if len(sub) < 3 {
 					return dir
 				}
-				if scriptSrcTokRe.Match(sub[2]) {
-					return append(append([]byte(nil), sub[1]...), scriptSrcTokRe.ReplaceAll(sub[2], []byte(nonceDirective))...)
-				}
-				res := make([]byte, 0, len(sub[1])+len(nonceDirective)+1+len(sub[2]))
-				res = append(res, sub[1]...)
-				res = append(res, nonceDirective...)
-				res = append(res, ' ')
-				res = append(res, sub[2]...)
-				return res
+				rewritten := rewriteScriptSrcTokens(string(sub[2]), nonceDirective, wasmAllowed)
+				return append(append([]byte(nil), sub[1]...), rewritten...)
 			})
 			res := make([]byte, 0, len(parts[1])+len(updated)+2)
 			res = append(res, parts[1]...)

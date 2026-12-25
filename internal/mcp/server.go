@@ -33,31 +33,33 @@ var readTools = []string{"schema.digest", "schema.describe", "entity.query", "gr
 
 // Config configures the MCP JSON-RPC 2.0 Server.
 type Config struct {
-	Store        kernel.KernelStore
-	Verifier     *auth.Verifier
-	Policy       PolicyEvaluatorSeam
-	SecretFields map[string][]string
-	FieldRules   map[string]map[string]ownership.FieldRule
-	CursorKeys   []kernel.CursorKey
-	MaxBodyBytes int64
-	DefaultToken string
-	Logger       *slog.Logger
-	Now          func() time.Time
+	Store          kernel.KernelStore
+	Verifier       *auth.Verifier
+	Policy         PolicyEvaluatorSeam
+	SecretFields   map[string][]string
+	FieldRules     map[string]map[string]ownership.FieldRule
+	CursorKeys     []kernel.CursorKey
+	MaxBodyBytes   int64
+	DefaultToken   string
+	ReadActiveView func(callerPrincipalID string) (map[string]any, bool)
+	Logger         *slog.Logger
+	Now            func() time.Time
 }
 
 // Server serves Marrow's fixed 13-method MCP JSON-RPC 2.0 safety surface over stdio and HTTP.
 type Server struct {
-	store        kernel.KernelStore
-	verifier     *auth.Verifier
-	policy       PolicyEvaluatorSeam
-	secretFields map[string][]string
-	fieldRules   map[string]map[string]ownership.FieldRule
-	cursorKeys   []kernel.CursorKey
-	maxBodyBytes int64
-	defaultToken string
-	logger       *slog.Logger
-	now          func() time.Time
-	tools        map[string]toolHandler
+	store          kernel.KernelStore
+	verifier       *auth.Verifier
+	policy         PolicyEvaluatorSeam
+	secretFields   map[string][]string
+	fieldRules     map[string]map[string]ownership.FieldRule
+	cursorKeys     []kernel.CursorKey
+	maxBodyBytes   int64
+	defaultToken   string
+	readActiveView func(string) (map[string]any, bool)
+	logger         *slog.Logger
+	now            func() time.Time
+	tools          map[string]toolHandler
 }
 
 type (
@@ -120,7 +122,7 @@ func NewServer(cfg Config) (*Server, error) {
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	s := &Server{store: cfg.Store, verifier: cfg.Verifier, policy: cfg.Policy, secretFields: cfg.SecretFields, fieldRules: cfg.FieldRules, cursorKeys: cursorKeys, maxBodyBytes: maxB, defaultToken: strings.TrimSpace(cfg.DefaultToken), logger: wrapRedactingLogger(cfg.Logger), now: nowFn}
+	s := &Server{store: cfg.Store, verifier: cfg.Verifier, policy: cfg.Policy, secretFields: cfg.SecretFields, fieldRules: cfg.FieldRules, cursorKeys: cursorKeys, maxBodyBytes: maxB, defaultToken: strings.TrimSpace(cfg.DefaultToken), readActiveView: cfg.ReadActiveView, logger: wrapRedactingLogger(cfg.Logger), now: nowFn}
 	s.tools = map[string]toolHandler{
 		"schema.digest": s.toolSchemaDigest, "schema.describe": s.toolSchemaDescribe, "entity.query": s.toolEntityQuery, "graph.neighborhood": s.toolGraphNeighborhood, "drift.list": s.toolDriftList,
 		"branch.open": s.toolBranchOpen, "branch.patch": s.toolBranchPatch, "branch.diff": s.toolBranchDiff, "branch.rebase_preview": s.toolBranchRebasePreview, "rebase_branch": s.toolRebaseBranch, "branch.abort": s.toolBranchAbort,
@@ -132,39 +134,47 @@ func NewServer(cfg Config) (*Server, error) {
 // NewHTTPHandler constructs an MCP HTTP handler wired with shared cursor keys and optional CEL policy rules.
 // When policySpecs is empty, Policy remains nil (fail-closed POLICY_DENIED).
 func NewHTTPHandler(store kernel.KernelStore, verifier *auth.Verifier, secretFields map[string][]string, fieldRules map[string]map[string]ownership.FieldRule, cursorKeys []kernel.CursorKey, policySpecs []schema.CELPolicySpec, logger *slog.Logger) (http.Handler, error) {
-	var policy PolicyEvaluatorSeam
-	if len(policySpecs) > 0 {
-		eval, err := cel.NewEvaluator()
-		if err != nil {
-			return nil, fmt.Errorf("init cel evaluator: %w", err)
-		}
-		rules := make([]PolicyRule, 0, len(policySpecs))
-		for _, sp := range policySpecs {
-			verdict := sp.Verdict
-			if verdict == "" {
-				verdict = verdictAllow
-			}
-			expr := sp.Expression
-			if sp.TargetKind != "" {
-				tk, err := json.Marshal(sp.TargetKind)
-				if err != nil {
-					return nil, fmt.Errorf("encode target_kind for policy rule %q: %w", sp.ID, err)
-				}
-				if verdict == verdictAllow {
-					expr = fmt.Sprintf(`(!has(self.kind_id) || self.kind_id != %s) || (%s)`, string(tk), expr)
-				} else {
-					expr = fmt.Sprintf(`has(self.kind_id) && self.kind_id == %s && (%s)`, string(tk), expr)
-				}
-			}
-			rules = append(rules, PolicyRule{ID: sp.ID, Expression: expr, Verdict: verdict})
-		}
-		pe, err := NewCELPolicyEvaluator(eval, store, rules, 0)
-		if err != nil {
-			return nil, fmt.Errorf("init cel policy evaluator: %w", err)
-		}
-		policy = pe
+	return NewHTTPHandlerWithActiveView(store, verifier, secretFields, fieldRules, cursorKeys, policySpecs, nil, logger)
+}
+
+// NewHTTPHandlerWithActiveView constructs an MCP HTTP handler wired with active-view co-browsing context.
+func NewHTTPHandlerWithActiveView(store kernel.KernelStore, verifier *auth.Verifier, secretFields map[string][]string, fieldRules map[string]map[string]ownership.FieldRule, cursorKeys []kernel.CursorKey, policySpecs []schema.CELPolicySpec, readActiveView func(string) (map[string]any, bool), logger *slog.Logger) (http.Handler, error) {
+	policy, err := buildPolicyEvaluator(store, policySpecs)
+	if err != nil {
+		return nil, err
 	}
-	return NewServer(Config{Store: store, Verifier: verifier, Policy: policy, SecretFields: secretFields, FieldRules: fieldRules, CursorKeys: cursorKeys, Logger: logger})
+	return NewServer(Config{Store: store, Verifier: verifier, Policy: policy, SecretFields: secretFields, FieldRules: fieldRules, CursorKeys: cursorKeys, ReadActiveView: readActiveView, Logger: logger})
+}
+
+func buildPolicyEvaluator(store kernel.KernelStore, policySpecs []schema.CELPolicySpec) (PolicyEvaluatorSeam, error) {
+	if len(policySpecs) == 0 {
+		return nil, nil
+	}
+	eval, err := cel.NewEvaluator()
+	if err != nil {
+		return nil, fmt.Errorf("init cel evaluator: %w", err)
+	}
+	rules := make([]PolicyRule, 0, len(policySpecs))
+	for _, sp := range policySpecs {
+		verdict := sp.Verdict
+		if verdict == "" {
+			verdict = verdictAllow
+		}
+		expr := sp.Expression
+		if sp.TargetKind != "" {
+			tk, err := json.Marshal(sp.TargetKind)
+			if err != nil {
+				return nil, fmt.Errorf("encode target_kind for policy rule %q: %w", sp.ID, err)
+			}
+			if verdict == verdictAllow {
+				expr = fmt.Sprintf(`(!has(self.kind_id) || self.kind_id != %s) || (%s)`, string(tk), expr)
+			} else {
+				expr = fmt.Sprintf(`has(self.kind_id) && self.kind_id == %s && (%s)`, string(tk), expr)
+			}
+		}
+		rules = append(rules, PolicyRule{ID: sp.ID, Expression: expr, Verdict: verdict})
+	}
+	return NewCELPolicyEvaluator(eval, store, rules, 0)
 }
 
 // ServeStdio reads newline-delimited JSON-RPC 2.0 requests with bounded frame draining.
@@ -272,7 +282,7 @@ func (s *Server) handleFrame(ctx context.Context, raw []byte, bearer string) (*r
 	}
 	switch req.Method {
 	case "initialize":
-		return &rpcResponse{"2.0", req.ID, map[string]any{"protocolVersion": mcpProtocolVersion, "capabilities": map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]any{"name": "marrow-mcp", "version": "0.1.0"}}, nil}, false
+		return &rpcResponse{"2.0", req.ID, map[string]any{"protocolVersion": mcpProtocolVersion, "capabilities": map[string]any{"tools": map[string]any{}, "resources": map[string]any{"listChanged": false}}, "serverInfo": map[string]any{"name": "marrow-mcp", "version": "0.1.0"}}, nil}, false
 	case "notifications/initialized":
 		if isNotif {
 			return nil, true
@@ -282,6 +292,10 @@ func (s *Server) handleFrame(ctx context.Context, raw []byte, bearer string) (*r
 		return &rpcResponse{"2.0", req.ID, map[string]any{}, nil}, false
 	case "tools/list":
 		return &rpcResponse{"2.0", req.ID, map[string]any{"tools": toolDefinitions()}, nil}, false
+	case "resources/list":
+		return s.handleResourcesList(ctx, req.ID, req.Params, bearer), false
+	case "resources/read":
+		return s.handleResourcesRead(ctx, req.ID, req.Params, bearer), false
 	case "tools/call":
 		var p struct {
 			Name      string          `json:"name"`

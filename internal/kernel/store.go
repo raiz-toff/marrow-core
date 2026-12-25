@@ -36,6 +36,7 @@ type KernelStore interface {
 	BumpDDLEpoch(ctx context.Context) (int64, error)
 	WithRetry0A000(ctx context.Context, fn func(context.Context, *pgx.Conn) error) error
 	ApplyBundleDDL(ctx context.Context, plan BundleDDLPlan) error
+	SyncBundleDDL(ctx context.Context, plan BundleDDLPlan, lockTimeout time.Duration) (DDLSyncReport, error)
 	ApplyKindDDL(ctx context.Context, plan KindDDLPlan) error
 	AddKindColumns(ctx context.Context, spec AddColumnsSpec) (int64, error)
 	CutoverKindEpoch(ctx context.Context, plan KindDDLPlan) (int64, error)
@@ -449,6 +450,10 @@ func ddlEpochChannel(ctx context.Context, conn *pgx.Conn) (string, error) {
 }
 
 func (s *PGStore) probeDDLEpochConn(ctx context.Context, conn *pgx.Conn) error {
+	var hasMeta bool
+	if err := conn.QueryRow(ctx, `SELECT to_regclass(pg_catalog.quote_ident(current_schema()) || '.kernel_meta') IS NOT NULL`).Scan(&hasMeta); err != nil || !hasMeta {
+		return err
+	}
 	var ep int64
 	err := conn.QueryRow(ctx, `SELECT ddl_epoch FROM kernel_meta WHERE singleton = true`).Scan(&ep)
 	if err == nil {

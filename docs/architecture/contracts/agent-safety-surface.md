@@ -86,3 +86,20 @@ Every `proposal.submit` executes four deterministic stages:
 - Cell-level 3-way check: `current == post_image` restores `pre_image`; `current == pre_image` no-ops; any divergence halts with **`REVERT_CONFLICT`**.
 - **RBAC Guard:** `force_pre_image` is hard-rejected with **`FIELD_OWNER_VIOLATION`** for `principal_type = "agent"`. Only a `human` Principal holding `revert:force` may override post-incident human edits.
 - Never reverts concurrent `observed`-plane writes. Re-validates inverse delta against current `main.pinned_schema_bundle_id`.
+
+---
+
+## 5. Read-Only Co-Browsing Resources, Stdio Transport, and Human Escalation
+
+The MCP server advertises two read-only resources via `resources/list` and `resources/read`.
+Every resource request validates a PASETO `v4.public` Capability token with read permission and checks revocation.
+
+| Resource URI | Purpose | Safety Rules |
+| :--- | :--- | :--- |
+| `workbench://context/active-view` | Exposes active Branch, Snapshot, Entity selection, and filter state from the operator workbench. | Enforces `AllowsBranch`, masks `secret_ref` URIs, and redacts `filter_expr` and `plugin_model_context` strings without `read:untrusted_text`. |
+| `marrow://schema/digest` | Exposes active Schema Kind counts and Constraint Primitive counts as JSON. | Enforces the 2 KiB digest ceiling and requires a valid read Capability. |
+
+- **Inactive Workbench Fallback:** When no active view exists, `workbench://context/active-view` returns `{"active":false}`.
+- **Stdio CLI Transport:** `marrow mcp` serves newline-delimited JSON-RPC 2.0 frames over `stdin` and `stdout`.
+- **Guaranteed Proposal Persistence:** A `REQUIRE_HUMAN` verdict creates or updates a `proposals` row with status `pending_human_approval`.
+- **Operator Diff Review:** `proposal.submit` always returns a non-empty `proposal_id` so `BranchDiffView` can load pending escalations.

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/marrow-nsot/marrow/internal/auth"
@@ -391,12 +392,41 @@ func (s *Server) toolProposalSubmit(ctx context.Context, cap auth.Capability, ra
 		return nil, fail(pol.Code, pol.PolicyEvalDigest, &toolErr{Code: pol.Code, Message: pol.Message, FixHint: pol.FixHint, Witness: pol.Witness})
 	}
 	if pol.Verdict == verdictRequireHuman {
-		if a.ProposalID != "" {
-			if _, err := s.store.TransitionProposal(ctx, a.ProposalID, "pending_human_approval", "", pol.PolicyEvalDigest); err != nil {
-				return nil, kernelToToolErr(err)
+		existing, found, gErr := s.store.GetBranchProposal(ctx, a.BranchID)
+		if gErr != nil {
+			return nil, kernelToToolErr(gErr)
+		}
+		var prop kernel.ProposalRecord
+		var pErr error
+		if !found {
+			prop, pErr = s.store.CreateProposal(ctx, kernel.ProposalRecord{
+				ProposalID:           a.ProposalID,
+				BranchID:             a.BranchID,
+				Status:               "pending_human_approval",
+				BaseSnapshotSeq:      src.BaseSnapshotSeq,
+				TargetSchemaBundleID: tgt.PinnedSchemaBundleID,
+				PrincipalID:          cap.PrincipalID,
+				PrincipalType:        cap.PrincipalType,
+				PolicyEvalDigest:     pol.PolicyEvalDigest,
+				RationaleRef:         a.RationaleRef,
+			})
+			if pErr != nil && strings.Contains(pErr.Error(), "proposal already exists") {
+				existing, found, gErr = s.store.GetBranchProposal(ctx, a.BranchID)
+				if gErr != nil {
+					return nil, kernelToToolErr(gErr)
+				}
 			}
 		}
-		return map[string]any{"status": "pending_human_approval", "verdict": verdictRequireHuman, "rule_id": pol.RuleID, "branch_id": a.BranchID, "proposal_id": a.ProposalID, "policy_eval_digest": hex.EncodeToString(pol.PolicyEvalDigest)}, nil
+		if found {
+			if a.ProposalID != "" && existing.ProposalID != a.ProposalID {
+				return nil, &toolErr{Code: "INVALID_REQUEST", Message: "Supplied proposal_id does not belong to branch_id.", FixHint: "Pass the branch's proposal_id or omit proposal_id."}
+			}
+			prop, pErr = s.store.TransitionProposal(ctx, existing.ProposalID, "pending_human_approval", "", pol.PolicyEvalDigest)
+		}
+		if pErr != nil {
+			return nil, kernelToToolErr(pErr)
+		}
+		return map[string]any{"status": "pending_human_approval", "verdict": verdictRequireHuman, "rule_id": pol.RuleID, "branch_id": a.BranchID, "proposal_id": prop.ProposalID, "policy_eval_digest": hex.EncodeToString(pol.PolicyEvalDigest)}, nil
 	}
 	var truncF []string
 	var checks []map[string]any

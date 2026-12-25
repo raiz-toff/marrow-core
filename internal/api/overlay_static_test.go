@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -308,6 +309,7 @@ func TestStatic_CSPHeadersMIMEAndSPAFallback(t *testing.T) {
 		home.Header().Get("Referrer-Policy") != "no-referrer" ||
 		homeCSP != hostShellCSP ||
 		!strings.Contains(homeCSP, "default-src 'none'") ||
+		!strings.Contains(homeCSP, "script-src 'self' 'wasm-unsafe-eval';") ||
 		!strings.Contains(homeCSP, "worker-src 'self';") ||
 		strings.Contains(homeCSP, "worker-src 'self' blob:") ||
 		!strings.Contains(homeCSP, "style-src 'self'") ||
@@ -350,10 +352,10 @@ func TestStatic_CSPHeadersMIMEAndSPAFallback(t *testing.T) {
 		t.Fatalf("GET worker index.js unexpected: code=%d headers=%v", js.Code, js.Header())
 	}
 
-	// Iframe asset: Tier B Profile 2 CSP with rotating CSPRNG nonce and ZERO allow-same-origin or script 'unsafe-inline'.
+	// Iframe asset: Tier B Profile 2 CSP with rotating CSPRNG nonce, tightened sandbox allow-scripts, no default wasm-unsafe-eval, and ZERO allow-same-origin or script 'unsafe-inline'.
 	ifr := do(http.MethodGet, "/ext/iframe/org~my-view/index.html")
 	ifrCSP := ifr.Header().Get("Content-Security-Policy")
-	if ifr.Code != 200 || !strings.HasPrefix(ifr.Header().Get("Content-Type"), "text/html") || strings.Contains(ifrCSP, "allow-same-origin") || !strings.Contains(ifrCSP, "sandbox allow-scripts allow-forms") || !strings.Contains(ifrCSP, "worker-src blob:; child-src blob:") || !strings.Contains(ifrCSP, "style-src 'unsafe-inline' blob:") || !strings.Contains(ifrCSP, "font-src data: blob:") || strings.Contains(ifrCSP, "script-src 'unsafe-inline'") || ifr.Header().Get("Cache-Control") != "no-store" {
+	if ifr.Code != 200 || !strings.HasPrefix(ifr.Header().Get("Content-Type"), "text/html") || strings.Contains(ifrCSP, "allow-same-origin") || !strings.Contains(ifrCSP, "sandbox allow-scripts;") || strings.Contains(ifrCSP, "allow-forms") || strings.Contains(ifrCSP, "'wasm-unsafe-eval'") || !strings.Contains(ifrCSP, "worker-src blob:; child-src blob:") || !strings.Contains(ifrCSP, "style-src 'unsafe-inline' blob:") || !strings.Contains(ifrCSP, "font-src data: blob:") || strings.Contains(ifrCSP, "script-src 'unsafe-inline'") || ifr.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("GET iframe index.html unexpected: code=%d csp=%q headers=%v", ifr.Code, ifrCSP, ifr.Header())
 	}
 	extractScriptNonce := func(csp string) string {
@@ -371,7 +373,7 @@ func TestStatic_CSPHeadersMIMEAndSPAFallback(t *testing.T) {
 	}
 	n1 := extractScriptNonce(ifrCSP)
 	body1 := ifr.Body.String()
-	if len(n1) != 32 || !strings.Contains(body1, "'nonce-"+n1+"'") || strings.Count(body1, `nonce="`+n1+`"`) != 3 || strings.Contains(body1, "__MARROW_CSP_NONCE__") || strings.Contains(body1, `nonce="stale"`) {
+	if len(n1) != 32 || !strings.Contains(body1, "'nonce-"+n1+"'") || strings.Contains(body1, "'wasm-unsafe-eval'") || strings.Count(body1, `nonce="`+n1+`"`) != 3 || strings.Contains(body1, "__MARROW_CSP_NONCE__") || strings.Contains(body1, `nonce="stale"`) {
 		t.Fatalf("first iframe nonce rewrite mismatch: nonce=%q csp=%q body=%q", n1, ifrCSP, body1)
 	}
 	ifr2 := do(http.MethodGet, "/ext/iframe/org~my-view/index.html")
@@ -385,10 +387,10 @@ func TestStatic_CSPHeadersMIMEAndSPAFallback(t *testing.T) {
 	if !ok || !strings.Contains(string(orig), "__MARROW_CSP_NONCE__") {
 		t.Fatalf("overlay.byAsset HTML was mutated: %q", string(orig))
 	}
-	// Non-HTML Profile 2 asset has sandbox allow-scripts allow-forms, blob worker/style/font directives, and no script 'unsafe-inline'.
+	// Non-HTML Profile 2 asset has tightened sandbox allow-scripts, no default wasm-unsafe-eval, blob worker/style/font directives, and no script 'unsafe-inline'.
 	ifrJS := do(http.MethodGet, "/ext/iframe/org~my-view/bundle.js")
 	ifrJSCSP := ifrJS.Header().Get("Content-Security-Policy")
-	if ifrJS.Code != 200 || ifrJSCSP != iframeExtAssetCSP || strings.Contains(ifrJSCSP, "allow-same-origin") || strings.Contains(ifrJSCSP, "script-src 'unsafe-inline'") || !strings.Contains(ifrJSCSP, "worker-src blob:; child-src blob:") || !strings.Contains(ifrJSCSP, "style-src 'unsafe-inline' blob:") || !strings.Contains(ifrJSCSP, "font-src data: blob:") {
+	if ifrJS.Code != 200 || ifrJSCSP != iframeExtAssetCSP || !strings.Contains(ifrJSCSP, "sandbox allow-scripts;") || strings.Contains(ifrJSCSP, "allow-forms") || strings.Contains(ifrJSCSP, "'wasm-unsafe-eval'") || strings.Contains(ifrJSCSP, "allow-same-origin") || strings.Contains(ifrJSCSP, "script-src 'unsafe-inline'") || !strings.Contains(ifrJSCSP, "worker-src blob:; child-src blob:") || !strings.Contains(ifrJSCSP, "style-src 'unsafe-inline' blob:") || !strings.Contains(ifrJSCSP, "font-src data: blob:") {
 		t.Fatalf("GET iframe bundle.js unexpected: code=%d csp=%q", ifrJS.Code, ifrJSCSP)
 	}
 	// Concurrent safety check under -race.
@@ -433,6 +435,10 @@ func TestStatic_CSPHeadersMIMEAndSPAFallback(t *testing.T) {
 		"/mcp",
 		"/mcp/foo",
 		"/some/missing.js",
+		"/@",
+		"/@/",
+		"/@main/../secret.txt",
+		"/@main/%2e%2e/secret.txt",
 	} {
 		if r := do(http.MethodGet, p); r.Code != 404 {
 			t.Fatalf("GET %s code = %d, want 404", p, r.Code)
@@ -440,8 +446,46 @@ func TestStatic_CSPHeadersMIMEAndSPAFallback(t *testing.T) {
 	}
 
 	// /v1/ stays routed to apiSrv (401, not SPA HTML).
-	if v1 := do(http.MethodGet, "/v1/ui/bootstrap"); v1.Code != 401 {
-		t.Fatalf("GET /v1/ui/bootstrap code = %d, want 401", v1.Code)
+	for _, v1Path := range []string{"/v1/ui/bootstrap", "/v1/unknown"} {
+		if v1 := do(http.MethodGet, v1Path); v1.Code != 401 {
+			t.Fatalf("GET %s code = %d, want 401", v1Path, v1.Code)
+		}
+	}
+
+	// Host Shell /@{branch}... deep links with dots or encoded slashes serve index.html on reload.
+	indexBytes, err := fs.ReadFile(embeddedStaticFS, "static/index.html")
+	if err != nil || len(indexBytes) == 0 || !strings.Contains(string(indexBytes), `"/assets/`) {
+		t.Fatalf("embedded static/index.html invalid: len=%d err=%v", len(indexBytes), err)
+	}
+	for _, deepLink := range []string{
+		"/@main/entities/net.core.BgpRackPeer",
+		"/@b%2Fagent-42/entities/net.core.Endpoint/01940b12-7c00-7000-8000-000000000007?inspect=planes&drawer=provenance",
+		"/@release-1.2/ext/net.core.rack-elevation",
+		"/@release-1.2/branches",
+	} {
+		dl := do(http.MethodGet, deepLink)
+		if dl.Code != http.StatusOK ||
+			dl.Header().Get("Content-Type") != "text/html; charset=utf-8" ||
+			dl.Header().Get("Content-Security-Policy") != hostShellCSP ||
+			dl.Header().Get("X-Frame-Options") != "DENY" ||
+			dl.Header().Get("Referrer-Policy") != "no-referrer" ||
+			dl.Header().Get("X-Content-Type-Options") != "nosniff" ||
+			!bytes.Equal(dl.Body.Bytes(), indexBytes) {
+			t.Fatalf("GET %s unexpected: code=%d headers=%v bodyMatch=%v", deepLink, dl.Code, dl.Header(), bytes.Equal(dl.Body.Bytes(), indexBytes))
+		}
+	}
+	headDrift := do(http.MethodHead, "/@main/drift")
+	if headDrift.Code != http.StatusOK ||
+		headDrift.Body.Len() != 0 ||
+		headDrift.Header().Get("Content-Type") != "text/html; charset=utf-8" ||
+		headDrift.Header().Get("Content-Security-Policy") != hostShellCSP ||
+		headDrift.Header().Get("X-Frame-Options") != "DENY" ||
+		headDrift.Header().Get("Referrer-Policy") != "no-referrer" ||
+		headDrift.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("HEAD /@main/drift unexpected: code=%d len=%d headers=%v", headDrift.Code, headDrift.Body.Len(), headDrift.Header())
+	}
+	if postDeep := do(http.MethodPost, "/@main/entities"); postDeep.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST /@main/entities code = %d, want 405", postDeep.Code)
 	}
 
 	// Extensionless GET outside reserved prefixes falls back to SPA index.
@@ -489,6 +533,276 @@ func TestStatic_CSPHeadersMIMEAndSPAFallback(t *testing.T) {
 	}
 	if assetPost := doAsset(http.MethodPost, "/assets/app-123.js"); assetPost.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("POST /assets/app-123.js code = %d, want 405", assetPost.Code)
+	}
+}
+
+func TestStatic_PluginWasmCapabilityGatedCSPAndLockfile(t *testing.T) {
+	wsDir := t.TempDir()
+	noSys := filepath.Join(wsDir, "no-sys")
+
+	// 1. Default worker & iframe plugins (wasm: false).
+	writeWorkerPlugin(t, filepath.Join(wsDir, "plugins", "def-worker"), "org/def-worker", "1.0.0", nil)
+	writeIframePlugin(t, filepath.Join(wsDir, "plugins", "def-iframe"), "org/def-iframe", "1.0.0", "profile_2")
+
+	// 2. Opt-in WASM worker & iframe plugins (requested_capabilities.wasm: true).
+	wasmWorkerDir := filepath.Join(wsDir, "plugins", "wasm-worker")
+	wasmWorkerBundle := filepath.Join(wasmWorkerDir, "dist")
+	mustWriteFile(t, filepath.Join(wasmWorkerBundle, "index.js"), "self.onmessage = () => {};")
+	mustWriteFile(t, filepath.Join(wasmWorkerBundle, "mod.wasm"), "\x00asm\x01\x00\x00\x00")
+	wasmWorkerDigest := testBundleDigest(t, wasmWorkerBundle)
+	mustWriteFile(t, filepath.Join(wasmWorkerDir, "plugin.yaml"), fmt.Sprintf(`id: org/wasm-worker
+version: 1.0.0
+sdk_protocol_range: "^1.0"
+entrypoint:
+  tier: declarative_worker
+  asset_bundle: "dist"
+  bundle_digest: "%s"
+  index: "index.js"
+  csp: "default-src 'none'; script-src 'self'; connect-src 'none'; worker-src 'none'"
+slots:
+  - slot_id: "entity.badge"
+    label: "WASM Badge"
+requested_capabilities:
+  operations: ["read_entities"]
+  wasm: true
+network_policy:
+  connect_allowlist: []
+`, wasmWorkerDigest))
+
+	wasmIframeDir := filepath.Join(wsDir, "plugins", "wasm-iframe")
+	wasmIframeBundle := filepath.Join(wasmIframeDir, "dist")
+	noWasmMeta := `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-__MARROW_CSP_NONCE__' blob:; connect-src 'none'">`
+	mustWriteFile(t, filepath.Join(wasmIframeBundle, "index.html"), fmt.Sprintf(`<!doctype html><html><head>%s</head><body><script nonce="__MARROW_CSP_NONCE__">console.log("wasm")</script></body></html>`, noWasmMeta))
+	mustWriteFile(t, filepath.Join(wasmIframeBundle, "bundle.js"), `console.log("wasm-asset");`)
+	wasmIframeDigest := testBundleDigest(t, wasmIframeBundle)
+	mustWriteFile(t, filepath.Join(wasmIframeDir, "plugin.yaml"), fmt.Sprintf(`id: org/wasm-iframe
+version: 1.0.0
+sdk_protocol_range: "^1.0"
+entrypoint:
+  tier: webview_iframe
+  asset_bundle: "dist"
+  bundle_digest: "%s"
+  index: "index.html"
+  sandbox: "allow-scripts"
+slots:
+  - slot_id: "entity.tab"
+    label: "WASM Tab"
+requested_capabilities:
+  wasm: true
+network_policy:
+  connect_allowlist: []
+`, wasmIframeDigest))
+
+	ov, err := LoadOverlay(wsDir, noSys, nil)
+	if err != nil {
+		t.Fatalf("LoadOverlay: %v", err)
+	}
+	root, err := buildRootHandler(http.NotFoundHandler(), nil, ov)
+	if err != nil {
+		t.Fatalf("buildRootHandler: %v", err)
+	}
+	do := func(target string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		rec := httptest.NewRecorder()
+		root.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Default plugins omit 'wasm-unsafe-eval' everywhere and enforce sandbox allow-scripts;.
+	defWorker := do("/ext/worker/org~def-worker/index.js")
+	if defWorker.Code != 200 || strings.Contains(defWorker.Header().Get("Content-Security-Policy"), "'wasm-unsafe-eval'") {
+		t.Fatalf("default worker must omit wasm-unsafe-eval: code=%d csp=%q", defWorker.Code, defWorker.Header().Get("Content-Security-Policy"))
+	}
+	defIframeHTML := do("/ext/iframe/org~def-iframe/index.html")
+	defIframeCSP := defIframeHTML.Header().Get("Content-Security-Policy")
+	if defIframeHTML.Code != 200 || !strings.HasPrefix(defIframeCSP, "sandbox allow-scripts;") || strings.Contains(defIframeCSP, "allow-forms") || strings.Contains(defIframeCSP, "'wasm-unsafe-eval'") || strings.Contains(defIframeHTML.Body.String(), "'wasm-unsafe-eval'") {
+		t.Fatalf("default iframe HTML must enforce sandbox allow-scripts and strip wasm-unsafe-eval: csp=%q body=%q", defIframeCSP, defIframeHTML.Body.String())
+	}
+	defIframeJS := do("/ext/iframe/org~def-iframe/bundle.js")
+	if defIframeJS.Code != 200 || !strings.HasPrefix(defIframeJS.Header().Get("Content-Security-Policy"), "sandbox allow-scripts;") || strings.Contains(defIframeJS.Header().Get("Content-Security-Policy"), "'wasm-unsafe-eval'") {
+		t.Fatalf("default iframe JS must omit wasm-unsafe-eval: csp=%q", defIframeJS.Header().Get("Content-Security-Policy"))
+	}
+
+	// Opt-in WASM plugins include 'wasm-unsafe-eval' in worker, iframe HTML header, rewritten <meta>, and iframe JS while keeping connect-src 'none'.
+	wWorker := do("/ext/worker/org~wasm-worker/index.js")
+	wWorkerCSP := wWorker.Header().Get("Content-Security-Policy")
+	if wWorker.Code != 200 || !strings.Contains(wWorkerCSP, "script-src 'self' 'wasm-unsafe-eval';") || !strings.Contains(wWorkerCSP, "connect-src 'none'") {
+		t.Fatalf("opt-in wasm worker CSP mismatch: code=%d csp=%q", wWorker.Code, wWorkerCSP)
+	}
+	wBin := do("/ext/worker/org~wasm-worker/mod.wasm")
+	if wBin.Code != 200 || wBin.Header().Get("Content-Type") != "application/wasm" {
+		t.Fatalf("wasm MIME mismatch: code=%d ct=%q", wBin.Code, wBin.Header().Get("Content-Type"))
+	}
+	wIframeHTML := do("/ext/iframe/org~wasm-iframe/index.html")
+	wIframeCSP := wIframeHTML.Header().Get("Content-Security-Policy")
+	if wIframeHTML.Code != 200 ||
+		!strings.HasPrefix(wIframeCSP, "sandbox allow-scripts;") ||
+		strings.Contains(wIframeCSP, "allow-forms") ||
+		!strings.Contains(wIframeCSP, "'wasm-unsafe-eval'") ||
+		!strings.Contains(wIframeCSP, "connect-src 'none'") ||
+		!strings.Contains(wIframeHTML.Body.String(), "'wasm-unsafe-eval'") {
+		t.Fatalf("opt-in wasm iframe HTML mismatch: csp=%q body=%q", wIframeCSP, wIframeHTML.Body.String())
+	}
+	wIframeJS := do("/ext/iframe/org~wasm-iframe/bundle.js")
+	wIframeJSCSP := wIframeJS.Header().Get("Content-Security-Policy")
+	if wIframeJS.Code != 200 ||
+		!strings.HasPrefix(wIframeJSCSP, "sandbox allow-scripts;") ||
+		!strings.Contains(wIframeJSCSP, "script-src blob: 'wasm-unsafe-eval';") ||
+		!strings.Contains(wIframeJSCSP, "connect-src 'none'") {
+		t.Fatalf("opt-in wasm iframe JS mismatch: csp=%q", wIframeJSCSP)
+	}
+
+	// Verify lockfile capability-widening gate blocks wasm: false -> wasm: true without --approve-capabilities.
+	lockWS := t.TempDir()
+	lockPath := filepath.Join(lockWS, "extensions.lock.yaml")
+	pDir := filepath.Join(lockWS, "plugins", "p")
+	writeWorkerPlugin(t, pDir, "org/lock-wasm", "1.0.0", nil)
+	b1, d1, err := schema.ResolveWorkspaceBundle(lockWS, noSys, nil)
+	if err != nil || len(d1) != 0 {
+		t.Fatalf("ResolveWorkspaceBundle v1: err=%v diags=%+v", err, d1)
+	}
+	lf1, pd1, err := schema.PlanWorkspaceLockfile(b1, lockPath, schema.SyncLockfileOptions{ApproveCapabilities: true})
+	if err != nil || len(pd1) != 0 {
+		t.Fatalf("PlanWorkspaceLockfile v1: err=%v diags=%+v", err, pd1)
+	}
+	if err := schema.WriteWorkspaceLockfile(lockPath, lf1); err != nil {
+		t.Fatalf("WriteWorkspaceLockfile v1: %v", err)
+	}
+	// Upgrade to 1.1.0 with requested_capabilities.wasm: true.
+	pBundle := filepath.Join(pDir, "dist")
+	pDigest := testBundleDigest(t, pBundle)
+	mustWriteFile(t, filepath.Join(pDir, "plugin.yaml"), fmt.Sprintf(`id: org/lock-wasm
+version: 1.1.0
+sdk_protocol_range: "^1.0"
+entrypoint:
+  tier: declarative_worker
+  asset_bundle: "dist"
+  bundle_digest: "%s"
+  index: "index.js"
+  csp: "default-src 'none'; script-src 'self'; connect-src 'none'; worker-src 'none'"
+slots:
+  - slot_id: "entity.badge"
+    label: "Badge"
+requested_capabilities:
+  wasm: true
+network_policy:
+  connect_allowlist: []
+`, pDigest))
+	b2, d2, err := schema.ResolveWorkspaceBundle(lockWS, noSys, nil)
+	if err != nil || len(d2) != 0 {
+		t.Fatalf("ResolveWorkspaceBundle v2: err=%v diags=%+v", err, d2)
+	}
+	_, pd2, err := schema.PlanWorkspaceLockfile(b2, lockPath, schema.SyncLockfileOptions{})
+	if err != nil || len(pd2) == 0 || pd2[0].Code != "CAPABILITY_WIDENING_BLOCKED" || pd2[0].Witness["wasm"] != true {
+		t.Fatalf("expected CAPABILITY_WIDENING_BLOCKED for wasm widening, got err=%v diags=%+v", err, pd2)
+	}
+	lf2, pd2Approved, err := schema.PlanWorkspaceLockfile(b2, lockPath, schema.SyncLockfileOptions{ApproveCapabilities: true})
+	if err != nil || len(pd2Approved) != 0 {
+		t.Fatalf("approved wasm widening failed: err=%v diags=%+v", err, pd2Approved)
+	}
+	if err := schema.WriteWorkspaceLockfile(lockPath, lf2); err != nil {
+		t.Fatalf("WriteWorkspaceLockfile v2: %v", err)
+	}
+	if _, checkDiags, err := schema.PlanWorkspaceLockfile(b2, lockPath, schema.SyncLockfileOptions{CheckOnly: true}); err != nil || len(checkDiags) != 0 {
+		t.Fatalf("CheckOnly after approved wasm lockfile failed: err=%v diags=%+v", err, checkDiags)
+	}
+}
+
+func TestStatic_CustomUIDirAndFailFast(t *testing.T) {
+	uiDir := filepath.Join(t.TempDir(), "custom-ui")
+	customHTML := `<!doctype html><html><head><title>Custom Shell</title></head><body><script src="/assets/app.js"></script></body></html>`
+	customJS := `console.log("replaceable-host-shell");`
+	mustWriteFile(t, filepath.Join(uiDir, "index.html"), customHTML)
+	mustWriteFile(t, filepath.Join(uiDir, "assets", "app.js"), customJS)
+
+	resolvedDir, err := resolveUIDir(uiDir)
+	if err != nil {
+		t.Fatalf("resolveUIDir valid dir: %v", err)
+	}
+	apiStub := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+	root, err := buildRootHandlerFromRootFS(os.DirFS(resolvedDir), apiStub, nil, nil)
+	if err != nil {
+		t.Fatalf("buildRootHandlerFromRootFS: %v", err)
+	}
+	do := func(target string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		rec := httptest.NewRecorder()
+		root.ServeHTTP(rec, req)
+		return rec
+	}
+
+	for _, p := range []string{"/", "/index.html", "/@main/entities/ov.core.Item", "/@b%2Fdev/drift"} {
+		res := do(p)
+		if res.Code != http.StatusOK ||
+			res.Header().Get("Content-Security-Policy") != hostShellCSP ||
+			res.Header().Get("X-Frame-Options") != "DENY" ||
+			res.Header().Get("Referrer-Policy") != "no-referrer" ||
+			res.Header().Get("X-Content-Type-Options") != "nosniff" ||
+			res.Body.String() != customHTML {
+			t.Fatalf("GET %s unexpected: code=%d headers=%v body=%q", p, res.Code, res.Header(), res.Body.String())
+		}
+	}
+	jsRes := do("/assets/app.js")
+	if jsRes.Code != http.StatusOK ||
+		jsRes.Header().Get("Content-Type") != "text/javascript; charset=utf-8" ||
+		jsRes.Header().Get("Content-Security-Policy") != hostShellCSP ||
+		jsRes.Body.String() != customJS {
+		t.Fatalf("GET /assets/app.js unexpected: code=%d headers=%v body=%q", jsRes.Code, jsRes.Header(), jsRes.Body.String())
+	}
+	if v1 := do("/v1/ui/bootstrap"); v1.Code != http.StatusUnauthorized {
+		t.Fatalf("GET /v1/ui/bootstrap code = %d, want 401", v1.Code)
+	}
+
+	// Fail-fast checks for missing index.html, missing dir, traversal, and symlinks via RunServe and RunServeCLI.
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifier, err := auth.NewVerifier([]auth.KeyEntry{{KID: "k1", PublicKey: pub}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	emptyUIDir := filepath.Join(t.TempDir(), "empty-ui")
+	if err := os.MkdirAll(emptyUIDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	symlinkUIDir := filepath.Join(t.TempDir(), "sym-ui")
+	if err := os.Symlink(uiDir, symlinkUIDir); err != nil {
+		t.Fatal(err)
+	}
+	nestedSymUIDir := filepath.Join(t.TempDir(), "nested-sym-ui")
+	mustWriteFile(t, filepath.Join(nestedSymUIDir, "index.html"), customHTML)
+	outsideSecret := filepath.Join(t.TempDir(), "secret.js")
+	mustWriteFile(t, outsideSecret, "secret")
+	if err := os.MkdirAll(filepath.Join(nestedSymUIDir, "assets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideSecret, filepath.Join(nestedSymUIDir, "assets", "leak.js")); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, badDir := range []string{
+		emptyUIDir,
+		filepath.Join(t.TempDir(), "does-not-exist"),
+		uiDir + "/../custom-ui",
+		symlinkUIDir,
+		nestedSymUIDir,
+	} {
+		err := RunServe(context.Background(), ServeConfig{
+			DSN:      "postgres://127.0.0.1:1/unused",
+			Verifier: verifier,
+			UIDir:    badDir,
+		})
+		if err == nil || !strings.Contains(err.Error(), "ui-dir") {
+			t.Fatalf("RunServe(UIDir=%q) expected fail-fast ui-dir error, got %v", badDir, err)
+		}
+		var outBuf, errBuf bytes.Buffer
+		code := RunServeCLI([]string{"--dsn", "postgres://127.0.0.1:1/unused", "--paseto-key", "unused.json", "--ui-dir", badDir}, &outBuf, &errBuf)
+		if code != 2 || !strings.Contains(errBuf.String(), "--ui-dir") {
+			t.Fatalf("RunServeCLI(--ui-dir %q) expected exit 2, got code=%d stderr=%q", badDir, code, errBuf.String())
+		}
 	}
 }
 
@@ -559,6 +873,7 @@ func TestPG_Overlay_RunServeBootstrapAssetsAndMCP(t *testing.T) {
 			SystemDir:    filepath.Join(wsDir, "no-sys"),
 			MCPEnable:    true,
 			MCPBuilder:   mcp.NewHTTPHandler,
+			SyncDDL:      true,
 			GCInterval:   0,
 			Logger:       slog.New(slog.NewJSONHandler(&logBuf, nil)),
 			OnReady:      func(addr string) { readyCh <- addr },

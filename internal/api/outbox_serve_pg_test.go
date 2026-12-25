@@ -509,3 +509,150 @@ func TestRunServeCLI_ValidationAndKeyringFormats(t *testing.T) {
 		t.Fatalf("RunServeCLI bad --cursor-keys exit=%d want=2 stderr=%s", code, cErr.String())
 	}
 }
+
+func TestPG_RunServe_WorkspaceDDLGuardrailLockfileAndEmbeddedOnly(t *testing.T) {
+	dsn := os.Getenv("MARROW_TEST_PG_DSN")
+	if dsn == "" {
+		t.Skip("MARROW_TEST_PG_DSN not set")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	tempStore, ts, err := kernel.OpenTempSchemaStore(ctx, dsn)
+	if err != nil {
+		t.Fatalf("OpenTempSchemaStore: %v", err)
+	}
+	tempStore.Close()
+	t.Cleanup(func() {
+		_ = kernel.DropTempSchema(context.Background(), ts)
+	})
+	scopedDSN := testDSNWithSearchPath(t, ts.DSN, ts.Name)
+
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifier, err := auth.NewVerifier([]auth.KeyEntry{{KID: "k1", PublicKey: pub}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wsDir := t.TempDir()
+	noSys := filepath.Join(t.TempDir(), "no-sys")
+	packFile := filepath.Join(wsDir, "packs", "dcim", "pack.yaml")
+	mustWriteFile(t, packFile, `api_version: marrow.pack/v1
+id: srv.dcim
+version: 1.0.0
+kernel_api_range: ">=1.0.0 <2.0.0"
+schema_kinds:
+  - name: Rack
+    fields:
+      name: { type: string, plane: intended, required: true }
+`)
+
+	// 1. Unapplied workspace pack without SyncDDL fails fast with WORKSPACE_DDL_UNAPPLIED and zero DSN leak.
+	err = RunServe(ctx, ServeConfig{
+		DSN:          scopedDSN,
+		Addr:         "127.0.0.1:0",
+		Verifier:     verifier,
+		WorkspaceDir: wsDir,
+		SystemDir:    noSys,
+		GCInterval:   0,
+	})
+	if err == nil || !strings.Contains(err.Error(), "WORKSPACE_DDL_UNAPPLIED") {
+		t.Fatalf("expected WORKSPACE_DDL_UNAPPLIED error, got: %v", err)
+	}
+	if pw := extractDSNPassword(scopedDSN); pw != "" && strings.Contains(err.Error(), pw) {
+		t.Fatalf("WORKSPACE_DDL_UNAPPLIED leaked DSN password: %v", err)
+	}
+
+	// 2. Embedded/system-only mode (WorkspaceDir == "") skips lockfile lookup cleanly and still enforces WORKSPACE_DDL_UNAPPLIED.
+	sysOnly := t.TempDir()
+	mustWriteFile(t, filepath.Join(sysOnly, "packs", "sys", "pack.yaml"), `api_version: marrow.pack/v1
+id: srv.sys
+version: 1.0.0
+kernel_api_range: ">=1.0.0 <2.0.0"
+schema_kinds:
+  - name: Region
+    fields:
+      code: { type: string, plane: intended, required: true }
+`)
+	if err := RunServe(ctx, ServeConfig{
+		DSN:        scopedDSN,
+		Addr:       "127.0.0.1:0",
+		Verifier:   verifier,
+		SystemDir:  sysOnly,
+		GCInterval: 0,
+	}); err == nil || !strings.Contains(err.Error(), "WORKSPACE_DDL_UNAPPLIED") {
+		t.Fatalf("expected WORKSPACE_DDL_UNAPPLIED when WorkspaceDir==\"\", got: %v", err)
+	}
+
+	// 3. SyncDDL: true applies additive workspace DDL automatically, and subsequent SyncDDL: false boots cleanly!
+	srvCtx1, srvCancel1 := context.WithCancel(ctx)
+	ready1 := make(chan string, 1)
+	done1 := make(chan error, 1)
+	go func() {
+		done1 <- RunServe(srvCtx1, ServeConfig{
+			DSN:          scopedDSN,
+			Addr:         "127.0.0.1:0",
+			Verifier:     verifier,
+			WorkspaceDir: wsDir,
+			SystemDir:    noSys,
+			SyncDDL:      true,
+			GCInterval:   0,
+			OnReady:      func(a string) { ready1 <- a },
+		})
+	}()
+	select {
+	case <-ready1:
+	case err := <-done1:
+		t.Fatalf("RunServe(SyncDDL=true) failed: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for RunServe(SyncDDL=true)")
+	}
+	srvCancel1()
+	if err := <-done1; err != nil {
+		t.Fatalf("shutdown 1: %v", err)
+	}
+
+	srvCtx2, srvCancel2 := context.WithCancel(ctx)
+	ready2 := make(chan string, 1)
+	done2 := make(chan error, 1)
+	go func() {
+		done2 <- RunServe(srvCtx2, ServeConfig{
+			DSN:          scopedDSN,
+			Addr:         "127.0.0.1:0",
+			Verifier:     verifier,
+			WorkspaceDir: wsDir,
+			SystemDir:    noSys,
+			SyncDDL:      false,
+			GCInterval:   0,
+			OnReady:      func(a string) { ready2 <- a },
+		})
+	}()
+	select {
+	case <-ready2:
+	case err := <-done2:
+		t.Fatalf("RunServe(SyncDDL=false after sync) failed: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for RunServe(SyncDDL=false)")
+	}
+	srvCancel2()
+	if err := <-done2; err != nil {
+		t.Fatalf("shutdown 2: %v", err)
+	}
+
+	// 4. Tampered extensions.lock.yaml blocks RunServe before opening TCP listener.
+	mustWriteFile(t, filepath.Join(wsDir, "extensions.lock.yaml"), "api_version: marrow.lock/v1\nextensions:\n  - id: srv.dcim\n    kind: pack\n    version: 1.0.0\n    execution_tier: declarative\n    bundle_digest: sha256:0000000000000000000000000000000000000000000000000000000000000000\n")
+	if err := RunServe(ctx, ServeConfig{
+		DSN:          scopedDSN,
+		Addr:         "127.0.0.1:0",
+		Verifier:     verifier,
+		WorkspaceDir: wsDir,
+		SystemDir:    noSys,
+		SyncDDL:      true,
+		GCInterval:   0,
+	}); err == nil || !strings.Contains(err.Error(), "LOCKFILE_DIGEST_MISMATCH") {
+		t.Fatalf("expected LOCKFILE_DIGEST_MISMATCH from RunServe, got: %v", err)
+	}
+}

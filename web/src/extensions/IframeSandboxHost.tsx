@@ -3,6 +3,10 @@ import { Button, StatusDot } from "@marrow/ui-primitives";
 import type { BootstrapPlugin, PluginSlot } from "../api/types";
 import "../styles/extensions.css";
 import {
+  HostExtensionModal,
+  type ActiveHostModalRequest,
+} from "./HostExtensionModal";
+import {
   clampFrameHeightPx,
   constantTimeNonceEquals,
   generateHandshakeNonce,
@@ -15,6 +19,8 @@ import type {
 import { HostSdkBridge } from "./rpcBridge";
 import type {
   ExtensionNavigationTarget,
+  HostModalResult,
+  HostSdkBridgeOptions,
   PendingMutationProposal,
 } from "./rpcBridge";
 import type { TokenSyncService } from "./tokenSync";
@@ -29,6 +35,8 @@ export interface IframeSandboxHostProps {
   tokenSync?: TokenSyncService;
   onProposeMutation?: (proposal: PendingMutationProposal) => void;
   onNavigate?: (target: ExtensionNavigationTarget) => void;
+  onOpenHostModal?: HostSdkBridgeOptions["onOpenHostModal"];
+  onUpdateModelContext?: HostSdkBridgeOptions["onUpdateModelContext"];
   onExitFocus?: () => void;
 }
 
@@ -154,6 +162,8 @@ export function IframeSandboxHost(
   const [frameHeightPx, setFrameHeightPx] = React.useState<number>(() =>
     computeInitialFrameHeight(slot),
   );
+  const [activeModalRequest, setActiveModalRequest] =
+    React.useState<ActiveHostModalRequest | null>(null);
 
   const shellRef = React.useRef<HTMLDivElement | null>(null);
   const wrapRef = React.useRef<HTMLDivElement | null>(null);
@@ -165,6 +175,7 @@ export function IframeSandboxHost(
   latestPropsRef.current = props;
 
   const cleanupTransport = React.useCallback(() => {
+    setActiveModalRequest(null);
     try {
       latestPropsRef.current.tokenSync?.unregisterPort(instanceId);
     } catch {
@@ -296,6 +307,7 @@ export function IframeSandboxHost(
         slot: cur.slot,
         instanceId,
         port: channel.port1,
+        tokenSync: cur.tokenSync,
         principalCanWrite: cur.principalCanWrite ?? false,
         getContext: () => ({
           contextEpoch: latestPropsRef.current.contextEpoch,
@@ -319,6 +331,18 @@ export function IframeSandboxHost(
         },
         onNavigate: (target) => {
           latestPropsRef.current.onNavigate?.(target);
+        },
+        onUpdateModelContext: (pluginId, modelContext) => {
+          latestPropsRef.current.onUpdateModelContext?.(pluginId, modelContext);
+        },
+        onOpenHostModal: (descriptor) => {
+          const customOpenModal = latestPropsRef.current.onOpenHostModal;
+          if (customOpenModal !== undefined) {
+            return customOpenModal(descriptor);
+          }
+          return new Promise<HostModalResult>((resolve) => {
+            setActiveModalRequest({ descriptor, resolve });
+          });
         },
         onRateLimitBreach: () => {
           if (!active) {
@@ -438,99 +462,106 @@ export function IframeSandboxHost(
             : { status: "muted", label: "Handshake pending" };
 
   return (
-    <section
-      ref={shellRef}
-      className="marrow-ext-frame-shell"
-      aria-label={`Extension frame ${plugin.id}`}
-      data-extension-id={plugin.id}
-      data-extension-slot={slot.slot_id}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") {
-          event.stopPropagation();
-          focusExitButton();
-          onExitFocus?.();
-        }
-      }}
-    >
-      <header className="marrow-ext-frame-header">
-        <div className="marrow-ext-frame-meta">
-          <span className="marrow-ext-frame-id">
-            {plugin.id}@{plugin.version}
-          </span>
-          <span className="marrow-ext-frame-slot">{slotLabel}</span>
-          <StatusDot
-            status={statusDotProps.status}
-            label={statusDotProps.label}
-          />
-        </div>
-        <div className="marrow-ext-frame-actions">
+    <>
+      <section
+        ref={shellRef}
+        className="marrow-ext-frame-shell"
+        aria-label={`Extension frame ${plugin.id}`}
+        data-extension-id={plugin.id}
+        data-extension-slot={slot.slot_id}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            event.stopPropagation();
+            focusExitButton();
+            onExitFocus?.();
+          }
+        }}
+      >
+        <header className="marrow-ext-frame-header">
+          <div className="marrow-ext-frame-meta">
+            <span className="marrow-ext-frame-id">
+              {plugin.id}@{plugin.version}
+            </span>
+            <span className="marrow-ext-frame-slot">{slotLabel}</span>
+            <StatusDot
+              status={statusDotProps.status}
+              label={statusDotProps.label}
+            />
+          </div>
+          <div className="marrow-ext-frame-actions">
+            <Button
+              variant="ghost"
+              compact
+              data-ext-exit-focus="true"
+              onClick={handleExitFocusClick}
+            >
+              Exit Frame Focus
+            </Button>
+            {isFrameActive ? (
+              <Button
+                variant="secondary"
+                compact
+                data-ext-suspend-toggle="suspend"
+                onClick={handleSuspend}
+              >
+                Suspend Frame
+              </Button>
+            ) : (
+              <Button
+                variant="secondary"
+                compact
+                data-ext-suspend-toggle="resume"
+                onClick={handleResume}
+              >
+                Resume Frame
+              </Button>
+            )}
+          </div>
+        </header>
+
+        {isFrameActive ? (
+          <div
+            ref={wrapRef}
+            className="marrow-ext-frame-viewport"
+            data-ext-frame-viewport="true"
+          >
+            <iframe
+              ref={iframeRef}
+              className="marrow-ext-iframe"
+              sandbox="allow-scripts"
+              referrerPolicy="no-referrer"
+              src={`${plugin.entry_url}#nonce=${nonce}`}
+              title={`${plugin.id} (${slotLabel})`}
+            />
+          </div>
+        ) : (
+          <div className="marrow-ext-frame-suspended" role="status">
+            <span>
+              {suspendReason === "lru"
+                ? `Suspended (LRU cap 3): Frame ${plugin.id} paused to keep 3 active frames. The host view stays active.`
+                : suspendReason === "rejected"
+                  ? `UI Extension ${plugin.id} stopped after invalid handshake or flood. The host view stays active.`
+                  : `Frame ${plugin.id} is suspended. The host view stays active.`}
+            </span>
+          </div>
+        )}
+
+        <footer className="marrow-ext-frame-footer">
+          <span>Host focus boundary ({plugin.id})</span>
           <Button
             variant="ghost"
             compact
-            data-ext-exit-focus="true"
-            onClick={handleExitFocusClick}
+            data-ext-focus-sentinel="true"
+            onClick={handleSentinelClick}
           >
-            Exit Frame Focus
+            Focus Host View
           </Button>
-          {isFrameActive ? (
-            <Button
-              variant="secondary"
-              compact
-              data-ext-suspend-toggle="suspend"
-              onClick={handleSuspend}
-            >
-              Suspend Frame
-            </Button>
-          ) : (
-            <Button
-              variant="secondary"
-              compact
-              data-ext-suspend-toggle="resume"
-              onClick={handleResume}
-            >
-              Resume Frame
-            </Button>
-          )}
-        </div>
-      </header>
-
-      {isFrameActive ? (
-        <div
-          ref={wrapRef}
-          className="marrow-ext-frame-viewport"
-          data-ext-frame-viewport="true"
-        >
-          <iframe
-            ref={iframeRef}
-            className="marrow-ext-iframe"
-            sandbox="allow-scripts allow-forms"
-            src={`${plugin.entry_url}#nonce=${nonce}`}
-            title={`${plugin.id} (${slotLabel})`}
-          />
-        </div>
-      ) : (
-        <div className="marrow-ext-frame-suspended" role="status">
-          <span>
-            {suspendReason === "lru"
-              ? `Suspended (LRU cap 3): Frame ${plugin.id} paused to keep 3 active frames. The host view stays active.`
-              : suspendReason === "rejected"
-                ? `UI Extension ${plugin.id} stopped after invalid handshake or flood. The host view stays active.`
-                : `Frame ${plugin.id} is suspended. The host view stays active.`}
-          </span>
-        </div>
-      )}
-
-      <footer className="marrow-ext-frame-footer">
-        <span>Host focus boundary ({plugin.id})</span>
-        <Button
-          variant="ghost"
-          compact
-          data-ext-focus-sentinel="true"
-          onClick={handleSentinelClick}
-        >
-          Focus Host View
-        </Button>
-      </footer>
-    </section>
+        </footer>
+      </section>
+      <HostExtensionModal
+        request={activeModalRequest}
+        onClose={() => setActiveModalRequest(null)}
+      />
+    </>
   );
 }

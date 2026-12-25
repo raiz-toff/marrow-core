@@ -82,6 +82,24 @@ export interface NeighborhoodQueryParams {
   snapshotSeq?: number;
 }
 
+export interface ActiveUiContextPayload {
+  readonly branch_id: number;
+  readonly branch_name: string;
+  readonly snapshot_id: string;
+  readonly route: string;
+  readonly selected_kind_id?: string;
+  readonly selected_entity_ids?: ReadonlyArray<string>;
+  readonly compare_branch_ref?: string;
+  readonly filter_expr?: string;
+  readonly plugin_model_context?: Record<string, unknown>;
+}
+
+export interface OutboxStreamEvent {
+  readonly id?: string;
+  readonly event: string;
+  readonly data: Record<string, unknown>;
+}
+
 let inMemoryBearerToken: string | null = null;
 const authInvalidatedListeners = new Set<AuthInvalidatedListener>();
 
@@ -1953,11 +1971,25 @@ export interface ApiClientOptions {
   fetchImpl?: FetchImplementation;
 }
 
+function isAbortError(err: unknown): boolean {
+  if (typeof err !== "object" || err === null) {
+    return false;
+  }
+  return (err as { name?: unknown }).name === "AbortError";
+}
+
 async function requestJson(
   path: string,
   init: RequestInit = {},
   options: ApiClientOptions = {},
 ): Promise<unknown> {
+  if (init.signal?.aborted) {
+    const reason: unknown = init.signal.reason;
+    throw reason instanceof Error
+      ? reason
+      : new DOMException("The operation was aborted.", "AbortError");
+  }
+
   const fetchFn = options.fetchImpl ?? globalThis.fetch;
   const baseUrl = (options.baseUrl ?? "").replace(/\/+$/, "");
   const headers = new Headers(init.headers);
@@ -1978,7 +2010,12 @@ async function requestJson(
       headers,
       credentials: "omit",
     });
-  } catch {
+  } catch (err) {
+    if (init.signal?.aborted || isAbortError(err)) {
+      throw err instanceof Error
+        ? err
+        : new DOMException("The operation was aborted.", "AbortError");
+    }
     throw new MarrowApiError(0, {
       code: "NETWORK_UNAVAILABLE",
       message: "The host shell could not reach the Marrow API server.",
@@ -2709,6 +2746,221 @@ export function createApiClient(options: ApiClientOptions = {}) {
       );
       return normalizePoolLeaseRecord(body, safeBranch, safeBinding);
     },
+
+    async publishActiveUiContext(
+      payload: ActiveUiContextPayload,
+      reqOptions?: { signal?: AbortSignal },
+    ): Promise<void> {
+      if (!hasBearerToken()) {
+        return;
+      }
+      const safeBranchId = assertSafeBranchId(payload.branch_id);
+      const sanitized = sanitizeSecretPayload(payload);
+      const wireBody: Record<string, unknown> = {
+        branch_id: safeBranchId,
+        branch_name: sanitized.branch_name,
+        snapshot_id: sanitized.snapshot_id,
+        route: sanitized.route,
+      };
+      if (
+        sanitized.selected_kind_id !== undefined &&
+        sanitized.selected_kind_id.length > 0
+      ) {
+        wireBody.selected_kind_id = sanitized.selected_kind_id;
+      }
+      if (
+        sanitized.selected_entity_ids !== undefined &&
+        sanitized.selected_entity_ids.length > 0
+      ) {
+        wireBody.selected_entity_ids = [...sanitized.selected_entity_ids];
+      }
+      if (
+        sanitized.compare_branch_ref !== undefined &&
+        sanitized.compare_branch_ref.length > 0
+      ) {
+        wireBody.compare_branch_ref = sanitized.compare_branch_ref;
+      }
+      if (
+        sanitized.filter_expr !== undefined &&
+        sanitized.filter_expr.length > 0
+      ) {
+        wireBody.filter_expr = sanitized.filter_expr;
+      }
+      if (
+        sanitized.plugin_model_context !== undefined &&
+        Object.keys(sanitized.plugin_model_context).length > 0
+      ) {
+        wireBody.plugin_model_context = sanitized.plugin_model_context;
+      }
+
+      await requestJson(
+        "/v1/ui/context",
+        {
+          method: "PUT",
+          body: JSON.stringify(wireBody),
+          ...(reqOptions?.signal !== undefined
+            ? { signal: reqOptions.signal }
+            : {}),
+        },
+        options,
+      );
+    },
+
+    async streamOutboxEvents(reqOptions: {
+      cursor?: string;
+      signal: AbortSignal;
+      onEvent: (ev: OutboxStreamEvent) => void;
+    }): Promise<void> {
+      const token = inMemoryBearerToken;
+      if (token === null || token.length === 0 || reqOptions.signal.aborted) {
+        return;
+      }
+
+      const fetchFn = options.fetchImpl ?? globalThis.fetch;
+      const baseUrl = (options.baseUrl ?? "").replace(/\/+$/, "");
+      const cursorSuffix =
+        reqOptions.cursor !== undefined && reqOptions.cursor.length > 0
+          ? `&cursor=${encodeURIComponent(reqOptions.cursor)}`
+          : "";
+      const url = `${baseUrl}/v1/outbox?stream=true${cursorSuffix}`;
+
+      let response: Response;
+      try {
+        response = await fetchFn(url, {
+          method: "GET",
+          headers: {
+            Accept: "text/event-stream",
+            Authorization: `Bearer ${token}`,
+          },
+          credentials: "omit",
+          signal: reqOptions.signal,
+        });
+      } catch (err) {
+        if (reqOptions.signal.aborted || isAbortError(err)) {
+          return;
+        }
+        throw new MarrowApiError(0, {
+          code: "NETWORK_UNAVAILABLE",
+          message: "The host shell could not reach the Marrow API server.",
+          fix_hint: "Check network connectivity and server status.",
+          retryable: true,
+        });
+      }
+
+      const contentType =
+        response.headers.get("content-type")?.toLowerCase() ?? "";
+      if (
+        !response.ok ||
+        !contentType.includes("text/event-stream") ||
+        response.body === null
+      ) {
+        return;
+      }
+
+      const reader = response.body.getReader();
+      const onAbort = () => {
+        void reader.cancel().catch(() => undefined);
+      };
+      if (reqOptions.signal.aborted) {
+        onAbort();
+        return;
+      }
+      reqOptions.signal.addEventListener("abort", onAbort, { once: true });
+
+      const decoder = new TextDecoder("utf-8");
+      let lineBuffer = "";
+      let currentId: string | undefined;
+      let currentEvent = "";
+      let dataLines: string[] = [];
+
+      const dispatchFrame = (): void => {
+        if (dataLines.length > 0) {
+          const rawJson = dataLines.join("\n");
+          try {
+            const parsed = sanitizeSecretPayload(
+              JSON.parse(rawJson) as unknown,
+            );
+            if (isRecord(parsed)) {
+              const frame: OutboxStreamEvent = {
+                ...(currentId !== undefined ? { id: currentId } : {}),
+                event: currentEvent.length > 0 ? currentEvent : "message",
+                data: parsed,
+              };
+              reqOptions.onEvent(frame);
+            }
+          } catch {
+            // Ignore malformed JSON frames on the event stream.
+          }
+        }
+        currentId = undefined;
+        currentEvent = "";
+        dataLines = [];
+      };
+
+      const consumeLines = (flushTrailing: boolean): void => {
+        lineBuffer = lineBuffer.replace(/\r\n/g, "\n");
+        if (flushTrailing) {
+          lineBuffer = lineBuffer.replace(/\r/g, "\n");
+        }
+        let newlineIdx = lineBuffer.indexOf("\n");
+        while (newlineIdx >= 0) {
+          const rawLine = lineBuffer.slice(0, newlineIdx);
+          lineBuffer = lineBuffer.slice(newlineIdx + 1);
+          const line = rawLine.endsWith("\r")
+            ? rawLine.slice(0, -1)
+            : rawLine;
+
+          if (line.length === 0) {
+            dispatchFrame();
+          } else if (!line.startsWith(":")) {
+            const colonIdx = line.indexOf(":");
+            const field = colonIdx >= 0 ? line.slice(0, colonIdx) : line;
+            let value = colonIdx >= 0 ? line.slice(colonIdx + 1) : "";
+            if (value.startsWith(" ")) {
+              value = value.slice(1);
+            }
+            if (field === "id" && !value.includes("\u0000")) {
+              currentId = value;
+            } else if (field === "event") {
+              currentEvent = value;
+            } else if (field === "data") {
+              dataLines.push(value);
+            }
+          }
+
+          newlineIdx = lineBuffer.indexOf("\n");
+        }
+      };
+
+      try {
+        while (!reqOptions.signal.aborted) {
+          const { done, value } = await reader.read();
+          if (reqOptions.signal.aborted) {
+            break;
+          }
+          if (done) {
+            lineBuffer += decoder.decode();
+            consumeLines(true);
+            break;
+          }
+          if (value !== undefined) {
+            lineBuffer += decoder.decode(value, { stream: true });
+            consumeLines(false);
+          }
+        }
+      } catch (err) {
+        if (!reqOptions.signal.aborted && !isAbortError(err)) {
+          throw err;
+        }
+      } finally {
+        reqOptions.signal.removeEventListener("abort", onAbort);
+        try {
+          reader.releaseLock();
+        } catch {
+          // Ignore lock release errors after stream cancellation.
+        }
+      }
+    },
   };
 }
 
@@ -2736,3 +2988,5 @@ export const listBranchProvenance = defaultClient.listBranchProvenance;
 export const revertProvenance = defaultClient.revertProvenance;
 export const queryNeighborhood = defaultClient.queryNeighborhood;
 export const allocatePool = defaultClient.allocatePool;
+export const publishActiveUiContext = defaultClient.publishActiveUiContext;
+export const streamOutboxEvents = defaultClient.streamOutboxEvents;

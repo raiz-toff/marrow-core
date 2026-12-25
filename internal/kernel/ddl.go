@@ -9,8 +9,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math/big"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -90,6 +93,14 @@ type BundleDDLPlan struct {
 	RelationBindings   []ConstraintBindingSpec
 }
 
+// DDLSyncReport summarizes additive Schema Bundle DDL changes applied by SyncBundleDDL.
+type DDLSyncReport struct {
+	BundleID     string
+	CreatedKinds []string
+	AddedColumns map[string][]string
+	DDLEpoch     int64
+}
+
 // AddColumnsSpec describes a Tier 2 additive ALTER TABLE ADD COLUMN update.
 type AddColumnsSpec struct {
 	KindID         string
@@ -156,57 +167,119 @@ func QuoteIdentifier(ident string) (string, error) {
 
 // ApplyBundleDDL registers a Schema Bundle, its Schema Kind tables, and bindings idempotently.
 func (s *PGStore) ApplyBundleDDL(ctx context.Context, plan BundleDDLPlan) error {
-	if plan.BundleID == "" {
-		return fmt.Errorf("bundle_id must not be empty")
+	tx, err := s.beginBundleDDLTx(ctx, plan, 5000, false)
+	if err == nil {
+		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+		for _, kind := range plan.Kinds {
+			if kind.SchemaBundleID == "" {
+				kind.SchemaBundleID = plan.BundleID
+			}
+			err = firstErr(err, applyKindDDLTx(ctx, tx, kind, false))
+		}
+		for _, binding := range plan.RelationBindings {
+			err = firstErr(err, upsertConstraintBindingTx(ctx, tx, plan.BundleID, binding))
+		}
+		var newEpoch int64
+		if err == nil {
+			newEpoch, err = bumpDDLEpochTx(ctx, tx)
+		}
+		if err = firstErr(err, tx.Commit(ctx)); err == nil {
+			s.advanceEpoch(newEpoch)
+			return nil
+		}
 	}
-	compat := plan.CompatibilityClass
-	if compat == "" {
-		compat = "additive_compatible"
+	if IsSQLState(err, "55P03") {
+		return newCE("DDL_LOCK_TIMEOUT", "ddl_lock_timeout", 0, "", "", "Database lock acquisition timed out during Schema Bundle DDL.", "Wait for active transactions to finish and retry.")
 	}
-	digests := plan.PackDigests
-	if digests == nil {
-		digests = map[string]string{}
-	}
-	digestsJSON, err := json.Marshal(digests)
-	if err != nil {
-		return fmt.Errorf("marshal pack_manifest_digests: %w", err)
-	}
+	return err
+}
 
-	tx, err := s.pool.Begin(ctx)
+// SyncBundleDDL applies additive workspace Schema Bundle DDL atomically within lockTimeout.
+func (s *PGStore) SyncBundleDDL(ctx context.Context, plan BundleDDLPlan, lockTimeout time.Duration) (DDLSyncReport, error) {
+	if plan.BundleID == "" && len(plan.Kinds) == 0 && len(plan.RelationBindings) == 0 {
+		return DDLSyncReport{DDLEpoch: s.CurrentDDLEpoch()}, nil
+	}
+	if lockTimeout <= 0 {
+		lockTimeout = 5 * time.Second
+	}
+	tx, err := s.beginBundleDDLTx(ctx, plan, max(int64(1), lockTimeout.Milliseconds()), true)
 	if err != nil {
-		return fmt.Errorf("begin bundle DDL tx: %w", err)
+		return DDLSyncReport{}, wrapDDLLockTimeout(err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO schema_bundles (bundle_id, pack_manifest_digests, compatibility_class)
-		VALUES ($1, $2::jsonb, $3)
-		ON CONFLICT (bundle_id) DO NOTHING`, plan.BundleID, digestsJSON, compat); err != nil {
-		return fmt.Errorf("upsert schema_bundles: %w", err)
+	changed, report := false, DDLSyncReport{BundleID: plan.BundleID, AddedColumns: map[string][]string{}}
+	for _, kindPlan := range plan.Kinds {
+		if kindPlan.SchemaBundleID == "" {
+			kindPlan.SchemaBundleID = plan.BundleID
+		}
+		if err = validateKindDDLPlan(kindPlan); err != nil {
+			return DDLSyncReport{}, err
+		}
+		curRec, qErr := scanKindTableRecord(tx.QueryRow(ctx, `SELECT `+kindRegistryCols+` FROM schema_kind_registry WHERE kind_id = $1 AND is_active = true ORDER BY storage_epoch DESC LIMIT 1 FOR UPDATE`, kindPlan.KindID))
+		if errors.Is(qErr, pgx.ErrNoRows) {
+			if err = applyKindDDLTx(ctx, tx, kindPlan, true); err != nil {
+				return DDLSyncReport{}, wrapDDLLockTimeout(err)
+			}
+			report.CreatedKinds, changed = append(report.CreatedKinds, kindPlan.KindID), true
+			continue
+		}
+		var addedCols []string
+		var kindChanged bool
+		if err = qErr; err == nil {
+			addedCols, kindChanged, err = syncExistingKindTx(ctx, tx, plan.BundleID, kindPlan, curRec, plan.RelationBindings)
+		}
+		if err != nil {
+			return DDLSyncReport{}, wrapDDLLockTimeout(err)
+		}
+		if len(addedCols) > 0 {
+			report.AddedColumns[kindPlan.KindID] = addedCols
+		}
+		changed = changed || kindChanged
 	}
+	relChanged, rErr := syncRelationBindingsTx(ctx, tx, plan.BundleID, plan.RelationBindings)
+	tag, pErr := tx.Exec(ctx, `UPDATE branches SET pinned_schema_bundle_id = $1 WHERE branch_id = 0 AND pinned_schema_bundle_id <> $1`, plan.BundleID)
+	if err = firstErr(rErr, pErr); err != nil {
+		return DDLSyncReport{}, wrapDDLLockTimeout(err)
+	}
+	report.DDLEpoch = s.CurrentDDLEpoch()
+	if changed = changed || relChanged || tag.RowsAffected() > 0; changed {
+		newEpoch, bErr := bumpDDLEpochTx(ctx, tx)
+		if err = firstErr(bErr, tx.Commit(ctx)); err != nil {
+			return DDLSyncReport{}, wrapDDLLockTimeout(err)
+		}
+		s.advanceEpoch(newEpoch)
+		report.DDLEpoch = newEpoch
+		return report, nil
+	}
+	return report, wrapDDLLockTimeout(tx.Commit(ctx))
+}
 
-	for _, kind := range plan.Kinds {
-		if kind.SchemaBundleID == "" {
-			kind.SchemaBundleID = plan.BundleID
+func (s *PGStore) beginBundleDDLTx(ctx context.Context, plan BundleDDLPlan, lockMs int64, updateBundle bool) (pgx.Tx, error) {
+	if plan.BundleID == "" {
+		return nil, fmt.Errorf("bundle_id must not be empty")
+	}
+	compat := map[bool]string{true: plan.CompatibilityClass, false: "additive_compatible"}[plan.CompatibilityClass != ""]
+	digests := map[bool]map[string]string{true: plan.PackDigests, false: {}}[plan.PackDigests != nil]
+	digestsJSON, mErr := json.Marshal(digests)
+	tx, err := s.pool.Begin(ctx)
+	if err = firstErr(mErr, err); err != nil {
+		if tx != nil {
+			_ = tx.Rollback(context.WithoutCancel(ctx))
 		}
-		if err := applyKindDDLTx(ctx, tx, kind, false); err != nil {
-			return err
-		}
+		return nil, err
 	}
-	for _, binding := range plan.RelationBindings {
-		if err := upsertConstraintBindingTx(ctx, tx, plan.BundleID, binding); err != nil {
-			return err
-		}
+	var lockedBranch int64
+	clause := map[bool]string{true: `DO UPDATE SET pack_manifest_digests = EXCLUDED.pack_manifest_digests, compatibility_class = EXCLUDED.compatibility_class`, false: `DO NOTHING`}[updateBundle]
+	if err = firstErr(
+		execTx(ctx, tx, "SET LOCAL lock_timeout = '"+strconv.FormatInt(lockMs, 10)+"ms'"),
+		tx.QueryRow(ctx, `SELECT branch_id FROM branches WHERE branch_id = 0 FOR UPDATE`).Scan(&lockedBranch),
+		execTx(ctx, tx, `INSERT INTO schema_bundles (bundle_id, pack_manifest_digests, compatibility_class) VALUES ($1, $2::jsonb, $3) ON CONFLICT (bundle_id) `+clause, plan.BundleID, digestsJSON, compat),
+	); err != nil {
+		_ = tx.Rollback(context.WithoutCancel(ctx))
+		return nil, err
 	}
-	newEpoch, err := bumpDDLEpochTx(ctx, tx)
-	if err != nil {
-		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return err
-	}
-	s.advanceEpoch(newEpoch)
-	return nil
+	return tx, nil
 }
 
 // ApplyKindDDL creates a Schema Kind table pair and registers its metadata idempotently.
@@ -507,7 +580,7 @@ func applyKindDDLTx(ctx context.Context, tx pgx.Tx, plan KindDDLPlan, forceActiv
 		return err
 	}
 	for _, binding := range plan.Bindings {
-		if err := upsertConstraintBindingTx(ctx, tx, plan.SchemaBundleID, binding); err != nil {
+		if err := upsertConstraintBindingTx(ctx, tx, plan.SchemaBundleID, withDefaultBindingOwner(binding, plan.PackID, plan.KindID)); err != nil {
 			return err
 		}
 	}
@@ -572,35 +645,197 @@ func upsertKindRegistryTx(ctx context.Context, tx pgx.Tx, plan KindDDLPlan, forc
 	return nil
 }
 
+func withDefaultBindingOwner(b ConstraintBindingSpec, packID, kindID string) ConstraintBindingSpec {
+	b.PackID = map[bool]string{true: b.PackID, false: packID}[b.PackID != ""]
+	b.TargetKind = map[bool]string{true: b.TargetKind, false: kindID}[b.TargetKind != ""]
+	return b
+}
+
 func upsertConstraintBindingTx(ctx context.Context, tx pgx.Tx, bundleID string, b ConstraintBindingSpec) error {
-	cfg := b.ConfigJSON
-	if len(cfg) == 0 {
-		cfg = []byte("{}")
-	}
-	scope := b.ScopeFields
-	if scope == nil {
-		scope = []string{}
-	}
-	target := b.TargetFields
-	if target == nil {
-		target = []string{}
-	}
-	plane := b.Plane
-	if plane == "" {
-		plane = "intended"
-	}
-	_, err := tx.Exec(ctx, `
-		INSERT INTO constraint_bindings (
-			pack_id, target_kind, constraint_id, primitive, plane,
-			scope_fields, target_fields, config_json, definition_digest, schema_bundle_id
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10)
-		ON CONFLICT (pack_id, target_kind, constraint_id, definition_digest) DO NOTHING`,
-		b.PackID, b.TargetKind, b.ConstraintID, b.Primitive, plane,
-		scope, target, cfg, b.DefinitionDigest, bundleID)
+	_, err := upsertConstraintBindingRowTx(ctx, tx, bundleID, b)
+	return err
+}
+
+func upsertConstraintBindingRowTx(ctx context.Context, tx pgx.Tx, bundleID string, b ConstraintBindingSpec) (bool, error) {
+	cfg := map[bool][]byte{true: b.ConfigJSON, false: []byte("{}")}[len(b.ConfigJSON) > 0]
+	plane := map[bool]string{true: b.Plane, false: "intended"}[b.Plane != ""]
+	tag, err := tx.Exec(ctx, `INSERT INTO constraint_bindings (pack_id, target_kind, constraint_id, primitive, plane, scope_fields, target_fields, config_json, definition_digest, schema_bundle_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10) ON CONFLICT (pack_id, target_kind, constraint_id, definition_digest) DO UPDATE SET schema_bundle_id = EXCLUDED.schema_bundle_id WHERE constraint_bindings.schema_bundle_id <> EXCLUDED.schema_bundle_id`,
+		b.PackID, b.TargetKind, b.ConstraintID, b.Primitive, plane, append([]string{}, b.ScopeFields...), append([]string{}, b.TargetFields...), cfg, b.DefinitionDigest, bundleID)
 	if err != nil {
-		return fmt.Errorf("upsert constraint_bindings (%s): %w", b.ConstraintID, err)
+		return false, fmt.Errorf("upsert constraint_bindings (%s): %w", b.ConstraintID, err)
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+func syncExistingKindTx(ctx context.Context, tx pgx.Tx, bundleID string, kindPlan KindDDLPlan, curRec KindTableRecord, relBindings []ConstraintBindingSpec) ([]string, bool, error) {
+	addSpec, curSpec, nextSpec, sErr := verifyPlaneDeltaTx(ctx, tx, kindPlan.KindID, "intended", curRec.SpecTable, curRec.SpecColumns, kindPlan.SpecColumns)
+	if sErr != nil {
+		return nil, false, sErr
+	}
+	addObs, curObs, nextObs, oErr := verifyPlaneDeltaTx(ctx, tx, kindPlan.KindID, "observed", curRec.ObsTable, curRec.ObsColumns, kindPlan.ObsColumns)
+	if oErr != nil {
+		return nil, false, oErr
+	}
+	if err := checkFieldConstraintDelta(kindPlan.KindID, curSpec, curObs, nextSpec, nextObs, curRec.FieldConstraints, kindPlan.FieldConstraints); err != nil {
+		return nil, false, err
+	}
+	if err := checkAndSyncKindBindingsTx(ctx, tx, bundleID, kindPlan, curRec.SchemaBundleID, relBindings); err != nil || (len(addSpec) == 0 && len(addObs) == 0 && curRec.SchemaBundleID == bundleID) {
+		return nil, false, err
+	}
+	nextSpecCols, nextObsCols := mergeColumnNames(curRec.SpecColumns, addSpec), mergeColumnNames(curRec.ObsColumns, addObs)
+	baseIDs := assignAppendOnlyFieldIDs(kindPlan.KindID, curRec.FieldIDs, curRec.SpecColumns, curRec.ObsColumns)
+	nextIDs := assignAppendOnlyFieldIDs(kindPlan.KindID, baseIDs, nextSpecCols, nextObsCols)
+	rulesJSON, rErr := json.Marshal(append([]FieldConstraintSpec{}, kindPlan.FieldConstraints...))
+	nextIDsJSON, iErr := json.Marshal(nextIDs)
+	if err := firstErr(rErr, iErr,
+		addColumnsToTableTx(ctx, tx, curRec.SpecTable, addSpec),
+		addColumnsToTableTx(ctx, tx, curRec.ObsTable, addObs),
+		execTx(ctx, tx, `UPDATE schema_kind_registry SET spec_columns = $1, obs_columns = $2, schema_bundle_id = $3, field_rules_json = $4::jsonb, field_ids_json = $5::jsonb WHERE kind_id = $6 AND storage_epoch = $7`,
+			nextSpecCols, nextObsCols, bundleID, rulesJSON, nextIDsJSON, kindPlan.KindID, curRec.StorageEpoch),
+	); err != nil {
+		return nil, false, err
+	}
+	addedSet := make(map[string]bool, len(addSpec)+len(addObs))
+	for _, c := range append(append([]ColumnDef(nil), addSpec...), addObs...) {
+		addedSet[c.Name] = true
+	}
+	return slices.Sorted(maps.Keys(addedSet)), true, nil
+}
+
+func verifyPlaneDeltaTx(ctx context.Context, tx pgx.Tx, kindID, plane, tableName string, curCols []string, nextDefs []ColumnDef) ([]ColumnDef, map[string]bool, map[string]bool, error) {
+	rows, err := tx.Query(ctx, `SELECT a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod) FROM pg_catalog.pg_attribute a WHERE a.attrelid = to_regclass(pg_catalog.quote_ident(current_schema()) || '.' || pg_catalog.quote_ident($1)) AND a.attnum > 0 AND NOT a.attisdropped`, tableName)
+	phys, name, typ := make(map[string]string), "", ""
+	if err == nil {
+		_, err = pgx.ForEachRow(rows, []any{&name, &typ}, func() error {
+			if typ == "timestamp with time zone" {
+				typ = "timestamptz"
+			} else if typ == "character varying" || strings.HasPrefix(typ, "character varying(") {
+				typ = "text"
+			}
+			phys[name] = typ
+			return nil
+		})
+	}
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	nextMap, nextSet, curSet := make(map[string]string, len(nextDefs)), make(map[string]bool, len(nextDefs)), make(map[string]bool, len(curCols))
+	for _, c := range nextDefs {
+		nextMap[c.Name], nextSet[c.Name] = c.SQLType, true
+	}
+	for _, col := range curCols {
+		curSet[col] = true
+		if !nextSet[col] || phys[col] != nextMap[col] {
+			return nil, nil, nil, migrationRequiredErr(fmt.Sprintf("cannot drop or retype %s column %s.%s during additive sync", plane, kindID, col))
+		}
+	}
+	var added []ColumnDef
+	for _, c := range nextDefs {
+		if !curSet[c.Name] {
+			added = append(added, c)
+		}
+	}
+	return added, curSet, nextSet, nil
+}
+
+func checkFieldConstraintDelta(kindID string, curSpec, curObs, nextSpec, nextObs map[string]bool, curRules, nextRules []FieldConstraintSpec) error {
+	existingCols, curMap, nextMap := make(map[string]bool, len(curSpec)+len(curObs)), make(map[string]FieldConstraintSpec, len(curRules)), make(map[string]FieldConstraintSpec, len(nextRules))
+	maps.Copy(existingCols, curSpec)
+	maps.Copy(existingCols, curObs)
+	for _, r := range curRules {
+		curMap[r.Field], existingCols[r.Field] = r, true
+	}
+	for _, r := range nextRules {
+		if _, dup := nextMap[r.Field]; dup || (!nextSpec[r.Field] && !nextObs[r.Field]) {
+			return fmt.Errorf("invalid or duplicate FieldConstraintSpec for %s.%s", kindID, r.Field)
+		}
+		nextMap[r.Field] = r
+	}
+	for col := range existingCols {
+		a, hadOld := curMap[col]
+		b, hasNew := nextMap[col]
+		same := hadOld == hasNew && (!hadOld || (a.Plane == b.Plane && a.ObservedConstraint == b.ObservedConstraint && a.Required == b.Required && a.IsSecretRef == b.IsSecretRef && a.TargetKind == b.TargetKind && (a.Min == nil) == (b.Min == nil) && (a.Min == nil || *a.Min == *b.Min) && (a.Max == nil) == (b.Max == nil) && (a.Max == nil || *a.Max == *b.Max) && slices.Equal(slices.Sorted(slices.Values(a.AllowedValues)), slices.Sorted(slices.Values(b.AllowedValues)))))
+		if !same {
+			return migrationRequiredErr(fmt.Sprintf("cannot modify field constraints on existing column %s.%s", kindID, col))
+		}
+	}
+	for col, r := range nextMap {
+		if !existingCols[col] && r.Required {
+			return migrationRequiredErr(fmt.Sprintf("cannot add required column %s.%s during additive sync", kindID, col))
+		}
 	}
 	return nil
+}
+
+func checkAndSyncKindBindingsTx(ctx context.Context, tx pgx.Tx, bundleID string, kindPlan KindDDLPlan, curBundleID string, relBindings []ConstraintBindingSpec) error {
+	rows, err := tx.Query(ctx, `SELECT definition_digest FROM constraint_bindings WHERE target_kind = $1 AND schema_bundle_id = $2`, kindPlan.KindID, curBundleID)
+	curDigests, nextDigests, d := make(map[string]bool), make(map[string]bool, len(kindPlan.Bindings)), ""
+	if err == nil {
+		_, err = pgx.ForEachRow(rows, []any{&d}, func() error { curDigests[d] = true; return nil })
+	}
+	if err != nil {
+		return err
+	}
+	for _, b := range kindPlan.Bindings {
+		if b.DefinitionDigest == "" {
+			return fmt.Errorf("constraint binding %q missing definition_digest", b.ConstraintID)
+		}
+		nextDigests[b.DefinitionDigest] = true
+	}
+	for _, rb := range relBindings {
+		if rb.TargetKind == kindPlan.KindID && rb.DefinitionDigest != "" {
+			nextDigests[rb.DefinitionDigest] = true
+		}
+	}
+	if !maps.Equal(curDigests, nextDigests) {
+		return migrationRequiredErr(fmt.Sprintf("cannot modify constraint bindings on existing kind %s", kindPlan.KindID))
+	}
+	for _, b := range kindPlan.Bindings {
+		if err := upsertConstraintBindingTx(ctx, tx, bundleID, withDefaultBindingOwner(b, kindPlan.PackID, kindPlan.KindID)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func syncRelationBindingsTx(ctx context.Context, tx pgx.Tx, bundleID string, bindings []ConstraintBindingSpec) (bool, error) {
+	byTarget, changed := make(map[string]map[string]string), false
+	for _, b := range bindings {
+		if b.TargetKind == "" || b.DefinitionDigest == "" {
+			return false, fmt.Errorf("relation binding %q requires target_kind and definition_digest", b.ConstraintID)
+		}
+		if _, loaded := byTarget[b.TargetKind]; !loaded {
+			rows, err := tx.Query(ctx, `SELECT constraint_id, definition_digest FROM constraint_bindings WHERE target_kind = $1 ORDER BY binding_id ASC`, b.TargetKind)
+			m, cid, digest := make(map[string]string), "", ""
+			if err == nil {
+				_, err = pgx.ForEachRow(rows, []any{&cid, &digest}, func() error { m[cid] = digest; return nil })
+			}
+			if err != nil {
+				return false, err
+			}
+			byTarget[b.TargetKind] = m
+		}
+		if prev, ok := byTarget[b.TargetKind][b.ConstraintID]; ok && prev != b.DefinitionDigest {
+			return false, migrationRequiredErr(fmt.Sprintf("cannot modify relation constraint %s.%s during additive sync", b.TargetKind, b.ConstraintID))
+		}
+		affected, err := upsertConstraintBindingRowTx(ctx, tx, bundleID, b)
+		if err != nil {
+			return false, err
+		}
+		changed = changed || affected
+	}
+	return changed, nil
+}
+
+func migrationRequiredErr(msg string) error {
+	return newCE("SCHEMA_MIGRATION_REQUIRED", "schema_ddl_sync", 0, "", "", msg, "Apply a signed Migration Bundle via schema upgrade instead of additive sync.")
+}
+
+func wrapDDLLockTimeout(err error) error {
+	if IsSQLState(err, "55P03") {
+		return newCE("DDL_LOCK_TIMEOUT", "ddl_lock_timeout", 0, "", "", "Database lock acquisition timed out during workspace DDL sync.", "Wait for active transactions to finish or increase --lock-timeout.")
+	}
+	return err
 }
 
 func createPlaneTableAndIndexesTx(ctx context.Context, tx pgx.Tx, tableName, kindID string, epoch int64, plane string, cols []ColumnDef) error {

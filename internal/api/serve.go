@@ -10,14 +10,17 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"regexp"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -43,25 +46,28 @@ var (
 
 // ServeConfig configures the HTTP server, mounted extra handlers, and background workers.
 type ServeConfig struct {
-	DSN            string
-	Addr           string
-	Verifier       *auth.Verifier
-	SecretFields   map[string][]string
-	FieldRules     map[string]map[string]ownership.FieldRule
-	AllowedOrigins []string
-	CursorKeys     []kernel.CursorKey
-	WorkspaceDir   string
-	SystemDir      string
-	PubKeys        map[string]ed25519.PublicKey
-	Overlay        *Overlay
-	MCPEnable      bool
-	MCPBuilder     func(kernel.KernelStore, *auth.Verifier, map[string][]string, map[string]map[string]ownership.FieldRule, []kernel.CursorKey, []schema.CELPolicySpec, *slog.Logger) (http.Handler, error)
-	OutboxEnable   bool
-	OutboxSink     OutboxSinkAdapter
-	GCInterval     time.Duration
-	ExtraHandlers  map[string]http.Handler
-	Logger         *slog.Logger
-	OnReady        func(addr string)
+	DSN                  string
+	Addr                 string
+	Verifier             *auth.Verifier
+	SecretFields         map[string][]string
+	FieldRules           map[string]map[string]ownership.FieldRule
+	AllowedOrigins       []string
+	CursorKeys           []kernel.CursorKey
+	WorkspaceDir         string
+	SystemDir            string
+	UIDir                string
+	PubKeys              map[string]ed25519.PublicKey
+	Overlay              *Overlay
+	MCPEnable            bool
+	MCPBuilder           func(kernel.KernelStore, *auth.Verifier, map[string][]string, map[string]map[string]ownership.FieldRule, []kernel.CursorKey, []schema.CELPolicySpec, *slog.Logger) (http.Handler, error)
+	MCPActiveViewBuilder func(kernel.KernelStore, *auth.Verifier, map[string][]string, map[string]map[string]ownership.FieldRule, []kernel.CursorKey, []schema.CELPolicySpec, func(string) (map[string]any, bool), *slog.Logger) (http.Handler, error)
+	OutboxEnable         bool
+	OutboxSink           OutboxSinkAdapter
+	SyncDDL              bool
+	GCInterval           time.Duration
+	ExtraHandlers        map[string]http.Handler
+	Logger               *slog.Logger
+	OnReady              func(addr string)
 }
 
 // RunServe boots the PostgreSQL store, serves HTTP endpoints until ctx ends,
@@ -95,9 +101,20 @@ func RunServe(ctx context.Context, cfg ServeConfig) error {
 	if err := validateExtraHandlers(extra); err != nil {
 		return err
 	}
+	var uiFS fs.FS
+	if strings.TrimSpace(cfg.UIDir) != "" {
+		resolvedUIDir, err := resolveUIDir(cfg.UIDir)
+		if err != nil {
+			return fmt.Errorf("invalid ui-dir: %s", sanitizeSecret(err.Error(), rawPass))
+		}
+		uiFS = os.DirFS(resolvedUIDir)
+	}
 
 	overlay := cfg.Overlay
 	if overlay == nil {
+		if err := verifyServeLockfile(cfg.WorkspaceDir, cfg.SystemDir, cfg.PubKeys); err != nil {
+			return fmt.Errorf("verify workspace lockfile: %s", sanitizeSecret(err.Error(), rawPass))
+		}
 		var err error
 		overlay, err = LoadOverlay(cfg.WorkspaceDir, cfg.SystemDir, cfg.PubKeys)
 		if err != nil {
@@ -114,6 +131,10 @@ func RunServe(ctx context.Context, cfg ServeConfig) error {
 		store.Close()
 		return fmt.Errorf("bootstrap postgres store (%s): %s", safeDSN, sanitizeSecret(err.Error(), rawPass))
 	}
+	if err := enforceServeDDL(ctx, store, overlay, cfg.SyncDDL, cfg.WorkspaceDir, safeDSN, logger); err != nil {
+		store.Close()
+		return fmt.Errorf("%s", sanitizeSecret(err.Error(), rawPass))
+	}
 
 	sharedCursorKeys := slices.Clone(cfg.CursorKeys)
 	if len(sharedCursorKeys) == 0 {
@@ -125,6 +146,7 @@ func RunServe(ctx context.Context, cfg ServeConfig) error {
 		}
 	}
 
+	broadcaster := NewOutboxBroadcaster()
 	apiSrv, err := NewServer(Config{
 		Store:          store,
 		Verifier:       cfg.Verifier,
@@ -133,6 +155,7 @@ func RunServe(ctx context.Context, cfg ServeConfig) error {
 		AllowedOrigins: cfg.AllowedOrigins,
 		CursorKeys:     sharedCursorKeys,
 		Overlay:        overlay,
+		Broadcaster:    broadcaster,
 		Logger:         logger,
 	})
 	if err != nil {
@@ -140,12 +163,17 @@ func RunServe(ctx context.Context, cfg ServeConfig) error {
 		return fmt.Errorf("build api server: %s", sanitizeSecret(err.Error(), rawPass))
 	}
 
-	mcpActive := cfg.MCPEnable && cfg.MCPBuilder != nil
-	if cfg.MCPEnable && cfg.MCPBuilder == nil {
+	mcpActive := cfg.MCPEnable && (cfg.MCPActiveViewBuilder != nil || cfg.MCPBuilder != nil)
+	if cfg.MCPEnable && cfg.MCPActiveViewBuilder == nil && cfg.MCPBuilder == nil {
 		logger.Warn("mcp_enabled_without_builder")
 	}
 	if mcpActive {
-		mcpHandler, err := cfg.MCPBuilder(store, cfg.Verifier, secretFields, fieldRules, sharedCursorKeys, overlay.activePolicyRules(), logger)
+		var mcpHandler http.Handler
+		if cfg.MCPActiveViewBuilder != nil {
+			mcpHandler, err = cfg.MCPActiveViewBuilder(store, cfg.Verifier, secretFields, fieldRules, sharedCursorKeys, overlay.activePolicyRules(), apiSrv.ReadActiveView, logger)
+		} else {
+			mcpHandler, err = cfg.MCPBuilder(store, cfg.Verifier, secretFields, fieldRules, sharedCursorKeys, overlay.activePolicyRules(), logger)
+		}
 		if err != nil {
 			store.Close()
 			return fmt.Errorf("build mcp handler: %s", sanitizeSecret(err.Error(), rawPass))
@@ -153,7 +181,12 @@ func RunServe(ctx context.Context, cfg ServeConfig) error {
 		extra["/mcp"] = mcpHandler
 	}
 
-	rootHandler, err := buildRootHandler(apiSrv, extra, overlay)
+	var rootHandler http.Handler
+	if uiFS != nil {
+		rootHandler, err = buildRootHandlerFromRootFS(uiFS, apiSrv, extra, overlay)
+	} else {
+		rootHandler, err = buildRootHandler(apiSrv, extra, overlay)
+	}
 	if err != nil {
 		store.Close()
 		return err
@@ -172,12 +205,13 @@ func RunServe(ctx context.Context, cfg ServeConfig) error {
 
 	workerCtx, workerCancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
-	outboxActive := cfg.OutboxEnable && cfg.OutboxSink != nil
-	if cfg.OutboxEnable && cfg.OutboxSink == nil {
-		logger.Warn("outbox_enabled_without_sink")
-	}
+	outboxActive := cfg.OutboxEnable
 	if outboxActive {
-		poller := NewOutboxPoller(store, cfg.OutboxSink, logger)
+		var sink OutboxSinkAdapter = broadcaster
+		if cfg.OutboxSink != nil {
+			sink = &teeOutboxSink{primary: broadcaster, secondary: cfg.OutboxSink}
+		}
+		poller := NewOutboxPoller(store, sink, logger)
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -239,8 +273,45 @@ func RunServe(ctx context.Context, cfg ServeConfig) error {
 	return serveErr
 }
 
+type teeOutboxSink struct {
+	primary   OutboxSinkAdapter
+	secondary OutboxSinkAdapter
+}
+
+var _ OutboxSinkAdapter = (*teeOutboxSink)(nil)
+
+func (t *teeOutboxSink) Deliver(ctx context.Context, ev kernel.OutboxEvent) error {
+	if t.primary != nil {
+		if err := t.primary.Deliver(ctx, ev); err != nil {
+			return err
+		}
+	}
+	if t.secondary != nil {
+		return t.secondary.Deliver(ctx, ev)
+	}
+	return nil
+}
+
 // RunServeCLI parses "marrow serve" flags and runs the server until SIGINT/SIGTERM.
 func RunServeCLI(args []string, stdout, stderr io.Writer, mcpBuilder ...func(kernel.KernelStore, *auth.Verifier, map[string][]string, map[string]map[string]ownership.FieldRule, []kernel.CursorKey, []schema.CELPolicySpec, *slog.Logger) (http.Handler, error)) int {
+	var builder func(kernel.KernelStore, *auth.Verifier, map[string][]string, map[string]map[string]ownership.FieldRule, []kernel.CursorKey, []schema.CELPolicySpec, *slog.Logger) (http.Handler, error)
+	if len(mcpBuilder) > 0 {
+		builder = mcpBuilder[0]
+	}
+	return runServeCLI(args, stdout, stderr, builder, nil)
+}
+
+// RunServeCLIWithActiveView parses "marrow serve" flags and wires active-view MCP access.
+func RunServeCLIWithActiveView(args []string, stdout, stderr io.Writer, mcpBuilder func(kernel.KernelStore, *auth.Verifier, map[string][]string, map[string]map[string]ownership.FieldRule, []kernel.CursorKey, []schema.CELPolicySpec, func(string) (map[string]any, bool), *slog.Logger) (http.Handler, error)) int {
+	return runServeCLI(args, stdout, stderr, nil, mcpBuilder)
+}
+
+func runServeCLI(
+	args []string,
+	stdout, stderr io.Writer,
+	builder func(kernel.KernelStore, *auth.Verifier, map[string][]string, map[string]map[string]ownership.FieldRule, []kernel.CursorKey, []schema.CELPolicySpec, *slog.Logger) (http.Handler, error),
+	activeViewBuilder func(kernel.KernelStore, *auth.Verifier, map[string][]string, map[string]map[string]ownership.FieldRule, []kernel.CursorKey, []schema.CELPolicySpec, func(string) (map[string]any, bool), *slog.Logger) (http.Handler, error),
+) int {
 	_ = stdout
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -251,8 +322,10 @@ func RunServeCLI(args []string, stdout, stderr io.Writer, mcpBuilder ...func(ker
 	pasetoKeyPath := fs.String("paseto-key", "", "required Ed25519 public keyring JSON file")
 	cursorKeysPath := fs.String("cursor-keys", "", "optional HMAC cursor keyring JSON file")
 	workspaceDir := fs.String("workspace", "", "optional workspace overlay directory")
+	uiDir := fs.String("ui-dir", "", "optional directory containing index.html and assets/ overriding embedded Host Shell")
 	mcpEnable := fs.Bool("mcp-enable", false, "enable HTTP MCP endpoint at /mcp")
 	outboxEnable := fs.Bool("outbox-enable", false, "enable outbox poller loop")
+	syncDDL := fs.Bool("sync-ddl", false, "apply additive workspace Schema Pack DDL on startup")
 	gcInterval := fs.Duration("gc-interval", defaultGCInterval, "background GC interval (0 disables)")
 
 	if err := fs.Parse(args); err != nil {
@@ -273,6 +346,12 @@ func RunServeCLI(args []string, stdout, stderr io.Writer, mcpBuilder ...func(ker
 	if *gcInterval < 0 {
 		fmt.Fprintln(stderr, "marrow serve: --gc-interval must not be negative")
 		return 2
+	}
+	if strings.TrimSpace(*uiDir) != "" {
+		if _, err := resolveUIDir(*uiDir); err != nil {
+			fmt.Fprintf(stderr, "marrow serve: invalid --ui-dir: %s\n", redactLogString(err.Error()))
+			return 2
+		}
 	}
 	var pubKeys map[string]ed25519.PublicKey
 	if strings.TrimSpace(*pubkeysPath) != "" {
@@ -308,27 +387,25 @@ func RunServeCLI(args []string, stdout, stderr io.Writer, mcpBuilder ...func(ker
 		return 2
 	}
 
-	var builder func(kernel.KernelStore, *auth.Verifier, map[string][]string, map[string]map[string]ownership.FieldRule, []kernel.CursorKey, []schema.CELPolicySpec, *slog.Logger) (http.Handler, error)
-	if len(mcpBuilder) > 0 {
-		builder = mcpBuilder[0]
-	}
-
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	logger := slog.New(slog.NewJSONHandler(stderr, nil))
 	err = RunServe(ctx, ServeConfig{
-		DSN:          *dsn,
-		Addr:         *addr,
-		Verifier:     verifier,
-		CursorKeys:   cursorKeys,
-		WorkspaceDir: *workspaceDir,
-		PubKeys:      pubKeys,
-		MCPEnable:    *mcpEnable,
-		MCPBuilder:   builder,
-		OutboxEnable: *outboxEnable,
-		GCInterval:   *gcInterval,
-		Logger:       logger,
+		DSN:                  *dsn,
+		Addr:                 *addr,
+		Verifier:             verifier,
+		CursorKeys:           cursorKeys,
+		WorkspaceDir:         *workspaceDir,
+		UIDir:                *uiDir,
+		PubKeys:              pubKeys,
+		MCPEnable:            *mcpEnable,
+		MCPBuilder:           builder,
+		MCPActiveViewBuilder: activeViewBuilder,
+		OutboxEnable:         *outboxEnable,
+		SyncDDL:              *syncDDL,
+		GCInterval:           *gcInterval,
+		Logger:               logger,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "marrow serve: %s\n", sanitizeSecret(redactDSN(err.Error()), extractDSNPassword(*dsn)))
@@ -465,9 +542,64 @@ func sanitizeSecret(s, secret string) string {
 	return out
 }
 
-type rawKeyEntry struct {
-	KID       string `json:"kid"`
-	PublicKey string `json:"public_key"`
+func verifyServeLockfile(workspaceDir, systemDir string, pubKeys map[string]ed25519.PublicKey) error {
+	ws := strings.TrimSpace(workspaceDir)
+	if ws == "" {
+		return nil
+	}
+	lockPath := filepath.Join(ws, "extensions.lock.yaml")
+	if _, err := os.Lstat(lockPath); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	bundle, diags, err := schema.ResolveWorkspaceBundle(ws, systemDir, pubKeys)
+	if err != nil {
+		return err
+	}
+	if len(diags) > 0 {
+		return fmt.Errorf("%s: %s", diags[0].Code, diags[0].Message)
+	}
+	if _, lDiags, err := schema.PlanWorkspaceLockfile(bundle, lockPath, schema.SyncLockfileOptions{CheckOnly: true}); err != nil {
+		return err
+	} else if len(lDiags) > 0 {
+		return fmt.Errorf("%s: %s (%s)", lDiags[0].Code, lDiags[0].Message, lDiags[0].FixHint)
+	}
+	return nil
+}
+
+func enforceServeDDL(ctx context.Context, store *kernel.PGStore, ov *Overlay, syncDDL bool, workspaceDir, safeDSN string, logger *slog.Logger) error {
+	if ov == nil || (len(ov.ddlPlan.Kinds) == 0 && len(ov.ddlPlan.RelationBindings) == 0) {
+		return nil
+	}
+	kinds, err := store.ListActiveKinds(ctx)
+	if err != nil {
+		return fmt.Errorf("list active kinds: %w", err)
+	}
+	bindings, err := store.ListConstraintBindings(ctx, "", "")
+	if err != nil {
+		return fmt.Errorf("list constraint bindings: %w", err)
+	}
+	diags, unapplied := schema.DiffBundleAgainstStore(ov.ddlPlan, kinds, bindings)
+	if len(diags) > 0 {
+		return fmt.Errorf("%s: %s (%s)", diags[0].Code, diags[0].Message, diags[0].FixHint)
+	}
+	if len(unapplied) == 0 {
+		return nil
+	}
+	if !syncDDL {
+		ws := strings.TrimSpace(workspaceDir)
+		if ws == "" {
+			ws = "."
+		}
+		return fmt.Errorf("WORKSPACE_DDL_UNAPPLIED: active Schema Pack DDL is unapplied in PostgreSQL for [%s]; run 'marrow workspace sync --dsn %s --workspace %s' or pass '--sync-ddl'", strings.Join(unapplied, ", "), safeDSN, ws)
+	}
+	rep, err := store.SyncBundleDDL(ctx, ov.ddlPlan, 5*time.Second)
+	if err != nil {
+		return fmt.Errorf("sync workspace DDL: %w", err)
+	}
+	logger.Info("workspace_ddl_synced", "bundle_id", rep.BundleID, "created_kinds", rep.CreatedKinds, "added_columns", rep.AddedColumns, "ddl_epoch", rep.DDLEpoch)
+	return nil
 }
 
 func loadEd25519Keyring(path string) ([]auth.KeyEntry, error) {
@@ -480,111 +612,20 @@ func loadEd25519Keyring(path string) ([]auth.KeyEntry, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(data) > maxKeyringBytes {
-		return nil, errors.New("keyring file exceeds 1 MiB limit")
-	}
-	if strings.Contains(strings.ToUpper(string(data)), "PRIVATE KEY") {
-		return nil, errors.New("private key material is forbidden in public keyring")
-	}
-	if err := rejectPrivateKeyFields(data); err != nil {
+	parsed, err := schema.ParseEd25519Keyring(data)
+	if err != nil {
 		return nil, err
 	}
-
-	var entries []auth.KeyEntry
-	trimmed := strings.TrimSpace(string(data))
-	switch {
-	case strings.HasPrefix(trimmed, "["):
-		var list []rawKeyEntry
-		if err := json.Unmarshal(data, &list); err != nil {
-			return nil, fmt.Errorf("decode keyring array: %w", err)
-		}
-		entries, err = decodeRawKeyList(list)
-		if err != nil {
-			return nil, err
-		}
-	case strings.HasPrefix(trimmed, "{"):
-		var env struct {
-			Keys []rawKeyEntry `json:"keys"`
-		}
-		if err := json.Unmarshal(data, &env); err == nil && env.Keys != nil {
-			entries, err = decodeRawKeyList(env.Keys)
-			if err != nil {
-				return nil, err
-			}
-			break
-		}
-		var m map[string]string
-		if err := json.Unmarshal(data, &m); err != nil {
-			return nil, fmt.Errorf("decode keyring object: %w", err)
-		}
-		entries = make([]auth.KeyEntry, 0, len(m))
-		for kid, enc := range m {
-			pub, err := decodeEd25519PublicKey(enc)
-			if err != nil {
-				return nil, fmt.Errorf("key %q: %w", kid, err)
-			}
-			entries = append(entries, auth.KeyEntry{KID: kid, PublicKey: pub})
-		}
-	default:
-		return nil, errors.New("keyring must be a JSON object or array")
+	kids := make([]string, 0, len(parsed))
+	for kid := range parsed {
+		kids = append(kids, kid)
 	}
-	if len(entries) == 0 {
-		return nil, errors.New("keyring must contain at least one Ed25519 public key")
+	sort.Strings(kids)
+	entries := make([]auth.KeyEntry, 0, len(kids))
+	for _, kid := range kids {
+		entries = append(entries, auth.KeyEntry{KID: kid, PublicKey: parsed[kid]})
 	}
 	return entries, nil
-}
-
-func rejectPrivateKeyFields(data []byte) error {
-	var parsed any
-	if err := json.Unmarshal(data, &parsed); err != nil {
-		return err
-	}
-	var walk func(any) error
-	walk = func(v any) error {
-		switch x := v.(type) {
-		case map[string]any:
-			_, hasJWK := x["kty"]
-			if !hasJWK {
-				_, hasJWK = x["crv"]
-			}
-			for k, val := range x {
-				switch strings.ToLower(k) {
-				case "private_key", "privatekey", "priv_key", "secret_key", "seed":
-					return fmt.Errorf("private key field %q is forbidden", k)
-				case "d":
-					if hasJWK {
-						return fmt.Errorf("private key field %q is forbidden", k)
-					}
-				}
-				if err := walk(val); err != nil {
-					return err
-				}
-			}
-		case []any:
-			for _, item := range x {
-				if err := walk(item); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
-	}
-	return walk(parsed)
-}
-
-func decodeRawKeyList(list []rawKeyEntry) ([]auth.KeyEntry, error) {
-	out := make([]auth.KeyEntry, 0, len(list))
-	for i, item := range list {
-		if strings.TrimSpace(item.KID) == "" {
-			return nil, fmt.Errorf("key entry %d missing kid", i)
-		}
-		pub, err := decodeEd25519PublicKey(item.PublicKey)
-		if err != nil {
-			return nil, fmt.Errorf("key %q: %w", item.KID, err)
-		}
-		out = append(out, auth.KeyEntry{KID: item.KID, PublicKey: pub})
-	}
-	return out, nil
 }
 
 type rawCursorKeyEntry struct {
@@ -692,25 +733,43 @@ func decodeBase64Flexible(s string) ([]byte, error) {
 	return nil, errors.New("invalid base64 encoding")
 }
 
-func decodeEd25519PublicKey(encoded string) (ed25519.PublicKey, error) {
-	s := strings.TrimSpace(encoded)
-	if b, err := hex.DecodeString(s); err == nil {
-		if len(b) == ed25519.PrivateKeySize {
-			return nil, errors.New("64-byte private key is forbidden; supply 32-byte public key")
-		}
-		if len(b) == ed25519.PublicKeySize {
-			return ed25519.PublicKey(b), nil
-		}
+func resolveUIDir(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || hasTraversalSegment(filepath.ToSlash(trimmed)) {
+		return "", errors.New("ui-dir path invalid or contains traversal")
 	}
-	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
-		if b, err := enc.DecodeString(s); err == nil {
-			if len(b) == ed25519.PrivateKeySize {
-				return nil, errors.New("64-byte private key is forbidden; supply 32-byte public key")
-			}
-			if len(b) == ed25519.PublicKeySize {
-				return ed25519.PublicKey(b), nil
-			}
-		}
+	lfi, err := os.Lstat(trimmed)
+	if err != nil {
+		return "", err
 	}
-	return nil, errors.New("expected 32-byte Ed25519 public key (hex or base64)")
+	if lfi.Mode()&os.ModeSymlink != 0 {
+		return "", errors.New("ui-dir symlink is forbidden")
+	}
+	if !lfi.IsDir() {
+		return "", errors.New("ui-dir must be a directory")
+	}
+	rootReal, err := filepath.EvalSymlinks(trimmed)
+	if err != nil {
+		return "", err
+	}
+	idxInfo, err := os.Lstat(filepath.Join(rootReal, "index.html"))
+	if err != nil {
+		return "", errors.New("ui-dir must contain index.html")
+	}
+	if !idxInfo.Mode().IsRegular() {
+		return "", errors.New("ui-dir index.html must be a regular file")
+	}
+	err = filepath.WalkDir(rootReal, func(p string, d fs.DirEntry, wErr error) error {
+		if wErr != nil {
+			return wErr
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return fmt.Errorf("symlink %q is forbidden in ui-dir", filepath.Base(p))
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return rootReal, nil
 }

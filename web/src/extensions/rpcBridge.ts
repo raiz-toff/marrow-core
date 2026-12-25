@@ -20,6 +20,10 @@ import type {
   PluginSlot,
 } from "../api/types";
 import {
+  isAllowedForwardedShortcut,
+  type AllowedForwardedShortcut,
+} from "../shell/KeyboardRouter";
+import {
   clampFrameHeightPx,
   validateDeclarativeAst,
   type ActiveBranchContextWire,
@@ -31,6 +35,13 @@ import {
   type TargetEntityWire,
   type TypedArraysSubgraphChunk,
 } from "./protocol";
+import {
+  DEFAULT_LIGHT_TOKENS,
+  buildMcpAppsWbAliases,
+  formatHostTokensStyleCss,
+  type TokenSyncService,
+  type TokenSyncSnapshot,
+} from "./tokenSync";
 
 const SUSTAINED_RATE_PER_SEC = 60;
 const BURST_BUCKET_CAPACITY = 120;
@@ -49,6 +60,7 @@ const MAX_DRIFT_QUERY_LIMIT = 200;
 const MAX_ASSET_BYTES = 8 * 1024 * 1024;
 const MAX_SESSION_ASSET_BYTES = 32 * 1024 * 1024;
 const MAX_CLIPBOARD_BYTES = 64 * 1024;
+const MAX_MODEL_CONTEXT_BYTES = 4096;
 const MAX_MUTATION_OPS = 50;
 
 export const ALLOWED_EVENT_TOPICS = [
@@ -165,6 +177,7 @@ export interface HostSdkBridgeOptions {
   targetEntity?: TargetEntityWire;
   principalCanWrite?: boolean;
   grantedCapabilities?: ReadonlyArray<string>;
+  tokenSync?: TokenSyncService;
   fetchImpl?: typeof fetch;
   apiClient?: Partial<HostBridgeApiAdapter>;
   nowMs?: () => number;
@@ -177,6 +190,11 @@ export interface HostSdkBridgeOptions {
   onOpenHostModal?: (
     descriptor: HostModalDescriptor & { attribution: string },
   ) => Promise<HostModalResult>;
+  onUpdateModelContext?: (
+    pluginId: string,
+    modelContext: Record<string, unknown>,
+  ) => void;
+  onForwardShortcut?: (shortcut: AllowedForwardedShortcut) => void;
   onRateLimitBreach?: (reason: string) => void;
   onFloodViolation?: (reason: string) => void;
   onTerminate?: (reason: string) => void;
@@ -266,6 +284,7 @@ export class HostSdkBridge {
   private latestContext: HostBridgeRuntimeContext;
   private readonly principalCanWriteDefault: boolean | undefined;
   private readonly fallbackGrantedCapabilities: ReadonlyArray<string> | undefined;
+  private readonly tokenSync?: TokenSyncService;
   private readonly fetchImpl: typeof fetch;
   private readonly api: HostBridgeApiAdapter;
   private readonly nowMs: () => number;
@@ -279,6 +298,13 @@ export class HostSdkBridge {
   private readonly onOpenHostModal?: (
     descriptor: HostModalDescriptor & { attribution: string },
   ) => Promise<HostModalResult>;
+  private readonly onUpdateModelContext?: (
+    pluginId: string,
+    modelContext: Record<string, unknown>,
+  ) => void;
+  private readonly onForwardShortcut?: (
+    shortcut: AllowedForwardedShortcut,
+  ) => void;
   private readonly onRateLimitBreach?: (reason: string) => void;
 
   private readonly messageHandler: (event: MessageEvent<unknown>) => void;
@@ -334,6 +360,7 @@ export class HostSdkBridge {
     this.latestContext = initialCtx;
     this.principalCanWriteDefault = options.principalCanWrite;
     this.fallbackGrantedCapabilities = options.grantedCapabilities;
+    this.tokenSync = options.tokenSync;
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
     this.api = {
       listEntities: options.apiClient?.listEntities ?? listEntities,
@@ -361,6 +388,8 @@ export class HostSdkBridge {
     this.onRequestMutationConfirm =
       options.onRequestMutationConfirm ?? options.onProposeMutation;
     this.onOpenHostModal = options.onOpenHostModal;
+    this.onUpdateModelContext = options.onUpdateModelContext;
+    this.onForwardShortcut = options.onForwardShortcut;
     this.onRateLimitBreach = (reason: string) => {
       options.onRateLimitBreach?.(reason);
       options.onFloodViolation?.(reason);
@@ -787,7 +816,21 @@ export class HostSdkBridge {
         return this.handleAssetsRead(params);
 
       case "mutation.propose":
+      case "workbench/proposeDiff":
         return { result: await this.handleMutationPropose(ctx, params) };
+
+      case "workbench/queryState":
+        return { result: await this.handleWorkbenchQueryState(ctx, params) };
+
+      case "ui/initialize":
+        return { result: this.handleUiInitialize(ctx, params) };
+
+      case "ui/update-model-context":
+        return { result: this.handleUiUpdateModelContext(params) };
+
+      case "ui/forwardShortcut":
+      case "ui.forwardShortcut":
+        return { result: this.handleUiForwardShortcut(params) };
 
       case "clipboard.writeText":
         return { result: await this.handleClipboardWrite(ctx, params) };
@@ -2146,5 +2189,146 @@ export class HostSdkBridge {
     return {
       subscribed: Array.from(this.subscriptions),
     };
+  }
+
+  private handleUiInitialize(
+    ctx: HostBridgeRuntimeContext,
+    rawParams: unknown,
+  ): Record<string, unknown> {
+    const isMcpApp = Boolean(
+      isPlainRecord(rawParams) &&
+        (rawParams.profile === "mcp-app" ||
+          rawParams.mimeType === "text/html;profile=mcp-app"),
+    );
+    const snap: TokenSyncSnapshot = this.tokenSync?.getSnapshot() ?? {
+      design_tokens: { ...DEFAULT_LIGHT_TOKENS },
+      color_scheme: "light",
+      density: "default",
+    };
+
+    return {
+      protocolVersion: "2026-01-26",
+      hostInfo: { name: "marrow-workbench", version: "1.0.0" },
+      capabilities: {
+        granted: Array.from(this.getEffectiveCapabilities(ctx)),
+      },
+      context_epoch: ctx.contextEpoch,
+      active_branch_context: ctx.branch,
+      target_entity: ctx.targetEntity,
+      color_scheme: snap.color_scheme,
+      density: snap.density,
+      design_tokens: snap.design_tokens,
+      ...(isMcpApp ? { wb_token_aliases: buildMcpAppsWbAliases(snap) } : {}),
+      host_tokens_css: formatHostTokensStyleCss(snap, {
+        includeMcpWbAliases: isMcpApp,
+      }),
+    };
+  }
+
+  private handleUiUpdateModelContext(rawParams: unknown): { ok: true } {
+    if (!isPlainRecord(rawParams)) {
+      throw new BridgeRpcFailure(
+        "INVALID_PARAMS",
+        "INVALID_PARAMS: ui/update-model-context requires a plain object.",
+        -32602,
+      );
+    }
+
+    let rawContext: Record<string, unknown> = rawParams;
+    if (Object.keys(rawParams).length === 1 && "context" in rawParams) {
+      if (!isPlainRecord(rawParams.context)) {
+        throw new BridgeRpcFailure(
+          "INVALID_PARAMS",
+          "INVALID_PARAMS: ui/update-model-context context field must be a plain object.",
+          -32602,
+        );
+      }
+      rawContext = rawParams.context;
+    }
+
+    let serialized: string;
+    try {
+      serialized = JSON.stringify(rawContext);
+    } catch {
+      throw new BridgeRpcFailure(
+        "INVALID_PARAMS",
+        "INVALID_PARAMS: ui/update-model-context payload must be JSON-serializable.",
+        -32602,
+      );
+    }
+
+    if (utf8ByteLength(serialized) > MAX_MODEL_CONTEXT_BYTES) {
+      throw new BridgeRpcFailure(
+        "INVALID_PARAMS",
+        `INVALID_PARAMS: ui/update-model-context exceeds ${MAX_MODEL_CONTEXT_BYTES} UTF-8 bytes.`,
+        -32602,
+      );
+    }
+
+    const sanitizedRecord = sanitizeSecretPayload(rawContext);
+    this.onUpdateModelContext?.(this.plugin.id, sanitizedRecord);
+    return { ok: true };
+  }
+
+  private handleUiForwardShortcut(rawParams: unknown): { forwarded: true } {
+    if (
+      !isPlainRecord(rawParams) ||
+      !isAllowedForwardedShortcut(rawParams.shortcut)
+    ) {
+      throw new BridgeRpcFailure(
+        "INVALID_SHORTCUT",
+        "INVALID_SHORTCUT: Shortcut is outside the Host Shell forwarding allowlist.",
+        -32602,
+      );
+    }
+
+    const shortcut = rawParams.shortcut;
+    this.onForwardShortcut?.(shortcut);
+    if (
+      typeof window !== "undefined" &&
+      typeof window.dispatchEvent === "function"
+    ) {
+      window.dispatchEvent(
+        new CustomEvent("marrow:forwarded-shortcut", {
+          detail: { shortcut },
+        }),
+      );
+    }
+    return { forwarded: true };
+  }
+
+  private async handleWorkbenchQueryState(
+    ctx: HostBridgeRuntimeContext,
+    rawParams: unknown,
+  ): Promise<unknown> {
+    if (!isPlainRecord(rawParams)) {
+      throw new BridgeRpcFailure(
+        "INVALID_PARAMS",
+        "INVALID_PARAMS: workbench/queryState requires a parameter object.",
+        -32602,
+      );
+    }
+    if (
+      rawParams.resource !== undefined &&
+      rawParams.resource !== "entities" &&
+      rawParams.resource !== "drift"
+    ) {
+      throw new BridgeRpcFailure(
+        "INVALID_PARAMS",
+        'INVALID_PARAMS: workbench/queryState resource must be "entities" or "drift".',
+        -32602,
+      );
+    }
+
+    const normalizedParams: Record<string, unknown> =
+      typeof rawParams.kind === "string" ||
+      typeof rawParams.kind_id !== "string"
+        ? rawParams
+        : { ...rawParams, kind: rawParams.kind_id };
+
+    if (rawParams.resource === "drift") {
+      return await this.handleGetDrift(ctx, normalizedParams);
+    }
+    return await this.handleQueryEntities(ctx, normalizedParams);
   }
 }

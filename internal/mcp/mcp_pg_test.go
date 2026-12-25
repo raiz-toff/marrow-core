@@ -473,9 +473,20 @@ func TestPG_NewHTTPHandler_CELPolicySharedCursorKeysAndReadScopes(t *testing.T) 
 		{ID: "human_jumbo", TargetKind: kindID, Expression: `self.mtu >= 9000`, Verdict: "REQUIRE_HUMAN"},
 		{ID: "deny_magic", TargetKind: kindID, Expression: `self.mtu == 1337`, Verdict: "DENY"},
 	}
-	hPol, err := NewHTTPHandler(pg, v, nil, nil, []kernel.CursorKey{sharedKey}, specs, nil)
+	activeView := map[string]any{
+		"branch_id":            int64(0),
+		"snapshot_id":          "0@1",
+		"kind_id":              kindID,
+		"selected_entity_id":   e1,
+		"secret_ref":           "vault://prod/pg/secret1",
+		"filter_expr":          "label == 'UNTRUSTED_FILTER'",
+		"plugin_model_context": map[string]any{"raw_note": "PROMPT_INJECTION", "hop": 1},
+	}
+	hPol, err := NewHTTPHandlerWithActiveView(pg, v, map[string][]string{kindID: {"secret_note"}}, nil, []kernel.CursorKey{sharedKey}, specs, func(string) (map[string]any, bool) {
+		return activeView, true
+	}, nil)
 	if err != nil {
-		t.Fatalf("NewHTTPHandler(policy): %v", err)
+		t.Fatalf("NewHTTPHandlerWithActiveView(policy): %v", err)
 	}
 	hNoPol, err := NewHTTPHandler(pg, v, nil, nil, []kernel.CursorKey{sharedKey}, nil, nil)
 	if err != nil {
@@ -498,10 +509,11 @@ func TestPG_NewHTTPHandler_CELPolicySharedCursorKeysAndReadScopes(t *testing.T) 
 	writeTok := signCap(t, priv, auth.Capability{
 		CapVersion: "1.0", TokenID: "pg_w", PrincipalID: "agt_w", PrincipalType: "agent",
 		IssuedAt: now.Add(-time.Second), ExpiresAt: now.Add(10 * time.Minute),
-		AllowedNamespaces: []string{defaultNS}, AllowedBranches: []string{"b/pol-allow", "b/pol-allow-2", "b/pol-human", "b/pol-deny"},
+		AllowedNamespaces: []string{defaultNS}, AllowedBranches: []string{"b/pol-allow", "b/pol-allow-2", "b/pol-human", "b/pol-human-auto", "b/pol-deny"},
 		AllowedPlanes: []string{"intended"}, AllowedOperations: []string{"branch.open", "branch.patch", "proposal.submit"},
 		SchemaScopes: []auth.SchemaScope{{Kind: kindID}}, MaxEntitiesBatch: 10,
 	})
+	humanUntrustedTok := mintCapToken(t, priv, now, "human", "hum_pg", []string{"read", "read:untrusted_text"}, []string{"*"})
 
 	// Shared CursorKeys cross-compatibility with direct kernel.QueryOverlay.
 	directPage, err := pg.QueryOverlay(ctx, kernel.OverlayQuery{
@@ -570,6 +582,66 @@ func TestPG_NewHTTPHandler_CELPolicySharedCursorKeysAndReadScopes(t *testing.T) 
 	}
 	if res, isErr := invokeHandlerTool(t, hPol, writeTok, "proposal.submit", map[string]any{"branch_id": bidH, "proposal_id": pidH}); isErr || res["status"] != "pending_human_approval" {
 		t.Fatalf("REQUIRE_HUMAN failed: isErr=%v res=%+v", isErr, res)
+	}
+
+	// REQUIRE_HUMAN without pre-created proposal or proposal_id durably creates pending_human_approval row in PostgreSQL.
+	boAuto, isErr := invokeHandlerTool(t, hPol, writeTok, "branch.open", map[string]any{"name": "b/pol-human-auto", "create_proposal": false})
+	if isErr {
+		t.Fatalf("branch.open b/pol-human-auto: %+v", boAuto)
+	}
+	bidAuto := int64(boAuto["branch_id"].(float64))
+	if res, isErr := invokeHandlerTool(t, hPol, writeTok, "branch.patch", map[string]any{
+		"branch_id": bidAuto, "entities": []map[string]any{{"Op": "update", "KindID": kindID, "EntityID": e2, "Plane": "intended", "Fields": map[string]any{"mtu": 9000}}},
+	}); isErr {
+		t.Fatalf("branch.patch b/pol-human-auto: %+v", res)
+	}
+	subAuto, isErr := invokeHandlerTool(t, hPol, writeTok, "proposal.submit", map[string]any{"branch_id": bidAuto, "rationale_ref": "jumbo mtu upgrade"})
+	if isErr || subAuto["status"] != "pending_human_approval" {
+		t.Fatalf("REQUIRE_HUMAN auto-create failed: isErr=%v res=%+v", isErr, subAuto)
+	}
+	autoPID, _ := subAuto["proposal_id"].(string)
+	if !strings.HasPrefix(autoPID, "prop_") {
+		t.Fatalf("expected non-empty prop_ ID, got %q (%+v)", autoPID, subAuto)
+	}
+	persistedProp, found, pErr := pg.GetBranchProposal(ctx, bidAuto)
+	if pErr != nil || !found || persistedProp.ProposalID != autoPID || persistedProp.Status != "pending_human_approval" || len(persistedProp.PolicyEvalDigest) != 32 {
+		t.Fatalf("expected persisted pending_human_approval proposal in PG, got found=%v prop=%+v err=%v", found, persistedProp, pErr)
+	}
+
+	// Co-browsing MCP resources (resources/list + resources/read on active-view and schema/digest).
+	resList, rpcErr := invokeRawRPC(t, hPol, readTok, "resources/list", map[string]any{})
+	if rpcErr != nil || len(resList["resources"].([]any)) != 2 {
+		t.Fatalf("PG resources/list failed: err=%+v res=%+v", rpcErr, resList)
+	}
+	avAgent, rpcErr := invokeRawRPC(t, hPol, readTok, "resources/read", map[string]any{"uri": "workbench://context/active-view"})
+	if rpcErr != nil {
+		t.Fatalf("PG resources/read active-view (agent) failed: %+v", rpcErr)
+	}
+	var avAgentObj map[string]any
+	if err := json.Unmarshal([]byte(avAgent["contents"].([]any)[0].(map[string]any)["text"].(string)), &avAgentObj); err != nil {
+		t.Fatal(err)
+	}
+	if avAgentObj["filter_expr"] != redactedUntrustedObserved || strings.Contains(avAgentObj["secret_ref"].(string), "prod/pg/secret1") || avAgentObj["plugin_model_context"].(map[string]any)["raw_note"] != redactedUntrustedObserved {
+		t.Fatalf("PG agent active-view redaction failed: %+v", avAgentObj)
+	}
+	avHuman, rpcErr := invokeRawRPC(t, hPol, humanUntrustedTok, "resources/read", map[string]any{"uri": "workbench://context/active-view"})
+	if rpcErr != nil {
+		t.Fatalf("PG resources/read active-view (human) failed: %+v", rpcErr)
+	}
+	var avHumanObj map[string]any
+	if err := json.Unmarshal([]byte(avHuman["contents"].([]any)[0].(map[string]any)["text"].(string)), &avHumanObj); err != nil {
+		t.Fatal(err)
+	}
+	if avHumanObj["filter_expr"] != "label == 'UNTRUSTED_FILTER'" || strings.Contains(avHumanObj["secret_ref"].(string), "prod/pg/secret1") {
+		t.Fatalf("PG human active-view redaction mismatch: %+v", avHumanObj)
+	}
+	digRes, rpcErr := invokeRawRPC(t, hPol, readTok, "resources/read", map[string]any{"uri": "marrow://schema/digest"})
+	if rpcErr != nil {
+		t.Fatalf("PG resources/read schema/digest failed: %+v", rpcErr)
+	}
+	var digObj map[string]any
+	if err := json.Unmarshal([]byte(digRes["contents"].([]any)[0].(map[string]any)["text"].(string)), &digObj); err != nil || digObj["active_kind_count"] != float64(1) {
+		t.Fatalf("PG schema/digest mismatch: err=%v obj=%+v", err, digObj)
 	}
 	boD, isErr := invokeHandlerTool(t, hPol, writeTok, "branch.open", map[string]any{"name": "b/pol-deny", "create_proposal": true})
 	if isErr {

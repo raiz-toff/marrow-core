@@ -303,7 +303,7 @@ self.onmessage = (e) => {
 		slotsYAML = "      - { slot_id: \"entity.summary_card\", target_kinds: [\"demo.starter.Item\"], label: \"Starter Card\" }"
 	} else {
 		uiFiles["index.html"] = []byte(`<!doctype html><html lang="en"><head><meta charset="utf-8">` +
-			`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-__MARROW_CSP_NONCE__' blob: 'wasm-unsafe-eval'; style-src 'unsafe-inline' blob:; img-src data: blob:; font-src data: blob:; worker-src blob:; child-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">` +
+			`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-__MARROW_CSP_NONCE__' blob:; style-src 'unsafe-inline' blob:; img-src data: blob:; font-src data: blob:; worker-src blob:; child-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">` +
 			`<title>Marrow Plugin Starter</title><style>` +
 			`body{margin:0;padding:12px;background:var(--marrow-bg-canvas);color:var(--marrow-fg-primary);font-family:var(--marrow-font-sans)}` +
 			`.card{background:var(--marrow-bg-surface);border:1px solid var(--marrow-border-default);border-radius:var(--marrow-radius-md);padding:12px}` +
@@ -321,7 +321,7 @@ self.onmessage = (e) => {
 			`if(m.type==="theme.sync"||m.method==="theme.sync")applyTheme(m.params||m.payload||m);` +
 			`else if(m.type==="events.notify"||m.method==="events.notify"||m.method==="context.themeChanged"){const prm=m.params||m.payload||m;if((prm.event||prm.kind||m.method)==="context.themeChanged")applyTheme(prm.payload||prm.data||prm);}};});` +
 			`window.parent.postMessage({type:"marrow:ready",nonce},"*");</script></body></html>` + "\n")
-		epYAML = fmt.Sprintf("      tier: webview_iframe\n      profile: profile_2\n      asset_bundle: \"ui\"\n      bundle_digest: %q\n      index: \"index.html\"\n      sandbox: \"allow-scripts allow-forms\"", bundleDigest(uiFiles))
+		epYAML = fmt.Sprintf("      tier: webview_iframe\n      profile: profile_2\n      asset_bundle: \"ui\"\n      bundle_digest: %q\n      index: \"index.html\"\n      sandbox: \"allow-scripts\"", bundleDigest(uiFiles))
 		slotsYAML = "      - { slot_id: \"entity.tab\", target_kinds: [\"demo.starter.Item\"], label: \"Starter View\", layout: { min_height_px: 200, max_height_px: 800, resizable: true } }"
 	}
 	manifest := fmt.Sprintf(`ui_extensions:
@@ -332,7 +332,7 @@ self.onmessage = (e) => {
 %s
     slots:
 %s
-    requested_capabilities: { operations: ["read_entities"], schema_kinds: ["demo.starter.Item"], planes: ["intended"], clipboard_write: false }
+    requested_capabilities: { operations: ["read_entities"], schema_kinds: ["demo.starter.Item"], planes: ["intended"], clipboard_write: false, wasm: false }
     network_policy: { connect_allowlist: [] }
 `, id, epYAML, slotsYAML)
 	out := map[string][]byte{"plugin.yaml": []byte(manifest), "SKILL.md": []byte(starterSkillMD(id, "marrow plugin verify . --json"))}

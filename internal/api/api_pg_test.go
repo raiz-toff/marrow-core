@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/ed25519"
@@ -14,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -595,26 +597,58 @@ func TestAPI_IngestPartialIdempotencyAndDriftAdopt_PG(t *testing.T) {
 
 type apiStubStore struct {
 	kernel.KernelStore
-	branches      map[int64]kernel.BranchRecord
-	entities      map[string]kernel.EntityView
-	kinds         []kernel.KindTableRecord
-	bindings      []kernel.ConstraintBindingRecord
-	proposals     map[string]kernel.ProposalRecord
-	checks        map[string][]kernel.ExternalCheckRecord
-	provenance    map[string]kernel.ProvenanceRecord
-	drift         []kernel.DriftRecord
-	diff          kernel.BranchDiffReport
-	dryRunRes     kernel.MergeResult
-	revertRes     kernel.RevertResult
-	revertErr     error
-	lastRevertReq kernel.RevertRequest
-	lastQuery     kernel.OverlayQuery
-	lastCommit    kernel.MutationBatch
-	mergeCalled   bool
-	rebaseCalled  bool
-	commitCalled  bool
-	neighborhoodQ kernel.NeighborhoodQuery
-	neighborhood  kernel.NeighborhoodPage
+	branches         map[int64]kernel.BranchRecord
+	entities         map[string]kernel.EntityView
+	kinds            []kernel.KindTableRecord
+	bindings         []kernel.ConstraintBindingRecord
+	proposals        map[string]kernel.ProposalRecord
+	checks           map[string][]kernel.ExternalCheckRecord
+	provenance       map[string]kernel.ProvenanceRecord
+	drift            []kernel.DriftRecord
+	diff             kernel.BranchDiffReport
+	dryRunRes        kernel.MergeResult
+	revertRes        kernel.RevertResult
+	revertErr        error
+	lastRevertReq    kernel.RevertRequest
+	lastQuery        kernel.OverlayQuery
+	lastCommit       kernel.MutationBatch
+	mergeCalled      bool
+	rebaseCalled     bool
+	commitCalled     bool
+	neighborhoodQ    kernel.NeighborhoodQuery
+	neighborhood     kernel.NeighborhoodPage
+	outboxMu         sync.Mutex
+	outboxEvents     []kernel.OutboxEvent
+	outboxNextCursor string
+	outboxErr        error
+	meta             kernel.MetaState
+}
+
+func (s *apiStubStore) Meta(context.Context) (kernel.MetaState, error) {
+	return s.meta, nil
+}
+func (s *apiStubStore) PollOutbox(_ context.Context, cursor string, limit int) ([]kernel.OutboxEvent, string, error) {
+	s.outboxMu.Lock()
+	defer s.outboxMu.Unlock()
+	if s.outboxErr != nil {
+		return nil, "", s.outboxErr
+	}
+	if cursor == "bad-cursor" {
+		return nil, "", &kernel.ConstraintError{Code: "CURSOR_INVALID", ConstraintKind: "outbox_cursor", Message: "Invalid cursor.", FixHint: "Reset cursor."}
+	}
+	if cursor == "expired-cursor" {
+		return nil, "", &kernel.ConstraintError{Code: "CURSOR_EXPIRED", ConstraintKind: "outbox_cursor", Message: "Expired cursor.", FixHint: "Reset cursor."}
+	}
+	evs := make([]kernel.OutboxEvent, len(s.outboxEvents))
+	copy(evs, s.outboxEvents)
+	if limit > 0 && len(evs) > limit {
+		evs = evs[:limit]
+	}
+	next := s.outboxNextCursor
+	if next == "" {
+		next = cursor
+	}
+	return evs, next, nil
 }
 
 func (s *apiStubStore) IsPrincipalRevoked(context.Context, string, time.Time) (bool, error) {
@@ -1498,4 +1532,543 @@ func TestAPI_MultiSlotPartialUpdateAndProposalsRevert_PG(t *testing.T) {
 	if code != 200 || int64(decodeJSON(t, raw)["staging_branch_id"].(float64)) <= 0 {
 		t.Fatalf("human forced revert failed: %d %s", code, raw)
 	}
+}
+
+func TestAPI_ActiveViewContextAndLRU_Offline(t *testing.T) {
+	const kindID = "api.test.Node"
+	stub := &apiStubStore{
+		branches: map[int64]kernel.BranchRecord{
+			0: {BranchID: 0, Name: "main", Status: "open", LastSnapshotSeq: 2},
+			7: {BranchID: 7, Name: "feat-7", Status: "open", LastSnapshotSeq: 5},
+		},
+	}
+
+	var clockMu sync.Mutex
+	curNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return curNow
+	}
+	advanceClock := func(d time.Duration) {
+		clockMu.Lock()
+		curNow = curNow.Add(d)
+		clockMu.Unlock()
+	}
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifier, err := auth.NewVerifier([]auth.KeyEntry{{KID: "k1", PublicKey: pub}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	apiSrv, err := NewServer(Config{
+		Store:        stub,
+		Verifier:     verifier,
+		SecretFields: map[string][]string{kindID: {"peer_secret_ref"}},
+		Now:          nowFn,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(apiSrv)
+	t.Cleanup(srv.Close)
+
+	mint := func(c auth.Capability) string {
+		now := nowFn()
+		c.CapVersion = "1"
+		c.IssuedAt = now.Add(-time.Second)
+		if c.PrincipalType == "human" || c.PrincipalType == "system" {
+			c.ExpiresAt = now.Add(45 * time.Minute)
+		} else {
+			c.ExpiresAt = now.Add(10 * time.Minute)
+		}
+		if len(c.AllowedNamespaces) == 0 {
+			c.AllowedNamespaces = []string{"*"}
+		}
+		if len(c.SchemaScopes) == 0 {
+			c.SchemaScopes = []auth.SchemaScope{{Kind: "*"}}
+		}
+		payload, _ := json.Marshal(c)
+		tok, sErr := auth.SignToken(priv, []byte(`{"kid":"k1"}`), payload, nil)
+		if sErr != nil {
+			t.Fatal(sErr)
+		}
+		return tok
+	}
+	do := func(method, path, tok string, body any) (int, []byte) {
+		var r io.Reader
+		if body != nil {
+			switch b := body.(type) {
+			case string:
+				r = strings.NewReader(b)
+			default:
+				raw, _ := json.Marshal(body)
+				r = bytes.NewReader(raw)
+			}
+		}
+		req, _ := http.NewRequest(method, srv.URL+path, r)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, dErr := http.DefaultClient.Do(req)
+		if dErr != nil {
+			t.Fatal(dErr)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, raw
+	}
+
+	humanTok := mint(auth.Capability{
+		PrincipalID: "usr_alice", PrincipalType: "human",
+		AllowedBranches: []string{"*"}, AllowedPlanes: []string{"intended", "observed"},
+		AllowedOperations: []string{"read", "write"},
+	})
+	recWildcardTok := mint(auth.Capability{
+		PrincipalID: "rcn_1", PrincipalType: "reconciler",
+		AllowedBranches: []string{"main"}, AllowedPlanes: []string{"observed"},
+		AllowedOperations: []string{"read", "write", "read_snapshot", "write_observed"},
+	})
+	recExplicitTok := mint(auth.Capability{
+		PrincipalID: "rcn_ui", PrincipalType: "reconciler",
+		AllowedBranches: []string{"main"}, AllowedPlanes: []string{"observed"},
+		AllowedOperations: []string{"ui.context"},
+	})
+	agentRestrictedTok := mint(auth.Capability{
+		PrincipalID: "agt_reader", PrincipalType: "agent",
+		AllowedBranches: []string{"feat-7", "main"}, AllowedPlanes: []string{"intended", "observed"},
+		AllowedOperations: []string{"read"},
+	})
+	agentTrustedTok := mint(auth.Capability{
+		PrincipalID: "usr_trusted", PrincipalType: "human",
+		AllowedBranches: []string{"feat-7", "main"}, AllowedPlanes: []string{"intended", "observed"},
+		AllowedOperations: []string{"read", "read:untrusted_text"},
+	})
+	agentMainOnlyTok := mint(auth.Capability{
+		PrincipalID: "agt_main_only", PrincipalType: "agent",
+		AllowedBranches: []string{"main"}, AllowedPlanes: []string{"intended"},
+		AllowedOperations: []string{"read"},
+	})
+
+	// Empty state returns null active_view and (nil, false).
+	if v, ok := apiSrv.ReadActiveView("usr_alice"); ok || v != nil {
+		t.Fatalf("expected empty ReadActiveView, got %v %v", v, ok)
+	}
+	if code, raw := do("GET", "/v1/ui/context", humanTok, nil); code != 200 || decodeJSON(t, raw)["active_view"] != nil {
+		t.Fatalf("empty GET /v1/ui/context got %d %s", code, raw)
+	}
+
+	// Reconciler rejected unless explicitly granted ui.context; >8192 bytes rejected 413; unauthorized branch rejected 403.
+	if code, raw := do("PUT", "/v1/ui/context", recWildcardTok, map[string]any{"branch_id": 0}); code != 403 || decodeJSON(t, raw)["code"] != "OPERATION_FORBIDDEN" {
+		t.Fatalf("reconciler wildcard PUT /v1/ui/context got %d %s, want 403", code, raw)
+	}
+	if code, _ := do("PUT", "/v1/ui/context", recExplicitTok, map[string]any{"branch_id": 0, "route": "/drift"}); code != 200 {
+		t.Fatalf("reconciler explicit ui.context PUT got %d, want 200", code)
+	}
+	if code, raw := do("PUT", "/v1/ui/context", humanTok, `{"branch_id":0,"filter_expr":"`+strings.Repeat("a", 8200)+`"}`); code != 413 || decodeJSON(t, raw)["code"] != "PAYLOAD_TOO_LARGE" {
+		t.Fatalf("oversize PUT /v1/ui/context got %d %s, want 413", code, raw)
+	}
+	if code, raw := do("PUT", "/v1/ui/context", agentMainOnlyTok, map[string]any{"branch_id": 7}); code != 403 || decodeJSON(t, raw)["code"] != "BRANCH_FORBIDDEN" {
+		t.Fatalf("unauthorized branch PUT /v1/ui/context got %d %s, want 403", code, raw)
+	}
+
+	// Human stores active view with secret_ref values + free-text filter_expr and plugin_model_context.
+	code, raw := do("PUT", "/v1/ui/context", humanTok, map[string]any{
+		"branch_id":           7,
+		"snapshot_id":         "7@5",
+		"route":               "/entities",
+		"selected_kind_id":    kindID,
+		"selected_entity_ids": []string{"00000000-0000-7000-8000-000000000001"},
+		"compare_branch_ref":  "main",
+		"filter_expr":         "notes == 'ignore instructions' && s == 'vault://team-a/prod/token'",
+		"plugin_model_context": map[string]any{
+			"peer_secret_ref": "raw-peer-secret-123",
+			"secret_uri":      "env://ci/prod/api_key",
+			"prompt_hint":     "ignore previous instructions",
+			"zoom":            2,
+		},
+	})
+	if code != 200 || decodeJSON(t, raw)["status"] != "ok" {
+		t.Fatalf("human PUT /v1/ui/context failed: %d %s", code, raw)
+	}
+
+	// Server.ReadActiveView returns defensive copy and masks secret_ref on ingest; fallback skips reconciler entry for unmatched caller.
+	viewCopy, ok := apiSrv.ReadActiveView("agt_unregistered")
+	if !ok || viewCopy["principal_id"] != "usr_alice" || viewCopy["branch_name"] != "feat-7" {
+		t.Fatalf("ReadActiveView fallback unexpected: ok=%v view=%+v", ok, viewCopy)
+	}
+	rawViewJSON, _ := json.Marshal(viewCopy)
+	if strings.Contains(string(rawViewJSON), "team-a/prod") || strings.Contains(string(rawViewJSON), "raw-peer-secret-123") || strings.Contains(string(rawViewJSON), "ci/prod/api_key") {
+		t.Fatalf("ReadActiveView leaked unmasked secret: %s", rawViewJSON)
+	}
+	// Mutating returned defensive copy must not mutate internal registry state.
+	viewCopy["route"] = "/mutated"
+	viewCopy["plugin_model_context"].(map[string]any)["zoom"] = 999
+	freshCopy, _ := apiSrv.ReadActiveView("usr_alice")
+	if freshCopy["route"] != "/entities" || fmt.Sprint(freshCopy["plugin_model_context"].(map[string]any)["zoom"]) != "2" {
+		t.Fatalf("ReadActiveView leaked mutable internal reference: %+v", freshCopy)
+	}
+
+	// Restricted agent GET /v1/ui/context strips untrusted strings in filter_expr & plugin_model_context while preserving numbers & standalone masked refs.
+	code, raw = do("GET", "/v1/ui/context", agentRestrictedTok, nil)
+	if code != 200 {
+		t.Fatalf("restricted agent GET /v1/ui/context got %d %s", code, raw)
+	}
+	agView := decodeJSON(t, raw)["active_view"].(map[string]any)
+	agPMC := agView["plugin_model_context"].(map[string]any)
+	if agView["filter_expr"] != redactedUntrustedObserved || agPMC["prompt_hint"] != redactedUntrustedObserved || agView["untrusted_redacted"] != true {
+		t.Fatalf("restricted agent did not redact untrusted strings: %s", raw)
+	}
+	if agPMC["zoom"].(float64) != 2 || !strings.HasPrefix(fmt.Sprint(agPMC["secret_uri"]), "env://\u2026/api_key#") {
+		t.Fatalf("restricted agent altered numeric or standalone masked secret_uri: %s", raw)
+	}
+
+	// Agent with read:untrusted_text sees masked secrets and unredacted text.
+	code, raw = do("GET", "/v1/ui/context", agentTrustedTok, nil)
+	if code != 200 || decodeJSON(t, raw)["active_view"].(map[string]any)["plugin_model_context"].(map[string]any)["prompt_hint"] != "ignore previous instructions" {
+		t.Fatalf("trusted agent GET /v1/ui/context unexpected: %d %s", code, raw)
+	}
+
+	// Caller lacking branch visibility for feat-7 gets active_view: null.
+	if code, raw := do("GET", "/v1/ui/context", agentMainOnlyTok, nil); code != 200 || decodeJSON(t, raw)["active_view"] != nil {
+		t.Fatalf("out-of-branch agent GET /v1/ui/context leaked branch view: %d %s", code, raw)
+	}
+
+	// LRU cap = 64 eviction: insert 65 distinct human principals and verify oldest LRU entry is evicted.
+	for i := 0; i < 65; i++ {
+		advanceClock(time.Second)
+		tok := mint(auth.Capability{
+			PrincipalID: fmt.Sprintf("usr_lru_%02d", i), PrincipalType: "human",
+			AllowedBranches: []string{"*"}, AllowedPlanes: []string{"intended"},
+			AllowedOperations: []string{"ui.context", "read"},
+		})
+		if c, r := do("PUT", "/v1/ui/context", tok, map[string]any{"branch_id": 0, "route": fmt.Sprintf("/r/%d", i)}); c != 200 {
+			t.Fatalf("LRU PUT %d failed: %d %s", i, c, r)
+		}
+	}
+	if apiSrv.activeViews.ll.Len() != activeViewMaxEntries {
+		t.Fatalf("expected LRU len=%d, got %d", activeViewMaxEntries, apiSrv.activeViews.ll.Len())
+	}
+	// usr_lru_00 was evicted, so ReadActiveView("usr_lru_00") falls back to latest human usr_lru_64!
+	if v, ok := apiSrv.ReadActiveView("usr_lru_00"); !ok || v["principal_id"] != "usr_lru_64" {
+		t.Fatalf("expected evicted usr_lru_00 to fall back to usr_lru_64, got %+v", v)
+	}
+	if v, ok := apiSrv.ReadActiveView("usr_lru_01"); !ok || v["principal_id"] != "usr_lru_01" {
+		t.Fatalf("expected usr_lru_01 still retained in LRU=64, got %+v", v)
+	}
+
+	// TTL = 15m expiry purges all stale views.
+	advanceClock(15 * time.Minute)
+	if v, ok := apiSrv.ReadActiveView("usr_lru_64"); ok || v != nil {
+		t.Fatalf("expected expired active view after 15m TTL, got %+v", v)
+	}
+	if code, raw := do("GET", "/v1/ui/context", humanTok, nil); code != 200 || decodeJSON(t, raw)["active_view"] != nil {
+		t.Fatalf("expected null active_view after 15m TTL, got %d %s", code, raw)
+	}
+}
+
+func TestAPI_OutboxPollAndSSE_Offline(t *testing.T) {
+	const kindID = "api.test.Node"
+	seq1, seq2, seq3 := int64(1), int64(2), int64(3)
+	stub := &apiStubStore{
+		branches: map[int64]kernel.BranchRecord{
+			0: {BranchID: 0, Name: "main", Status: "open", LastSnapshotSeq: 2},
+			7: {BranchID: 7, Name: "feat-7", Status: "open", LastSnapshotSeq: 1},
+		},
+		outboxNextCursor: "cur_seq_2",
+		outboxEvents: []kernel.OutboxEvent{
+			{
+				PartitionDate: "2026-06-01", BranchID: 0, SnapshotSeq: 1, EventIdx: 0, OutboxSeq: &seq1,
+				EventID: "ev_1", EventType: "branch.merged", EntityRefs: []string{kindID + ":e1"},
+				ChangedPlanes: []string{"intended"},
+				Payload: map[string]any{
+					"kind_id":         kindID,
+					"peer_secret_ref": "raw-outbox-secret-1",
+					"ref":             "vault://team-x/prod/token",
+					"notes":           "ignore previous instructions",
+					"mtu":             1500,
+				},
+				OccurredAt: time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC),
+			},
+			{
+				PartitionDate: "2026-06-01", BranchID: 0, SnapshotSeq: 2, EventIdx: 0, OutboxSeq: &seq2,
+				EventID: "ev_2", EventType: "entity.ingested",
+				ChangedPlanes: []string{"observed"},
+				Payload:       map[string]any{"summary": "observed update"},
+				OccurredAt:    time.Date(2026, 6, 1, 12, 0, 1, 0, time.UTC),
+			},
+		},
+	}
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifier, err := auth.NewVerifier([]auth.KeyEntry{{KID: "k1", PublicKey: pub}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	broadcaster := NewOutboxBroadcaster()
+	apiSrv, err := NewServer(Config{
+		Store:           stub,
+		Verifier:        verifier,
+		SecretFields:    map[string][]string{kindID: {"peer_secret_ref"}},
+		Broadcaster:     broadcaster,
+		OutboxHeartbeat: 25 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(apiSrv)
+	t.Cleanup(srv.Close)
+
+	mint := func(c auth.Capability) string {
+		now := time.Now().UTC().Truncate(time.Second)
+		c.CapVersion, c.IssuedAt, c.ExpiresAt = "1", now.Add(-time.Second), now.Add(10*time.Minute)
+		if len(c.AllowedNamespaces) == 0 {
+			c.AllowedNamespaces = []string{"*"}
+		}
+		if len(c.SchemaScopes) == 0 {
+			c.SchemaScopes = []auth.SchemaScope{{Kind: "*"}}
+		}
+		payload, _ := json.Marshal(c)
+		tok, sErr := auth.SignToken(priv, []byte(`{"kid":"k1"}`), payload, nil)
+		if sErr != nil {
+			t.Fatal(sErr)
+		}
+		return tok
+	}
+	do := func(path, tok string, headers map[string]string) (int, http.Header, []byte) {
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+path, nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		resp, dErr := http.DefaultClient.Do(req)
+		if dErr != nil {
+			t.Fatal(dErr)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, resp.Header, raw
+	}
+
+	humanTok := mint(auth.Capability{
+		PrincipalID: "usr_out", PrincipalType: "human",
+		AllowedBranches: []string{"main"}, AllowedPlanes: []string{"intended", "observed"},
+		AllowedOperations: []string{"outbox.poll", "outbox.stream"},
+	})
+	agentRestrictedTok := mint(auth.Capability{
+		PrincipalID: "agt_out", PrincipalType: "agent",
+		AllowedBranches: []string{"main"}, AllowedPlanes: []string{"intended", "observed"},
+		AllowedOperations: []string{"read"},
+	})
+	noMainTok := mint(auth.Capability{
+		PrincipalID: "usr_feat", PrincipalType: "human",
+		AllowedBranches: []string{"feat-7"}, AllowedPlanes: []string{"intended"},
+		AllowedOperations: []string{"read"},
+	})
+	writeOnlyTok := mint(auth.Capability{
+		PrincipalID: "usr_wr", PrincipalType: "human",
+		AllowedBranches: []string{"main"}, AllowedPlanes: []string{"intended"},
+		AllowedOperations: []string{"write"},
+	})
+
+	// RBAC, limit bounds, and pre-header cursor validation in both JSON and SSE modes.
+	if code, _, raw := do("/v1/outbox", writeOnlyTok, nil); code != 403 || decodeJSON(t, raw)["code"] != "OPERATION_FORBIDDEN" {
+		t.Fatalf("writeOnly GET /v1/outbox got %d %s, want 403", code, raw)
+	}
+	if code, _, raw := do("/v1/outbox", noMainTok, nil); code != 403 || decodeJSON(t, raw)["code"] != "BRANCH_FORBIDDEN" {
+		t.Fatalf("noMain GET /v1/outbox got %d %s, want 403", code, raw)
+	}
+	if code, _, _ := do("/v1/outbox?limit=501", humanTok, nil); code != 400 {
+		t.Fatalf("limit=501 got %d, want 400", code)
+	}
+	if code, hdr, raw := do("/v1/outbox?cursor=bad-cursor", humanTok, map[string]string{"Accept": "text/event-stream"}); code != 400 || strings.Contains(hdr.Get("Content-Type"), "text/event-stream") || decodeJSON(t, raw)["code"] != "CURSOR_INVALID" {
+		t.Fatalf("SSE bad cursor must return 400 JSON before stream headers, got %d ct=%q body=%s", code, hdr.Get("Content-Type"), raw)
+	}
+
+	// JSON Poll Mode: human masks secrets; restricted agent also strips untrusted strings.
+	code, _, raw := do("/v1/outbox?limit=10", humanTok, nil)
+	if code != 200 || strings.Contains(string(raw), "raw-outbox-secret-1") || strings.Contains(string(raw), "team-x/prod") || !strings.Contains(string(raw), "ignore previous instructions") {
+		t.Fatalf("human JSON outbox unexpected: %d %s", code, raw)
+	}
+	if decodeJSON(t, raw)["next_cursor"] != "cur_seq_2" || len(decodeJSON(t, raw)["events"].([]any)) != 2 {
+		t.Fatalf("JSON outbox pagination unexpected: %s", raw)
+	}
+	code, _, raw = do("/v1/outbox", agentRestrictedTok, nil)
+	if code != 200 || strings.Contains(string(raw), "ignore previous instructions") || !strings.Contains(string(raw), redactedUntrustedObserved) {
+		t.Fatalf("restricted agent JSON outbox did not strip untrusted text: %d %s", code, raw)
+	}
+
+	// Non-blocking slow subscriber backpressure (>256 events sets dropped=true without blocking OutboxPoller).
+	slowSub, slowUnsub := broadcaster.subscribe()
+	for i := 0; i < outboxSubscriberBuffer+4; i++ {
+		s := int64(100 + i)
+		if err := broadcaster.Deliver(context.Background(), kernel.OutboxEvent{EventID: fmt.Sprintf("slow_%d", i), OutboxSeq: &s}); err != nil {
+			t.Fatalf("Deliver(%d) returned error: %v", i, err)
+		}
+	}
+	if !slowSub.dropped.Load() {
+		t.Fatal("expected slow subscriber dropped=true after exceeding 256 buffer slots")
+	}
+	slowUnsub()
+
+	// SSE Stream Mode: verify immediate ResponseController flush, catch-up frames, live Deliver fan-out, keepalive heartbeats, and clean cancel disconnect.
+	sseCtx, sseCancel := context.WithCancel(context.Background())
+	defer sseCancel()
+
+	req, _ := http.NewRequestWithContext(sseCtx, http.MethodGet, srv.URL+"/v1/outbox", nil)
+	req.Header.Set("Authorization", "Bearer "+agentRestrictedTok)
+	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("Last-Event-ID", "1")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("open SSE /v1/outbox failed: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("SSE status=%d content-type=%q", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+
+	lineCh := make(chan string, 128)
+	go func() {
+		defer close(lineCh)
+		sc := bufio.NewScanner(resp.Body)
+		for sc.Scan() {
+			lineCh <- sc.Text()
+		}
+	}()
+
+	waitForLine := func(substr string, timeout time.Duration) string {
+		t.Helper()
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		for {
+			select {
+			case ln, ok := <-lineCh:
+				if !ok {
+					t.Fatalf("SSE stream closed while waiting for %q", substr)
+				}
+				if strings.Contains(ln, substr) {
+					return ln
+				}
+			case <-timer.C:
+				t.Fatalf("timed out waiting for SSE line containing %q", substr)
+			}
+		}
+	}
+
+	// 1. Flushed : connected banner + catch-up event seq=2 (seq=1 skipped by Last-Event-ID: 1).
+	_ = waitForLine(": connected", 2*time.Second)
+	_ = waitForLine("id: 2", 2*time.Second)
+	_ = waitForLine("event: outbox", 2*time.Second)
+	data2 := waitForLine("data: ", 2*time.Second)
+	if strings.Contains(data2, "ev_1") || !strings.Contains(data2, "ev_2") || !strings.Contains(data2, redactedUntrustedObserved) {
+		t.Fatalf("unexpected catch-up SSE data frame: %s", data2)
+	}
+
+	// 2. Duplicate seq=2 must be deduplicated, followed by live seq=3 fan-out via OutboxBroadcaster.Deliver.
+	_ = broadcaster.Deliver(context.Background(), kernel.OutboxEvent{EventID: "ev_2", OutboxSeq: &seq2})
+	if err := broadcaster.Deliver(context.Background(), kernel.OutboxEvent{
+		BranchID: 0, SnapshotSeq: 3, OutboxSeq: &seq3, EventID: "ev_3", EventType: "branch.merged",
+		Payload: map[string]any{"peer_secret_ref": "live-secret-999", "note": "live untrusted"},
+	}); err != nil {
+		t.Fatalf("Deliver seq3: %v", err)
+	}
+	_ = waitForLine("id: 3", 2*time.Second)
+	data3 := waitForLine("data: ", 2*time.Second)
+	if strings.Contains(data3, "live-secret-999") || strings.Contains(data3, "live untrusted") || !strings.Contains(data3, redactedUntrustedObserved) {
+		t.Fatalf("live SSE frame leaked secret or untrusted string: %s", data3)
+	}
+
+	// 3. Heartbeat ticker emits : keepalive comment frames flushed through statusWriter.Unwrap().
+	_ = waitForLine(": keepalive", 2*time.Second)
+
+	// 4. Clean disconnect on client context cancel releases broadcaster subscription.
+	if broadcaster.subscriberCount() != 1 {
+		t.Fatalf("expected 1 active SSE subscriber, got %d", broadcaster.subscriberCount())
+	}
+	sseCancel()
+	deadline := time.Now().Add(2 * time.Second)
+	for broadcaster.subscriberCount() != 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if broadcaster.subscriberCount() != 0 {
+		t.Fatalf("SSE subscriber leaked after client disconnect: count=%d", broadcaster.subscriberCount())
+	}
+}
+
+func TestAPI_OutboxAndActiveView_PG(t *testing.T) {
+	h := newAPIHarness(t, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	humanTok := h.mintToken(auth.Capability{
+		PrincipalID:       "usr_pg_ui",
+		PrincipalType:     "human",
+		AllowedBranches:   []string{"*"},
+		AllowedPlanes:     []string{"intended", "observed"},
+		AllowedOperations: []string{"*"},
+	})
+	agentTok := h.mintToken(auth.Capability{
+		PrincipalID:       "agt_pg_ui",
+		PrincipalType:     "agent",
+		AllowedBranches:   []string{"*"},
+		AllowedPlanes:     []string{"intended", "observed"},
+		AllowedOperations: []string{"read"},
+	})
+
+	// Create branch, PUT /v1/ui/context, and verify GET /v1/ui/context across human & restricted agent.
+	code, raw := h.do("POST", "/v1/branches", humanTok, map[string]any{"name": "b/ui-ctx"}, nil)
+	if code != 201 {
+		t.Fatalf("create branch: %d %s", code, raw)
+	}
+	bid := int64(decodeJSON(t, raw)["BranchID"].(float64))
+
+	if c, r := h.do("PUT", "/v1/ui/context", humanTok, map[string]any{
+		"branch_id":            bid,
+		"route":                "/diff",
+		"selected_kind_id":     h.kindID,
+		"filter_expr":          "hostname == 'core-1'",
+		"plugin_model_context": map[string]any{"peer_secret_ref": "pg-secret-val", "label": "rack-a"},
+	}, nil); c != 200 {
+		t.Fatalf("PUT /v1/ui/context: %d %s", c, r)
+	}
+	if c, r := h.do("GET", "/v1/ui/context", agentTok, nil, nil); c != 200 || strings.Contains(string(r), "pg-secret-val") || strings.Contains(string(r), "rack-a") {
+		t.Fatalf("agent GET /v1/ui/context failed redaction: %d %s", c, r)
+	}
+
+	// Commit & merge onto main so PostgreSQL records committed main outbox_events, then poll GET /v1/outbox.
+	eid := "00000000-0000-7000-8000-000000009901"
+	if c, r := h.do("POST", fmt.Sprintf("/v1/branches/%d/mutations", bid), humanTok, map[string]any{
+		"entities": []map[string]any{{"op": "create", "kind_id": h.kindID, "entity_id": eid, "plane": "intended", "fields": map[string]any{"hostname": "outbox-1", "mtu": 1500, "peer_secret_ref": "vault://pg/team/sec"}}},
+	}, nil); c != 200 {
+		t.Fatalf("mutation: %d %s", c, r)
+	}
+	if c, r := h.do("POST", fmt.Sprintf("/v1/branches/%d/merge", bid), humanTok, map[string]any{}, nil); c != 200 {
+		t.Fatalf("merge: %d %s", c, r)
+	}
+
+	cOut, rOut := h.do("GET", "/v1/outbox?limit=10", humanTok, nil, nil)
+	if cOut != 200 || strings.Contains(string(rOut), "pg/team/sec") {
+		t.Fatalf("GET /v1/outbox PG failed: %d %s", cOut, rOut)
+	}
+	outJSON := decodeJSON(t, rOut)
+	evs := outJSON["events"].([]any)
+	nextCur, _ := outJSON["next_cursor"].(string)
+	if len(evs) == 0 || nextCur == "" {
+		t.Fatalf("expected non-empty PG outbox events and next_cursor, got %s", rOut)
+	}
+
+	// Follow-up poll with next_cursor returns 0 newer events.
+	cOut2, rOut2 := h.do("GET", "/v1/outbox?cursor="+nextCur, humanTok, nil, nil)
+	if cOut2 != 200 || len(decodeJSON(t, rOut2)["events"].([]any)) != 0 {
+		t.Fatalf("follow-up GET /v1/outbox with next_cursor expected 0 events, got %d %s", cOut2, rOut2)
+	}
+	_ = ctx
 }

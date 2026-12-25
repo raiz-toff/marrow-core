@@ -1,7 +1,7 @@
 import axe from "axe-core";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   Button,
   CommandBar,
@@ -86,7 +86,11 @@ function resolveEffectiveBackground(el: Element): RgbTuple {
   return bodyBg && bodyBg[3] > 0 ? bodyBg : [255, 255, 255, 1];
 }
 
-function assertRenderedContrast(container: HTMLElement, theme: string): void {
+function assertRenderedContrast(
+  container: HTMLElement,
+  theme: string,
+  minChecked = 20,
+): void {
   const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
   let checkedCount = 0;
   let current = walker.nextNode();
@@ -112,7 +116,7 @@ function assertRenderedContrast(container: HTMLElement, theme: string): void {
     }
     current = walker.nextNode();
   }
-  expect(checkedCount).toBeGreaterThan(20);
+  expect(checkedCount).toBeGreaterThan(minChecked);
 }
 
 interface SampleEntity {
@@ -409,6 +413,290 @@ describe("@marrow/ui-primitives WCAG 2.1 AA accessibility & defensive rendering"
     expect(host.textContent).toContain(
       "No ipam.Subnet Entities exist on snapshot 1. Open a Branch to add one.",
     );
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it("renders native Top-Layer <dialog> elements for Drawer and CommandBar, dismisses on Escape and cancel, and passes axe + >= 4.5:1 contrast", async () => {
+    for (const theme of ["light", "dark"] as const) {
+      document.documentElement.setAttribute("data-theme", theme);
+      document.documentElement.setAttribute("data-density", "default");
+
+      const onCloseDrawer = vi.fn();
+      const onCloseCommandBar = vi.fn();
+      const host = document.createElement("div");
+      document.body.appendChild(host);
+      const root = createRoot(host);
+
+      const dialogProto = HTMLDialogElement.prototype as HTMLDialogElement & {
+        showModal?: () => void;
+      };
+      const originalShowModal = dialogProto.showModal;
+      const showModalSpy = vi.fn(function (this: HTMLDialogElement) {
+        this.setAttribute("open", "");
+      });
+      dialogProto.showModal = showModalSpy;
+
+      try {
+        await act(async () => {
+          root.render(
+            <Surface as="main" border="all" padded aria-label="Dialog audit host">
+              <h1>Dialog Accessibility Check</h1>
+              <Drawer
+                open={false}
+                title="Closed Drawer"
+                onClose={onCloseDrawer}
+              />
+              <CommandBar
+                open={false}
+                items={SAMPLE_COMMANDS}
+                onClose={onCloseCommandBar}
+              />
+            </Surface>,
+          );
+        });
+
+        expect(host.querySelectorAll("dialog")).toHaveLength(0);
+
+        await act(async () => {
+          root.render(
+            <Surface as="main" border="all" padded aria-label="Dialog audit host">
+              <h1>Dialog Accessibility Check</h1>
+              <Drawer
+                open
+                title="Entity 0195f3a0-0000-7000-8000-000000000001"
+                subtitle="ipam.Subnet · snapshot 42"
+                onClose={onCloseDrawer}
+              >
+                <p>Intended and observed field values match on snapshot 42.</p>
+              </Drawer>
+              <CommandBar
+                open
+                items={SAMPLE_COMMANDS}
+                onClose={onCloseCommandBar}
+              />
+            </Surface>,
+          );
+        });
+
+        const drawerDialog = host.querySelector(
+          ".marrow-drawer-dialog",
+        ) as HTMLDialogElement | null;
+        const commandDialog = host.querySelector(
+          ".marrow-command-dialog",
+        ) as HTMLDialogElement | null;
+
+        expect(drawerDialog).not.toBeNull();
+        expect(commandDialog).not.toBeNull();
+        if (!drawerDialog || !commandDialog) {
+          throw new Error("Expected native <dialog> elements for Drawer and CommandBar");
+        }
+
+        expect(drawerDialog.tagName).toBe("DIALOG");
+        expect(commandDialog.tagName).toBe("DIALOG");
+        expect(drawerDialog.open).toBe(true);
+        expect(commandDialog.open).toBe(true);
+        expect(showModalSpy).toHaveBeenCalledTimes(2);
+
+        const axeResults = await axe.run(host);
+        expect(
+          axeResults.violations.map((v) => v.id),
+          `axe violations on open <dialog> elements in ${theme} theme`,
+        ).toEqual([]);
+        assertRenderedContrast(host, theme, 10);
+
+        // Escape keydown dismisses Drawer and CommandBar.
+        await act(async () => {
+          drawerDialog.dispatchEvent(
+            new KeyboardEvent("keydown", {
+              key: "Escape",
+              bubbles: true,
+              cancelable: true,
+            }),
+          );
+          commandDialog.dispatchEvent(
+            new KeyboardEvent("keydown", {
+              key: "Escape",
+              bubbles: true,
+              cancelable: true,
+            }),
+          );
+        });
+        expect(onCloseDrawer).toHaveBeenCalledTimes(1);
+        expect(onCloseCommandBar).toHaveBeenCalledTimes(1);
+
+        // Native cancel event prevents uncontrolled close and calls onClose.
+        const drawerCancel = new Event("cancel", {
+          bubbles: false,
+          cancelable: true,
+        });
+        const commandCancel = new Event("cancel", {
+          bubbles: false,
+          cancelable: true,
+        });
+        await act(async () => {
+          drawerDialog.dispatchEvent(drawerCancel);
+          commandDialog.dispatchEvent(commandCancel);
+        });
+        expect(drawerCancel.defaultPrevented).toBe(true);
+        expect(commandCancel.defaultPrevented).toBe(true);
+        expect(onCloseDrawer).toHaveBeenCalledTimes(2);
+        expect(onCloseCommandBar).toHaveBeenCalledTimes(2);
+
+        // Backdrop click (target === dialog) dismisses; inner surface click does not.
+        const drawerBody = drawerDialog.querySelector(".marrow-drawer__body");
+        const commandSearch = commandDialog.querySelector(
+          ".marrow-command-bar__search",
+        );
+        await act(async () => {
+          drawerBody?.dispatchEvent(
+            new MouseEvent("click", { bubbles: true, cancelable: true }),
+          );
+          commandSearch?.dispatchEvent(
+            new MouseEvent("click", { bubbles: true, cancelable: true }),
+          );
+        });
+        expect(onCloseDrawer).toHaveBeenCalledTimes(2);
+        expect(onCloseCommandBar).toHaveBeenCalledTimes(2);
+
+        await act(async () => {
+          drawerDialog.dispatchEvent(
+            new MouseEvent("click", { bubbles: true, cancelable: true }),
+          );
+          commandDialog.dispatchEvent(
+            new MouseEvent("click", { bubbles: true, cancelable: true }),
+          );
+        });
+        expect(onCloseDrawer).toHaveBeenCalledTimes(3);
+        expect(onCloseCommandBar).toHaveBeenCalledTimes(3);
+      } finally {
+        if (originalShowModal === undefined) {
+          delete dialogProto.showModal;
+        } else {
+          dialogProto.showModal = originalShowModal;
+        }
+        await act(async () => {
+          root.unmount();
+        });
+        host.remove();
+      }
+    }
+  });
+
+  it("maintains roving tabindex and moves real DOM focus across HairlineTable rows on ArrowDown, ArrowUp, Home, and End", async () => {
+    const threeRows: ReadonlyArray<SampleEntity> = [
+      ...SAMPLE_ROWS,
+      {
+        id: "0195f3a0-0000-7000-8000-000000000003",
+        name: "core-leaf-03",
+        cidr: "10.20.2.0/24",
+      },
+    ];
+    const selectedCalls: Array<{ index: number; id: string }> = [];
+
+    function RovingTableHarness(): React.JSX.Element {
+      const [selected, setSelected] = React.useState<number>(0);
+      return (
+        <HairlineTable
+          caption="Roving focus subnet table"
+          columns={SAMPLE_COLUMNS}
+          rows={threeRows}
+          getRowKey={(row) => row.id}
+          selectedIndex={selected}
+          onSelectRow={(idx, row) => {
+            selectedCalls.push({ index: idx, id: row.id });
+            setSelected(idx);
+          }}
+          emptyMessage="No ipam.Subnet Entities exist on snapshot 42. Open a Branch to add one."
+        />
+      );
+    }
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+
+    await act(async () => {
+      root.render(<RovingTableHarness />);
+    });
+
+    const rows = Array.from(
+      host.querySelectorAll<HTMLTableRowElement>("tbody tr[data-row-index]"),
+    );
+    expect(rows).toHaveLength(3);
+    const [row0, row1, row2] = rows;
+    if (!row0 || !row1 || !row2) {
+      throw new Error("Expected 3 interactive table rows");
+    }
+
+    expect(row0.getAttribute("data-row-index")).toBe("0");
+    expect(row1.getAttribute("data-row-index")).toBe("1");
+    expect(row2.getAttribute("data-row-index")).toBe("2");
+    expect([row0.tabIndex, row1.tabIndex, row2.tabIndex]).toEqual([0, -1, -1]);
+
+    row0.focus();
+    expect(document.activeElement).toBe(row0);
+
+    const pressRowKey = async (
+      targetRow: HTMLTableRowElement,
+      key: string,
+    ): Promise<KeyboardEvent> => {
+      const evt = new KeyboardEvent("keydown", {
+        key,
+        bubbles: true,
+        cancelable: true,
+      });
+      await act(async () => {
+        targetRow.dispatchEvent(evt);
+      });
+      return evt;
+    };
+
+    const down1 = await pressRowKey(row0, "ArrowDown");
+    expect(down1.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(row1);
+    expect([row0.tabIndex, row1.tabIndex, row2.tabIndex]).toEqual([-1, 0, -1]);
+
+    const down2 = await pressRowKey(row1, "ArrowDown");
+    expect(down2.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(row2);
+    expect([row0.tabIndex, row1.tabIndex, row2.tabIndex]).toEqual([-1, -1, 0]);
+
+    // Clamped at last row.
+    const downClamped = await pressRowKey(row2, "ArrowDown");
+    expect(downClamped.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(row2);
+    expect([row0.tabIndex, row1.tabIndex, row2.tabIndex]).toEqual([-1, -1, 0]);
+
+    // Home jumps to first row.
+    const homeEvt = await pressRowKey(row2, "Home");
+    expect(homeEvt.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(row0);
+    expect([row0.tabIndex, row1.tabIndex, row2.tabIndex]).toEqual([0, -1, -1]);
+
+    // Clamped at first row.
+    const upClamped = await pressRowKey(row0, "ArrowUp");
+    expect(upClamped.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(row0);
+    expect([row0.tabIndex, row1.tabIndex, row2.tabIndex]).toEqual([0, -1, -1]);
+
+    // End jumps to last row.
+    const endEvt = await pressRowKey(row0, "End");
+    expect(endEvt.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(row2);
+    expect([row0.tabIndex, row1.tabIndex, row2.tabIndex]).toEqual([-1, -1, 0]);
+
+    // ArrowUp moves back to middle row.
+    const up1 = await pressRowKey(row2, "ArrowUp");
+    expect(up1.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(row1);
+    expect([row0.tabIndex, row1.tabIndex, row2.tabIndex]).toEqual([-1, 0, -1]);
+
+    expect(selectedCalls.map((entry) => entry.index)).toEqual([
+      1, 2, 2, 0, 0, 2, 1,
+    ]);
 
     await act(async () => {
       root.unmount();

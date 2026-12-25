@@ -4,6 +4,10 @@ import type { BootstrapPlugin, PluginSlot } from "../api/types";
 import "../styles/extensions.css";
 import { DeclarativeRenderer } from "./DeclarativeRenderer";
 import {
+  HostExtensionModal,
+  type ActiveHostModalRequest,
+} from "./HostExtensionModal";
+import {
   MAX_AST_DEPTH,
   MAX_AST_NODES,
   MAX_BADGE_AST_NODES,
@@ -19,6 +23,8 @@ import type {
 import { HostSdkBridge } from "./rpcBridge";
 import type {
   ExtensionNavigationTarget,
+  HostModalResult,
+  HostSdkBridgeOptions,
   PendingMutationProposal,
 } from "./rpcBridge";
 import { formatExtensionStoppedBanner } from "./slotPrecedence";
@@ -53,6 +59,8 @@ export interface DeclarativeWorkerHostProps {
   tokenSync?: TokenSyncService;
   onProposeMutation?: (proposal: PendingMutationProposal) => void;
   onNavigate?: (target: ExtensionNavigationTarget) => void;
+  onOpenHostModal?: HostSdkBridgeOptions["onOpenHostModal"];
+  onUpdateModelContext?: HostSdkBridgeOptions["onUpdateModelContext"];
   fallback?: React.ReactNode;
   compact?: boolean;
   workerFactory?: WorkerFactory;
@@ -77,6 +85,8 @@ interface SharedWorkerEntry {
   tokenSync?: TokenSyncService;
   refCount: number;
   disposed: boolean;
+  activeModalRequest: ActiveHostModalRequest | null;
+  modalSubscribers: Set<(request: ActiveHostModalRequest | null) => void>;
   latestContext: {
     contextEpoch: number;
     branch: ActiveBranchContextWire;
@@ -84,6 +94,8 @@ interface SharedWorkerEntry {
     principalCanWrite: boolean;
     onProposeMutation?: (proposal: PendingMutationProposal) => void;
     onNavigate?: (target: ExtensionNavigationTarget) => void;
+    onOpenHostModal?: HostSdkBridgeOptions["onOpenHostModal"];
+    onUpdateModelContext?: HostSdkBridgeOptions["onUpdateModelContext"];
   };
 }
 
@@ -122,6 +134,18 @@ function notifyCircuitListeners(rec: ExtensionCircuitRecord): void {
   }
 }
 
+function syncSharedModalSubscribers(entry: SharedWorkerEntry): void {
+  let assignedOwner = false;
+  for (const subscriber of Array.from(entry.modalSubscribers)) {
+    if (!assignedOwner) {
+      assignedOwner = true;
+      subscriber(entry.activeModalRequest);
+    } else {
+      subscriber(null);
+    }
+  }
+}
+
 function teardownSharedWorker(pluginId: string, expected?: SharedWorkerEntry): void {
   const entry = sharedWorkers.get(pluginId);
   if (!entry || (expected && entry !== expected)) {
@@ -132,6 +156,15 @@ function teardownSharedWorker(pluginId: string, expected?: SharedWorkerEntry): v
     return;
   }
   entry.disposed = true;
+  if (entry.activeModalRequest !== null) {
+    const pendingModal = entry.activeModalRequest;
+    entry.activeModalRequest = null;
+    syncSharedModalSubscribers(entry);
+    entry.modalSubscribers.clear();
+    pendingModal.resolve({ outcome: "dismissed" });
+  } else {
+    entry.modalSubscribers.clear();
+  }
   try {
     entry.tokenSync?.unregisterPort(entry.instanceId);
   } catch {
@@ -243,6 +276,8 @@ function ensureSharedWorker(
       principalCanWrite: props.principalCanWrite ?? false,
       onProposeMutation: props.onProposeMutation,
       onNavigate: props.onNavigate,
+      onOpenHostModal: props.onOpenHostModal,
+      onUpdateModelContext: props.onUpdateModelContext,
     };
     existing.bridge.updateContext({
       contextEpoch: existing.latestContext.contextEpoch,
@@ -280,6 +315,8 @@ function ensureSharedWorker(
     principalCanWrite: props.principalCanWrite ?? false,
     onProposeMutation: props.onProposeMutation,
     onNavigate: props.onNavigate,
+    onOpenHostModal: props.onOpenHostModal,
+    onUpdateModelContext: props.onUpdateModelContext,
   };
 
   let entryRef: SharedWorkerEntry | null = null;
@@ -289,6 +326,7 @@ function ensureSharedWorker(
     slot,
     instanceId,
     port: channel.port1,
+    tokenSync: props.tokenSync,
     principalCanWrite: latestContext.principalCanWrite,
     getContext: () => {
       const latest = entryRef?.latestContext ?? latestContext;
@@ -304,6 +342,46 @@ function ensureSharedWorker(
     },
     onNavigate: (target) => {
       (entryRef?.latestContext ?? latestContext).onNavigate?.(target);
+    },
+    onUpdateModelContext: (pluginId, modelContext) => {
+      (entryRef?.latestContext ?? latestContext).onUpdateModelContext?.(
+        pluginId,
+        modelContext,
+      );
+    },
+    onOpenHostModal: (descriptor) => {
+      const customOpenModal = (entryRef?.latestContext ?? latestContext)
+        .onOpenHostModal;
+      if (customOpenModal !== undefined) {
+        return customOpenModal(descriptor);
+      }
+      if (
+        !entryRef ||
+        entryRef.disposed ||
+        entryRef.modalSubscribers.size === 0
+      ) {
+        return Promise.resolve({ outcome: "dismissed" });
+      }
+      const targetEntry = entryRef;
+      return new Promise<HostModalResult>((resolve) => {
+        let settled = false;
+        const modalReq: ActiveHostModalRequest = {
+          descriptor,
+          resolve: (result) => {
+            if (settled) {
+              return;
+            }
+            settled = true;
+            if (targetEntry.activeModalRequest === modalReq) {
+              targetEntry.activeModalRequest = null;
+              syncSharedModalSubscribers(targetEntry);
+            }
+            resolve(result);
+          },
+        };
+        targetEntry.activeModalRequest = modalReq;
+        syncSharedModalSubscribers(targetEntry);
+      });
     },
     onRateLimitBreach: () => {
       if (entryRef) {
@@ -322,6 +400,8 @@ function ensureSharedWorker(
     tokenSync: props.tokenSync,
     refCount: 0,
     disposed: false,
+    activeModalRequest: null,
+    modalSubscribers: new Set(),
     latestContext,
   };
   entryRef = entry;
@@ -434,6 +514,8 @@ export function DeclarativeWorkerHost(
   const [stopped, setStopped] = React.useState<boolean>(() =>
     isExtensionStopped(plugin.id),
   );
+  const [modalRequest, setModalRequest] =
+    React.useState<ActiveHostModalRequest | null>(null);
   const [, bumpCircuitTick] = React.useState(0);
 
   const propsRef = React.useRef(props);
@@ -453,15 +535,24 @@ export function DeclarativeWorkerHost(
       return undefined;
     }
     const entry = ensureSharedWorker(propsRef.current);
+    const modalListener = (nextReq: ActiveHostModalRequest | null): void => {
+      setModalRequest(nextReq);
+    };
     if (entry) {
       entry.refCount += 1;
+      entry.modalSubscribers.add(modalListener);
+      syncSharedModalSubscribers(entry);
     }
     return () => {
+      setModalRequest(null);
       const current = sharedWorkers.get(plugin.id);
       if (current) {
+        current.modalSubscribers.delete(modalListener);
         current.refCount = Math.max(0, current.refCount - 1);
         if (current.refCount === 0) {
           teardownSharedWorker(plugin.id, current);
+        } else {
+          syncSharedModalSubscribers(current);
         }
       }
     };
@@ -491,6 +582,8 @@ export function DeclarativeWorkerHost(
         principalCanWrite: propsRef.current.principalCanWrite ?? false,
         onProposeMutation: propsRef.current.onProposeMutation,
         onNavigate: propsRef.current.onNavigate,
+        onOpenHostModal: propsRef.current.onOpenHostModal,
+        onUpdateModelContext: propsRef.current.onUpdateModelContext,
       };
       activeEntry.bridge.updateContext({
         contextEpoch: activeEntry.latestContext.contextEpoch,
@@ -613,6 +706,15 @@ export function DeclarativeWorkerHost(
     [plugin.id, slot.slot_id, contextEpoch, branch, targetEntity],
   );
 
+  const handleCloseModal = React.useCallback(() => {
+    const entry = sharedWorkers.get(plugin.id);
+    if (entry && entry.activeModalRequest !== null) {
+      entry.activeModalRequest = null;
+      syncSharedModalSubscribers(entry);
+    }
+    setModalRequest(null);
+  }, [plugin.id]);
+
   if (stopped) {
     const bannerMessage = formatExtensionStoppedBanner(plugin.id);
     if (fallback !== undefined) {
@@ -647,29 +749,42 @@ export function DeclarativeWorkerHost(
     );
   }
 
+  const modalNode =
+    modalRequest !== null ? (
+      <HostExtensionModal request={modalRequest} onClose={handleCloseModal} />
+    ) : null;
+
   if (!ast) {
     if (fallback !== undefined) {
-      return <>{fallback}</>;
+      return (
+        <>
+          {fallback}
+          {modalNode}
+        </>
+      );
     }
-    return null;
+    return modalNode;
   }
 
   return (
-    <div
-      className={
-        compact
-          ? "marrow-ext-slot marrow-ext-slot--compact"
-          : "marrow-ext-slot"
-      }
-      data-extension-slot={slot.slot_id}
-      data-extension-id={plugin.id}
-    >
-      <DeclarativeRenderer
-        ast={ast}
-        maxDepth={MAX_AST_DEPTH}
-        maxNodes={maxNodesForSlot}
-        onAction={handleAction}
-      />
-    </div>
+    <>
+      <div
+        className={
+          compact
+            ? "marrow-ext-slot marrow-ext-slot--compact"
+            : "marrow-ext-slot"
+        }
+        data-extension-slot={slot.slot_id}
+        data-extension-id={plugin.id}
+      >
+        <DeclarativeRenderer
+          ast={ast}
+          maxDepth={MAX_AST_DEPTH}
+          maxNodes={maxNodesForSlot}
+          onAction={handleAction}
+        />
+      </div>
+      {modalNode}
+    </>
   );
 }

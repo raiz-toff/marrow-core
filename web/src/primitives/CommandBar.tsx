@@ -31,6 +31,7 @@ export function CommandBar({
 }: CommandBarProps): React.JSX.Element | null {
   const titleId = React.useId();
   const inputId = React.useId();
+  const dialogRef = React.useRef<HTMLDialogElement | null>(null);
   const [query, setQuery] = React.useState("");
   const [activeIndex, setActiveIndex] = React.useState(0);
 
@@ -38,6 +39,30 @@ export function CommandBar({
     if (!open) {
       setQuery("");
       setActiveIndex(0);
+    }
+  }, [open]);
+
+  React.useLayoutEffect(() => {
+    if (!open) {
+      return;
+    }
+    const el = dialogRef.current;
+    if (!el) {
+      return;
+    }
+    if (!el.open) {
+      if (typeof el.showModal === "function") {
+        try {
+          el.showModal();
+        } catch {
+          el.setAttribute("open", "");
+        }
+      } else {
+        el.setAttribute("open", "");
+      }
+      if (!el.open) {
+        el.setAttribute("open", "");
+      }
     }
   }, [open]);
 
@@ -82,19 +107,30 @@ export function CommandBar({
       : Math.min(activeIndex, orderedFlat.length - 1);
 
   return (
-    <div className="marrow-command-backdrop" onClick={onClose}>
+    <dialog
+      ref={dialogRef}
+      className="marrow-command-dialog"
+      aria-labelledby={titleId}
+      tabIndex={-1}
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
+      onClick={(event) => {
+        if (event.target === dialogRef.current) {
+          onClose();
+        }
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.stopPropagation();
+          onClose();
+        }
+      }}
+    >
       <div
         className="marrow-command-bar"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
         onClick={(event) => event.stopPropagation()}
-        onKeyDown={(event) => {
-          if (event.key === "Escape") {
-            event.stopPropagation();
-            onClose();
-          }
-        }}
       >
         <h2 id={titleId} className="marrow-sr-only">
           Command palette
@@ -200,6 +236,6 @@ export function CommandBar({
           )}
         </div>
       </div>
-    </div>
+    </dialog>
   );
 }

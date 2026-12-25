@@ -1,13 +1,17 @@
 import React from "react";
 import "../styles/primitives.css";
 
-export interface SurfaceProps {
+export interface SurfaceProps
+  extends Omit<
+    React.HTMLAttributes<HTMLElement>,
+    "className" | "children" | "style"
+  > {
   as?: "section" | "div" | "aside" | "header" | "main";
   border?: "all" | "bottom" | "right" | "top" | "left" | "none";
   padded?: boolean;
   className?: string;
   children?: React.ReactNode;
-  "aria-label"?: string;
+  inert?: boolean;
 }
 
 export function Surface({
@@ -17,6 +21,8 @@ export function Surface({
   className,
   children,
   "aria-label": ariaLabel,
+  role,
+  ...rest
 }: SurfaceProps): React.JSX.Element {
   const classes = [
     "marrow-surface",
@@ -29,9 +35,10 @@ export function Surface({
 
   return (
     <Component
+      {...rest}
       className={classes}
       aria-label={ariaLabel}
-      role={Component === "div" && ariaLabel ? "region" : undefined}
+      role={role ?? (Component === "div" && ariaLabel ? "region" : undefined)}
     >
       {children}
     </Component>

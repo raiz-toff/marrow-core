@@ -109,6 +109,9 @@ func TestRunInitPlugin_WorkerAndWebviewVerifyPass(t *testing.T) {
 				t.Fatalf("read plugin.yaml: %v", err)
 			}
 			manifestStr := string(manifestRaw)
+			if !strings.Contains(manifestStr, "wasm: false") {
+				t.Fatalf("plugin.yaml missing wasm: false:\n%s", manifestStr)
+			}
 			if tc.tier == "worker" {
 				if !strings.Contains(manifestStr, `csp: "default-src 'none'; script-src 'self'; connect-src 'none'; worker-src 'none'"`) {
 					t.Fatalf("worker plugin.yaml missing script-src 'self' CSP:\n%s", manifestStr)
@@ -124,14 +127,17 @@ func TestRunInitPlugin_WorkerAndWebviewVerifyPass(t *testing.T) {
 					}
 				}
 			} else {
-				if !strings.Contains(manifestStr, `sandbox: "allow-scripts allow-forms"`) {
-					t.Fatalf("webview plugin.yaml missing sandbox allow-scripts allow-forms:\n%s", manifestStr)
+				if !strings.Contains(manifestStr, `sandbox: "allow-scripts"`) || strings.Contains(manifestStr, "allow-forms") {
+					t.Fatalf("webview plugin.yaml expected tightened sandbox allow-scripts:\n%s", manifestStr)
 				}
 				htmlRaw, err := os.ReadFile(filepath.Join(outDir, "ui", "index.html"))
 				if err != nil {
 					t.Fatalf("read ui/index.html: %v", err)
 				}
 				html := string(htmlRaw)
+				if strings.Contains(html, "'wasm-unsafe-eval'") {
+					t.Fatalf("webview ui/index.html must omit 'wasm-unsafe-eval' by default:\n%s", html)
+				}
 				readyIdx := strings.Index(html, `window.parent.postMessage({type:"marrow:ready",nonce},"*")`)
 				initIdx := strings.Index(html, `d.type!=="marrow:init"`)
 				if readyIdx < 0 || initIdx < 0 {

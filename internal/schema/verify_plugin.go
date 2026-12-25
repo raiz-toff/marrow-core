@@ -41,12 +41,13 @@ type PluginSlotLayout struct {
 	Resizable   bool `json:"resizable"`
 }
 
-// PluginCapabilities declares the operations, kinds, planes, and clipboard access requested by a UI Extension.
+// PluginCapabilities declares operations, kinds, planes, clipboard, and WASM access for a UI Extension.
 type PluginCapabilities struct {
 	Operations     []string `json:"operations,omitempty"`
 	SchemaKinds    []string `json:"schema_kinds,omitempty"`
 	Planes         []string `json:"planes,omitempty"`
 	ClipboardWrite bool     `json:"clipboard_write"`
+	Wasm           bool     `json:"wasm,omitempty" yaml:"wasm,omitempty"`
 }
 
 // PluginSlot describes a declared UI Extension mount slot.
@@ -69,6 +70,7 @@ type VerifiedPlugin struct {
 	BundleDigest          string              `json:"bundle_digest"`
 	Disabled              bool                `json:"disabled,omitempty"`
 	ClipboardWrite        bool                `json:"clipboard_write"`
+	Wasm                  bool                `json:"wasm,omitempty"`
 	RequestedCapabilities *PluginCapabilities `json:"requested_capabilities,omitempty"`
 	ConnectAllowlist      []string            `json:"connect_allowlist"`
 	Slots                 []PluginSlot        `json:"slots"`
@@ -110,6 +112,7 @@ type uiExtensionSpec struct {
 		SchemaKinds    []string `yaml:"schema_kinds"`
 		Planes         []string `yaml:"planes"`
 		ClipboardWrite bool     `yaml:"clipboard_write"`
+		Wasm           bool     `yaml:"wasm"`
 	} `yaml:"requested_capabilities"`
 	NetworkPolicy *struct {
 		ConnectAllowlist []string `yaml:"connect_allowlist"`
@@ -206,6 +209,7 @@ func verifyUIExtension(root, base string, ext *uiExtensionSpec) (VerifiedPlugin,
 	}
 	if ext.RequestedCapabilities != nil {
 		vp.ClipboardWrite = ext.RequestedCapabilities.ClipboardWrite
+		vp.Wasm = ext.RequestedCapabilities.Wasm
 	}
 	if ext.NetworkPolicy != nil && len(ext.NetworkPolicy.ConnectAllowlist) > 0 {
 		vp.ConnectAllowlist = append([]string(nil), ext.NetworkPolicy.ConnectAllowlist...)
@@ -245,6 +249,7 @@ func verifyUIExtension(root, base string, ext *uiExtensionSpec) (VerifiedPlugin,
 				SchemaKinds:    append([]string(nil), rc.SchemaKinds...),
 				Planes:         append([]string(nil), rc.Planes...),
 				ClipboardWrite: rc.ClipboardWrite,
+				Wasm:           rc.Wasm,
 			}
 		}
 		vp.AssetDigests = digests

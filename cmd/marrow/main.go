@@ -12,7 +12,10 @@ import (
 func main() {
 	args := os.Args[1:]
 	if len(args) >= 1 && args[0] == "serve" {
-		os.Exit(api.RunServeCLI(args[1:], os.Stdout, os.Stderr, mcp.NewHTTPHandler))
+		os.Exit(api.RunServeCLIWithActiveView(args[1:], os.Stdout, os.Stderr, mcp.NewHTTPHandlerWithActiveView))
+	}
+	if len(args) >= 1 && args[0] == "mcp" {
+		os.Exit(mcp.RunMCPCLI(args[1:], os.Stdin, os.Stdout, os.Stderr))
 	}
 	if len(args) >= 2 {
 		switch args[0] + " " + args[1] {
@@ -28,6 +31,8 @@ func main() {
 			os.Exit(cli.RunPluginVerify(args[2:], os.Stdout, os.Stderr))
 		case "repo check":
 			os.Exit(cli.RunRepoCheck(args[2:], os.Stdout, os.Stderr))
+		case "workspace sync":
+			os.Exit(cli.RunWorkspaceSync(args[2:], os.Stdout, os.Stderr))
 		}
 	}
 	fmt.Fprintln(os.Stderr, "usage:")
@@ -37,6 +42,8 @@ func main() {
 	fmt.Fprintln(os.Stderr, "  marrow pack test (--dsn <url> | --ephemeral-pg18) [--pubkeys <file>] [--json] <dir>")
 	fmt.Fprintln(os.Stderr, "  marrow plugin verify [--json] <path>")
 	fmt.Fprintln(os.Stderr, "  marrow repo check [--root <dir>] [--docs-root <dir>] [--json]")
-	fmt.Fprintln(os.Stderr, "  marrow serve --dsn <url> --paseto-key <file> [--addr 127.0.0.1:8080] [--pubkeys <file>] [--cursor-keys <file>] [--workspace <dir>] [--mcp-enable] [--outbox-enable] [--gc-interval 5m]")
+	fmt.Fprintln(os.Stderr, "  marrow workspace sync [--workspace <dir>] [--dsn <url>] [--pubkeys <file>] [--approve-capabilities] [--relock] [--check] [--lock-timeout 5s] [--json]")
+	fmt.Fprintln(os.Stderr, "  marrow serve --dsn <url> --paseto-key <file> [--addr 127.0.0.1:8080] [--pubkeys <file>] [--cursor-keys <file>] [--workspace <dir>] [--ui-dir <dir>] [--sync-ddl] [--mcp-enable] [--outbox-enable] [--gc-interval 5m]")
+	fmt.Fprintln(os.Stderr, "  marrow mcp --dsn <url> --paseto-key <file> [--token <paseto>] [--workspace <dir>] [--pubkeys <file>] [--cursor-keys <file>]")
 	os.Exit(2)
 }

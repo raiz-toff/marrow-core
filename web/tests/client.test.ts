@@ -5,7 +5,11 @@ import {
   createApiClient,
   hasBearerToken,
   onAuthInvalidated,
+  publishActiveUiContext,
   setBearerToken,
+  streamOutboxEvents,
+  type ActiveUiContextPayload,
+  type OutboxStreamEvent,
 } from "../src/api/client";
 import {
   MarrowApiError,
@@ -14,6 +18,10 @@ import {
   extractWitnessConflicts,
   formatApiError,
 } from "../src/api/errors";
+import {
+  MAIN_BRANCH_FALLBACK,
+  WorkbenchStore,
+} from "../src/shell/workbenchStore";
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -802,5 +810,341 @@ describe("client memory-only auth, normalization, pagination, and branch bounds"
     expect(formatApiError({ code: "UNAUTHENTICATED" })).toBe(
       "UNAUTHENTICATED: Request requires a valid PASETO Bearer token. Enter a Bearer token to continue.",
     );
+  });
+
+  it("publishes active UI context via PUT /v1/ui/context with Bearer auth, secret_ref masking, and AbortSignal support", async () => {
+    const capturedCalls: Array<{
+      url: string;
+      method: string;
+      authHeader: string | null;
+      rawBody: string;
+    }> = [];
+
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      const headers = new Headers(init?.headers);
+      if (init?.signal?.aborted) {
+        throw new DOMException("The operation was aborted.", "AbortError");
+      }
+      if (url.includes("slow=1") && init?.signal) {
+        return await new Promise<Response>((_resolve, reject) => {
+          init.signal?.addEventListener(
+            "abort",
+            () => {
+              reject(
+                new DOMException("The operation was aborted.", "AbortError"),
+              );
+            },
+            { once: true },
+          );
+        });
+      }
+      capturedCalls.push({
+        url,
+        method: init?.method ?? "GET",
+        authHeader: headers.get("Authorization"),
+        rawBody: typeof init?.body === "string" ? init.body : "",
+      });
+      return jsonResponse({ ok: true });
+    });
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(fetchMock);
+
+    const payload: ActiveUiContextPayload = {
+      branch_id: 42,
+      branch_name: "chg-rack-elev",
+      snapshot_id: "42@15",
+      route: "/@chg-rack-elev/entities/dcim.Device",
+      selected_kind_id: "dcim.Device",
+      selected_entity_ids: [
+        "01940b12-0000-7000-8000-000000000001",
+        "vault://prod/dc1/device-token",
+      ],
+      compare_branch_ref: "main",
+      filter_expr: "secret=sops://prod/secrets/bgp-key#12ab34",
+      plugin_model_context: {
+        "net.core.rack-elevation": {
+          focused_rack: "R12",
+          credential_hint: "k8s-secret://infra/netops/api-key",
+        },
+      },
+    };
+
+    // Without an active Bearer token, publishActiveUiContext is a clean no-op.
+    await publishActiveUiContext(payload);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    setBearerToken("v4.public.ctx_publish_tok");
+    await publishActiveUiContext(payload);
+
+    expect(capturedCalls).toHaveLength(1);
+    const call = capturedCalls[0]!;
+    expect(call.url).toBe("/v1/ui/context");
+    expect(call.url).not.toContain("ctx_publish_tok");
+    expect(call.method).toBe("PUT");
+    expect(call.authHeader).toBe("Bearer v4.public.ctx_publish_tok");
+
+    // Raw wire JSON must never leak unmasked secret_ref paths.
+    expect(call.rawBody).not.toContain("prod/dc1/device-token");
+    expect(call.rawBody).not.toContain("prod/secrets/bgp-key");
+    expect(call.rawBody).not.toContain("infra/netops/api-key");
+
+    const decoded = JSON.parse(call.rawBody) as Record<string, unknown>;
+    expect(decoded).toEqual({
+      branch_id: 42,
+      branch_name: "chg-rack-elev",
+      snapshot_id: "42@15",
+      route: "/@chg-rack-elev/entities/dcim.Device",
+      selected_kind_id: "dcim.Device",
+      selected_entity_ids: [
+        "01940b12-0000-7000-8000-000000000001",
+        "vault://\u2026/device-token",
+      ],
+      compare_branch_ref: "main",
+      filter_expr: "secret=sops://\u2026/bgp-key#12ab34",
+      plugin_model_context: {
+        "net.core.rack-elevation": {
+          focused_rack: "R12",
+          credential_hint: "k8s-secret://\u2026/api-key",
+        },
+      },
+    });
+
+    // Pre-aborted signal rejects with AbortError before hitting fetch.
+    const preAborted = new AbortController();
+    preAborted.abort();
+    await expect(
+      publishActiveUiContext(payload, { signal: preAborted.signal }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(capturedCalls).toHaveLength(1);
+
+    // In-flight AbortController cancellation rejects with AbortError.
+    const inFlightController = new AbortController();
+    const slowClient = createApiClient({
+      baseUrl: "https://marrow.example?slow=1&p=",
+      fetchImpl: fetchMock,
+    });
+    const pendingPublish = slowClient.publishActiveUiContext(payload, {
+      signal: inFlightController.signal,
+    });
+    inFlightController.abort();
+    await expect(pendingPublish).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it("streams multi-chunk SSE frames from /v1/outbox?stream=true without query-string tokens, handles non-SSE JSON no-ops, and tears down on abort", async () => {
+    setBearerToken("v4.public.sse_secret_tok");
+    const encoder = new TextEncoder();
+    const seenRequests: Array<{
+      url: string;
+      authHeader: string | null;
+      acceptHeader: string | null;
+    }> = [];
+
+    // 1. Multi-chunk SSE stream parsing (: connected, : keepalive, split frames, CRLF + LF).
+    const multiChunkFetch = vi.fn<typeof fetch>(async (input, init) => {
+      const headers = new Headers(init?.headers);
+      seenRequests.push({
+        url: String(input),
+        authHeader: headers.get("Authorization"),
+        acceptHeader: headers.get("Accept"),
+      });
+
+      const chunks = [
+        ": connected\n\n: keepalive\n\nid: 101\nevent: outbox\nda",
+        'ta: {"seq":101,"branch_id":42,"note":"vault://prod/core/leaf-key"}\n\n',
+        ": keepalive\r\n\r\nid: 102\r",
+        '\nevent: outbox\r\ndata: {"seq":102,"branch_id":0}\r\n\r\n',
+      ];
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (const piece of chunks) {
+            controller.enqueue(encoder.encode(piece));
+          }
+          controller.close();
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream; charset=utf-8" },
+      });
+    });
+
+    const apiSse = createApiClient({ fetchImpl: multiChunkFetch });
+    const receivedEvents: OutboxStreamEvent[] = [];
+    const ac1 = new AbortController();
+
+    await apiSse.streamOutboxEvents({
+      cursor: "cur_99",
+      signal: ac1.signal,
+      onEvent: (ev) => {
+        receivedEvents.push(ev);
+      },
+    });
+
+    expect(seenRequests).toHaveLength(1);
+    expect(seenRequests[0]?.url).toBe("/v1/outbox?stream=true&cursor=cur_99");
+    expect(seenRequests[0]?.url).not.toContain("sse_secret_tok");
+    expect(seenRequests[0]?.url).not.toContain("token=");
+    expect(seenRequests[0]?.authHeader).toBe("Bearer v4.public.sse_secret_tok");
+    expect(seenRequests[0]?.acceptHeader).toBe("text/event-stream");
+
+    expect(receivedEvents).toEqual([
+      {
+        id: "101",
+        event: "outbox",
+        data: {
+          seq: 101,
+          branch_id: 42,
+          note: "vault://\u2026/leaf-key",
+        },
+      },
+      {
+        id: "102",
+        event: "outbox",
+        data: {
+          seq: 102,
+          branch_id: 0,
+        },
+      },
+    ]);
+
+    // 2. Non-SSE JSON mock response cleanly returns without throwing or hanging.
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      jsonResponse({}),
+    );
+    const jsonEvents: OutboxStreamEvent[] = [];
+    const acJson = new AbortController();
+    await expect(
+      streamOutboxEvents({
+        signal: acJson.signal,
+        onEvent: (ev) => jsonEvents.push(ev),
+      }),
+    ).resolves.toBeUndefined();
+    expect(jsonEvents).toEqual([]);
+
+    // 3. Open SSE stream tears down immediately when AbortController.abort() fires.
+    let streamCanceled = false;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      const openStream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(
+            encoder.encode(
+              'id: 201\nevent: outbox\ndata: {"seq":201}\n\n: keepalive\n\n',
+            ),
+          );
+        },
+        cancel() {
+          streamCanceled = true;
+        },
+      });
+      return new Response(openStream, {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream" },
+      });
+    });
+
+    const liveEvents: OutboxStreamEvent[] = [];
+    const acLive = new AbortController();
+    const streamTask = streamOutboxEvents({
+      signal: acLive.signal,
+      onEvent: (ev) => {
+        liveEvents.push(ev);
+        acLive.abort();
+      },
+    });
+
+    await expect(streamTask).resolves.toBeUndefined();
+    expect(liveEvents).toEqual([
+      { id: "201", event: "outbox", data: { seq: 201 } },
+    ]);
+    expect(streamCanceled).toBe(true);
+  });
+
+  it("coalesces rapid j/k row stepping and pluginModelContext updates with a 350 ms trailing debounce and cancels pending publish on dispose", () => {
+    vi.useFakeTimers();
+    try {
+      const published: ActiveUiContextPayload[] = [];
+      const branch42 = {
+        ...MAIN_BRANCH_FALLBACK,
+        branch_id: 42,
+        name: "chg-leaf",
+        head_snapshot_seq: 8,
+        last_snapshot_seq: 8,
+        last_intended_seq: 8,
+        last_observed_seq: 8,
+        snapshot_id: "42@8",
+      };
+
+      const store = new WorkbenchStore({
+        syncHistory: false,
+        initialBranchId: 42,
+        initialBranches: [MAIN_BRANCH_FALLBACK, branch42],
+        onPublishActiveContext: (ctx) => {
+          published.push(ctx);
+        },
+      });
+
+      store.selectKind("dcim.Device");
+      expect(published).toHaveLength(0);
+
+      // Simulate 10 rapid j/k row steps + plugin model context + filter edits (< 350 ms apart).
+      for (let i = 0; i < 10; i += 1) {
+        vi.advanceTimersByTime(25);
+        store.reportSelectedEntityIds([`ent-row-${i}`]);
+      }
+
+      vi.advanceTimersByTime(50);
+      store.setPluginModelContext("net.core.topology", {
+        selected_node: "spine-02",
+        auth_ref: "env://prod/NETOPS_SECRET",
+      });
+
+      vi.advanceTimersByTime(50);
+      store.updateQueryTransient({
+        filter: "role:spine",
+        compare: "main",
+      });
+
+      // 349 ms after the final update: still coalescing, zero HTTP publishes fired.
+      vi.advanceTimersByTime(349);
+      expect(published).toHaveLength(0);
+
+      // At 350 ms after the final update: exactly one coalesced context payload fires.
+      vi.advanceTimersByTime(1);
+      expect(published).toHaveLength(1);
+      expect(published[0]).toEqual({
+        branch_id: 42,
+        branch_name: "chg-leaf",
+        snapshot_id: "42@8",
+        route:
+          "/@chg-leaf/entities/dcim.Device?compare=main&filter=role%3Aspine",
+        selected_kind_id: "dcim.Device",
+        selected_entity_ids: ["ent-row-9"],
+        compare_branch_ref: "main",
+        filter_expr: "role:spine",
+        plugin_model_context: {
+          "net.core.topology": {
+            selected_node: "spine-02",
+            auth_ref: "env://\u2026/NETOPS_SECRET",
+          },
+        },
+      });
+
+      expect(store.getSnapshot().pluginModelContext).toEqual({
+        "net.core.topology": {
+          selected_node: "spine-02",
+          auth_ref: "env://\u2026/NETOPS_SECRET",
+        },
+      });
+
+      // Trigger another update, then dispose before 350 ms; pending publish must cancel.
+      store.reportSelectedEntityIds(["ent-after-dispose"]);
+      vi.advanceTimersByTime(200);
+      store.dispose();
+      vi.advanceTimersByTime(500);
+      expect(published).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -23,17 +23,19 @@ import (
 
 // Config configures the HTTP transport Server.
 type Config struct {
-	Store          kernel.KernelStore
-	Verifier       *auth.Verifier
-	SecretFields   map[string][]string
-	FieldRules     map[string]map[string]ownership.FieldRule
-	AllowedOrigins []string
-	CursorKeys     []kernel.CursorKey
-	Overlay        *Overlay
-	MaxBodyBytes   int64
-	IngestMaxBytes int64
-	Logger         *slog.Logger
-	Now            func() time.Time
+	Store           kernel.KernelStore
+	Verifier        *auth.Verifier
+	SecretFields    map[string][]string
+	FieldRules      map[string]map[string]ownership.FieldRule
+	AllowedOrigins  []string
+	CursorKeys      []kernel.CursorKey
+	Overlay         *Overlay
+	Broadcaster     *OutboxBroadcaster
+	OutboxHeartbeat time.Duration
+	MaxBodyBytes    int64
+	IngestMaxBytes  int64
+	Logger          *slog.Logger
+	Now             func() time.Time
 }
 
 // Server serves Marrow Core branch-scoped HTTP API endpoints.
@@ -45,6 +47,9 @@ type Server struct {
 	allowedOrigins               map[string]struct{}
 	cursorKeys                   []kernel.CursorKey
 	overlay                      *Overlay
+	activeViews                  *activeViewRegistry
+	broadcaster                  *OutboxBroadcaster
+	outboxHeartbeat              time.Duration
 	maxBodyBytes, ingestMaxBytes int64
 	logger                       *slog.Logger
 	now                          func() time.Time
@@ -69,7 +74,8 @@ type (
 	}
 )
 
-func (w *statusWriter) WriteHeader(code int) { w.status = code; w.ResponseWriter.WriteHeader(code) }
+func (w *statusWriter) WriteHeader(code int)        { w.status = code; w.ResponseWriter.WriteHeader(code) }
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // NewServer validates configuration and registers all v1 HTTP routes.
 func NewServer(cfg Config) (*Server, error) {
@@ -101,7 +107,15 @@ func NewServer(cfg Config) (*Server, error) {
 			return nil, errors.New("mint ephemeral cursor key: " + err.Error())
 		}
 	}
-	s := &Server{store: cfg.Store, verifier: cfg.Verifier, secretFields: cfg.SecretFields, fieldRules: cfg.FieldRules, allowedOrigins: origins, cursorKeys: cursorKeys, overlay: cfg.Overlay, maxBodyBytes: cfg.MaxBodyBytes, ingestMaxBytes: cfg.IngestMaxBytes, logger: cfg.Logger, now: cfg.Now, mux: http.NewServeMux()}
+	broadcaster := cfg.Broadcaster
+	if broadcaster == nil {
+		broadcaster = NewOutboxBroadcaster()
+	}
+	outboxHB := cfg.OutboxHeartbeat
+	if outboxHB <= 0 {
+		outboxHB = defaultOutboxHeartbeat
+	}
+	s := &Server{store: cfg.Store, verifier: cfg.Verifier, secretFields: cfg.SecretFields, fieldRules: cfg.FieldRules, allowedOrigins: origins, cursorKeys: cursorKeys, overlay: cfg.Overlay, activeViews: newActiveViewRegistry(cfg.Now), broadcaster: broadcaster, outboxHeartbeat: outboxHB, maxBodyBytes: cfg.MaxBodyBytes, ingestMaxBytes: cfg.IngestMaxBytes, logger: cfg.Logger, now: cfg.Now, mux: http.NewServeMux()}
 	for p, fn := range map[string]http.HandlerFunc{
 		"GET /v1/kinds": s.handleListKinds,
 		"GET /v1/ui/bootstrap": func(w http.ResponseWriter, r *http.Request) {
@@ -110,6 +124,8 @@ func NewServer(cfg Config) (*Server, error) {
 			}
 			s.handleUIBootstrap(w, r)
 		},
+		"GET /v1/ui/context": s.handleGetActiveView, "PUT /v1/ui/context": s.handlePutActiveView,
+		"GET /v1/outbox":   s.handleOutbox,
 		"GET /v1/branches": s.handleListBranches, "POST /v1/branches": s.handleCreateBranch,
 		"GET /v1/branches/{id}": s.handleGetBranch, "POST /v1/branches/{id}/abort": s.handleAbortBranch,
 		"POST /v1/branches/{id}/mutations": s.handleBranchMutations, "GET /v1/branches/{id}/diff": s.handleBranchDiff,

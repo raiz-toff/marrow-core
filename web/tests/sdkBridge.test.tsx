@@ -1214,6 +1214,499 @@ describe("Slice 5C Protocol, Safeguards, TokenSyncService, HostSdkBridge, and Mu
 
       bridge.dispose();
     });
+
+    it("implements MCP Apps 2026-01-26 ui/initialize with --marrow-* tokens by default and --wb-* aliases for profile mcp-app", async () => {
+      const rootEl = document.createElement("div");
+      const tokenSync = new TokenSyncService(
+        {
+          color_scheme: "dark",
+          density: "compact",
+          tokens: { "--marrow-accent": "#38bdf8" },
+        },
+        rootEl,
+      );
+      const plugin = makePlugin();
+      const { hostPort, extPort } = createPairedMockPorts();
+
+      const bridge = new HostSdkBridge({
+        plugin,
+        slot: plugin.slots[0]!,
+        port: hostPort,
+        tokenSync,
+        context: {
+          contextEpoch: 4,
+          branch: makeBranchWire(),
+          targetEntity: {
+            entity_id: "rack-01",
+            slug: "R01",
+            schema_kind: "net.core.Rack",
+          },
+        },
+      });
+
+      // Default profile: canonical --marrow-* tokens only, no --wb-* aliases.
+      extPort.send({
+        jsonrpc: "2.0",
+        id: "init-default",
+        method: "ui/initialize",
+        params: {},
+      });
+      const defaultEnv = await extPort.waitForId("init-default");
+      expect(defaultEnv.error).toBeUndefined();
+      const defaultRes = defaultEnv.result as Record<string, unknown>;
+      expect(defaultRes.protocolVersion).toBe("2026-01-26");
+      expect(defaultRes.hostInfo).toEqual({
+        name: "marrow-workbench",
+        version: "1.0.0",
+      });
+      expect(defaultRes.context_epoch).toBe(4);
+      expect(defaultRes.color_scheme).toBe("dark");
+      expect(defaultRes.density).toBe("compact");
+      expect(
+        (defaultRes.design_tokens as Record<string, string>)["--marrow-accent"],
+      ).toBe("#38bdf8");
+      expect(defaultRes.wb_token_aliases).toBeUndefined();
+      expect(String(defaultRes.host_tokens_css)).toContain(
+        "--marrow-accent: #38bdf8;",
+      );
+      expect(String(defaultRes.host_tokens_css)).not.toContain("--wb-");
+
+      // MCP Apps profile: includes wb_token_aliases and --wb-* CSS declarations.
+      extPort.send({
+        jsonrpc: "2.0",
+        id: "init-mcp",
+        method: "ui/initialize",
+        params: { profile: "mcp-app" },
+      });
+      const mcpEnv = await extPort.waitForId("init-mcp");
+      expect(mcpEnv.error).toBeUndefined();
+      const mcpRes = mcpEnv.result as Record<string, unknown>;
+      expect(mcpRes.protocolVersion).toBe("2026-01-26");
+      const wbAliases = mcpRes.wb_token_aliases as Record<string, string>;
+      expect(wbAliases).toBeDefined();
+      expect(wbAliases["--wb-accent"]).toBe("#38bdf8");
+      expect(wbAliases["--wb-bg-surface"]).toBe("#18181b");
+      expect(String(mcpRes.host_tokens_css)).toContain(
+        "--marrow-accent: #38bdf8;",
+      );
+      expect(String(mcpRes.host_tokens_css)).toContain("--wb-accent: #38bdf8;");
+
+      // mimeType trigger also enables --wb-* aliases.
+      extPort.send({
+        jsonrpc: "2.0",
+        id: "init-mime",
+        method: "ui/initialize",
+        params: { mimeType: "text/html;profile=mcp-app" },
+      });
+      const mimeEnv = await extPort.waitForId("init-mime");
+      expect(
+        (mimeEnv.result as Record<string, unknown>).wb_token_aliases,
+      ).toBeDefined();
+
+      bridge.dispose();
+      tokenSync.dispose();
+    });
+
+    it("enforces <= 4 KiB UTF-8 payload cap and secret_ref masking on ui/update-model-context", async () => {
+      const plugin = makePlugin();
+      const { hostPort, extPort } = createPairedMockPorts();
+      const modelUpdates: Array<{
+        pluginId: string;
+        context: Record<string, unknown>;
+      }> = [];
+
+      const bridge = new HostSdkBridge({
+        plugin,
+        slot: plugin.slots[0]!,
+        port: hostPort,
+        context: { contextEpoch: 1, branch: makeBranchWire() },
+        onUpdateModelContext: (pluginId, context) => {
+          modelUpdates.push({ pluginId, context });
+        },
+      });
+
+      // Wrapped { context: { ... } } with secret_ref URI is accepted and masked.
+      extPort.send({
+        jsonrpc: "2.0",
+        id: "ctx-wrapped",
+        method: "ui/update-model-context",
+        params: {
+          context: {
+            selected_ru: 42,
+            bmc_secret: "vault://kv/prod/dc1/bmc_admin#k1",
+          },
+        },
+      });
+      const wrappedEnv = await extPort.waitForId("ctx-wrapped");
+      expect(wrappedEnv.result).toEqual({ ok: true });
+      expect(modelUpdates).toHaveLength(1);
+      expect(modelUpdates[0]?.pluginId).toBe("net.core.rack-elevation");
+      expect(modelUpdates[0]?.context).toEqual({
+        selected_ru: 42,
+        bmc_secret: "vault://…/bmc_admin",
+      });
+      expect(JSON.stringify(modelUpdates[0]?.context)).not.toContain(
+        "kv/prod/dc1",
+      );
+
+      // Flat plain record is also accepted and masked.
+      extPort.send({
+        jsonrpc: "2.0",
+        id: "ctx-flat",
+        method: "ui/update-model-context",
+        params: {
+          active_tab: "power",
+          pdu_secret: "vault://kv/prod/pdu_key",
+        },
+      });
+      const flatEnv = await extPort.waitForId("ctx-flat");
+      expect(flatEnv.result).toEqual({ ok: true });
+      expect(modelUpdates).toHaveLength(2);
+      expect(modelUpdates[1]?.context).toEqual({
+        active_tab: "power",
+        pdu_secret: "vault://…/pdu_key",
+      });
+
+      // Payload > 4096 UTF-8 bytes is rejected with -32602 INVALID_PARAMS.
+      extPort.send({
+        jsonrpc: "2.0",
+        id: "ctx-oversized",
+        method: "ui/update-model-context",
+        params: {
+          context: {
+            dump: "x".repeat(4097),
+          },
+        },
+      });
+      const oversizedEnv = await extPort.waitForId("ctx-oversized");
+      expect((oversizedEnv.error as { code?: number })?.code).toBe(-32602);
+      expect(
+        (oversizedEnv.error as { data?: { code?: string } })?.data?.code,
+      ).toBe("INVALID_PARAMS");
+      expect(modelUpdates).toHaveLength(2);
+
+      bridge.dispose();
+    });
+
+    it("dispatches marrow:forwarded-shortcut on allowlisted ui/forwardShortcut chords and rejects arbitrary keys with -32602", async () => {
+      const plugin = makePlugin();
+      const { hostPort, extPort } = createPairedMockPorts();
+      const callbackChords: string[] = [];
+      const windowEvents: string[] = [];
+
+      const onWindowShortcut = (event: Event): void => {
+        const detail = (event as CustomEvent<{ shortcut?: string }>).detail;
+        if (detail?.shortcut) {
+          windowEvents.push(detail.shortcut);
+        }
+      };
+      window.addEventListener("marrow:forwarded-shortcut", onWindowShortcut);
+
+      const bridge = new HostSdkBridge({
+        plugin,
+        slot: plugin.slots[0]!,
+        port: hostPort,
+        context: { contextEpoch: 1, branch: makeBranchWire() },
+        onForwardShortcut: (shortcut) => callbackChords.push(shortcut),
+      });
+
+      try {
+        extPort.send({
+          jsonrpc: "2.0",
+          id: "sc-1",
+          method: "ui/forwardShortcut",
+          params: { shortcut: "Mod+K" },
+        });
+        const ok1 = await extPort.waitForId("sc-1");
+        expect(ok1.result).toEqual({ forwarded: true });
+
+        extPort.send({
+          jsonrpc: "2.0",
+          id: "sc-2",
+          method: "ui.forwardShortcut",
+          params: { shortcut: "Mod+Shift+D" },
+        });
+        const ok2 = await extPort.waitForId("sc-2");
+        expect(ok2.result).toEqual({ forwarded: true });
+
+        expect(callbackChords).toEqual(["Mod+K", "Mod+Shift+D"]);
+        expect(windowEvents).toEqual(["Mod+K", "Mod+Shift+D"]);
+
+        for (const [idx, badShortcut] of ["Mod+W", "Ctrl+C", "a"].entries()) {
+          const reqId = `sc-bad-${idx}`;
+          extPort.send({
+            jsonrpc: "2.0",
+            id: reqId,
+            method: "ui/forwardShortcut",
+            params: { shortcut: badShortcut },
+          });
+          const badEnv = await extPort.waitForId(reqId);
+          expect((badEnv.error as { code?: number })?.code).toBe(-32602);
+          expect(
+            (badEnv.error as { data?: { code?: string } })?.data?.code,
+          ).toBe("INVALID_SHORTCUT");
+        }
+
+        expect(callbackChords).toEqual(["Mod+K", "Mod+Shift+D"]);
+        expect(windowEvents).toEqual(["Mod+K", "Mod+Shift+D"]);
+      } finally {
+        window.removeEventListener(
+          "marrow:forwarded-shortcut",
+          onWindowShortcut,
+        );
+        bridge.dispose();
+      }
+    });
+
+    it("delegates workbench/queryState to snapshot-pinned entities or drift queries and enforces workbench/proposeDiff main block + host MutationProposalSheet", async () => {
+      const plugin = makePlugin();
+      const slot = plugin.slots[0]!;
+
+      const listEntitiesMock = vi.fn(
+        async (): Promise<EntityListPage> => ({
+          snapshot_id: "42@7",
+          snapshot_seq: 7,
+          items: [
+            {
+              branch_id: 42,
+              snapshot_id: "42@7",
+              kind_id: "net.core.Rack",
+              entity_id: "rack-42",
+              intended: {
+                code: "R42",
+                secret_token: "vault://kv/prod/rack42_secret",
+              },
+              observed: { code: "R42" },
+              untrusted_observed: false,
+              untrusted_redacted: false,
+            },
+          ],
+          next_cursor: null,
+          truncated: false,
+          scanned_rows: 1,
+        }),
+      );
+
+      const listDriftMock = vi.fn(
+        async (): Promise<DriftListPage> => ({
+          branch_id: 42,
+          truncated: false,
+          items: [
+            {
+              drift_id: "drf-42",
+              branch_id: 42,
+              entity_id: "rack-42",
+              kind_id: "net.core.Rack",
+              field_name: "code",
+              intended_value: "R42",
+              observed_value: "R42-OLD",
+              intended_snapshot_id: "42@7",
+              observed_snapshot_id: "42@7",
+              status: "open",
+              severity: "warn",
+              detected_snap_seq: 7,
+              untrusted_observed: true,
+              untrusted_redacted: false,
+            },
+          ],
+        }),
+      );
+
+      const getEntityMock = vi.fn(
+        async (): Promise<EntityRecord> => ({
+          branch_id: 42,
+          snapshot_id: "42@7",
+          kind_id: "net.core.Rack",
+          entity_id: "rack-42",
+          intended: { height_u: 42 },
+          observed: { height_u: 42 },
+          untrusted_observed: false,
+          untrusted_redacted: false,
+        }),
+      );
+
+      // 1. workbench/queryState (entities via kind_id + drift via resource: "drift")
+      const pairOpen = createPairedMockPorts();
+      let capturedProposal: PendingMutationProposal | null = null;
+      const bridgeOpen = new HostSdkBridge({
+        plugin,
+        slot,
+        port: pairOpen.hostPort,
+        context: {
+          contextEpoch: 5,
+          branch: makeBranchWire(),
+        },
+        apiClient: {
+          listEntities: listEntitiesMock as never,
+          listDrift: listDriftMock as never,
+          getEntity: getEntityMock as never,
+        },
+        onRequestMutationConfirm: (proposal) => {
+          capturedProposal = proposal;
+        },
+      });
+
+      pairOpen.extPort.send({
+        jsonrpc: "2.0",
+        id: "wb-q-ent",
+        method: "workbench/queryState",
+        params: { kind_id: "net.core.Rack", limit: 25 },
+      });
+      const entEnv = await pairOpen.extPort.waitForId("wb-q-ent");
+      expect(entEnv.error).toBeUndefined();
+      expect(listEntitiesMock).toHaveBeenCalledWith(
+        42,
+        expect.objectContaining({
+          kind: "net.core.Rack",
+          limit: 25,
+          snapshotSeq: 7,
+        }),
+      );
+      expect(JSON.stringify(entEnv.result)).toContain("vault://…/rack42_secret");
+      expect(JSON.stringify(entEnv.result)).not.toContain("kv/prod");
+
+      pairOpen.extPort.send({
+        jsonrpc: "2.0",
+        id: "wb-q-drift",
+        method: "workbench/queryState",
+        params: { resource: "drift", kind_id: "net.core.Rack", limit: 10 },
+      });
+      const driftEnv = await pairOpen.extPort.waitForId("wb-q-drift");
+      expect(driftEnv.error).toBeUndefined();
+      expect(listDriftMock).toHaveBeenCalledWith(42);
+      expect(
+        (driftEnv.result as { items: unknown[] }).items,
+      ).toHaveLength(1);
+
+      // 2. workbench/proposeDiff on main (branch_id === 0) rejects with DIRECT_MAIN_WRITE_FORBIDDEN
+      const pairMain = createPairedMockPorts();
+      const onMainConfirm = vi.fn();
+      const bridgeMain = new HostSdkBridge({
+        plugin,
+        slot,
+        port: pairMain.hostPort,
+        context: {
+          contextEpoch: 2,
+          branch: makeBranchWire({
+            branch_id: 0,
+            branch_name: "main",
+            snapshot_id: "0@5",
+            mode: "read_only",
+          }),
+        },
+        onRequestMutationConfirm: onMainConfirm,
+      });
+
+      pairMain.extPort.send({
+        jsonrpc: "2.0",
+        id: "wb-prop-main",
+        method: "workbench/proposeDiff",
+        params: {
+          expected_context_epoch: 2,
+          expected_branch_id: 0,
+          idempotency_key: "idem-wb-main",
+          ops: [
+            {
+              op: "update",
+              kind_id: "net.core.Rack",
+              entity_id: "rack-42",
+              fields: { height_u: 48 },
+            },
+          ],
+        },
+      });
+      const mainDiffEnv = await pairMain.extPort.waitForId("wb-prop-main");
+      expect(onMainConfirm).not.toHaveBeenCalled();
+      expect(
+        (mainDiffEnv.error as { data?: { code?: string } })?.data?.code,
+      ).toBe("DIRECT_MAIN_WRITE_FORBIDDEN");
+      bridgeMain.dispose();
+
+      // 3. workbench/proposeDiff on open branch 42 opens host MutationProposalSheet and commits on operator confirm
+      pairOpen.extPort.send({
+        jsonrpc: "2.0",
+        id: "wb-prop-open",
+        method: "workbench/proposeDiff",
+        params: {
+          expected_context_epoch: 5,
+          expected_branch_id: 42,
+          idempotency_key: "idem-wb-42",
+          rationale: "Upgrade rack height to 48U",
+          ops: [
+            {
+              op: "update",
+              kind_id: "net.core.Rack",
+              entity_id: "rack-42",
+              fields: { height_u: 48 },
+            },
+          ],
+        },
+      });
+
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 10);
+      });
+      expect(capturedProposal).not.toBeNull();
+
+      const sheetHost = document.createElement("div");
+      document.body.appendChild(sheetHost);
+      const sheetRoot = createRoot(sheetHost);
+      const receipt: CommitMutationResponse = {
+        branch_id: 42,
+        snapshot_seq: 8,
+        snapshot_id: "42@8",
+        provenance_id: "prov-wb-42",
+      };
+      const commitMock = vi.fn(async () => receipt);
+
+      await act(async () => {
+        sheetRoot.render(
+          <MutationProposalSheet
+            proposal={capturedProposal}
+            currentBranch={{
+              branch_id: 42,
+              name: "b/rack-plan",
+              snapshot_id: "42@7",
+            }}
+            currentContextEpoch={5}
+            onClose={() => undefined}
+            commitMutationsImpl={commitMock as never}
+          />,
+        );
+      });
+
+      expect(document.body.textContent).toContain(
+        "Confirm UI Extension Mutation",
+      );
+      expect(document.body.textContent).toContain(
+        "Requested by net.core.rack-elevation@1.4.0",
+      );
+
+      const confirmBtn = Array.from(
+        document.body.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((b) => b.textContent?.includes("Confirm & Stage Mutation"));
+      expect(confirmBtn?.disabled).toBe(false);
+
+      await act(async () => {
+        confirmBtn?.click();
+      });
+
+      const openDiffEnv = await pairOpen.extPort.waitForId("wb-prop-open");
+      expect(openDiffEnv.error).toBeUndefined();
+      expect(openDiffEnv.result).toEqual({
+        committed: true,
+        branch_id: 42,
+        snapshot_seq: 8,
+        snapshot_id: "42@8",
+        provenance_id: "prov-wb-42",
+        context_epoch: 5,
+      });
+
+      await act(async () => {
+        sheetRoot.unmount();
+      });
+      bridgeOpen.dispose();
+    });
   });
 
   describe("MutationProposalSheet double CONTEXT_CHANGED guard and WCAG 2.1 AA axe-core audit", () => {

@@ -40,6 +40,7 @@ ui_extensions:
       schema_kinds: ["net.core.Rack", "net.core.RackUnitAllocation", "net.core.Device"]
       planes: ["intended", "observed"]
       clipboard_write: false            # opt-in + transient user gesture only
+      wasm: false                       # opt-in -> adds 'wasm-unsafe-eval' to script-src
     network_policy:
       connect_allowlist: []             # empty default -> CSP connect-src 'none'
 ```
@@ -61,23 +62,27 @@ Blocks `fetch()`/`XMLHttpRequest`/`WebSocket` carrying host session cookies. Zer
 | Profile | Origin Topology | `sandbox` Attribute | Capabilities & Trade-offs |
 | :--- | :--- | :--- | :--- |
 | **Profile 1 (Recommended Production)** | **Distinct registrable eTLD+1** (e.g., host `marrow.corp.internal`, extension `ext-<digest12>.marrow-sandbox.net`). Host cookies MUST omit `Domain=`. | `sandbox="allow-scripts allow-forms allow-same-origin"` *(safe ONLY when eTLD+1 differs from host)* | Full ES modules, relative WASM, isolated `localStorage`/`IndexedDB`, cross-browser OOPIF isolation. Requires 1 extra sandbox hostname. |
-| **Profile 2 (Zero-Config Single-IP Fallback)** | Same hostname; opaque `null` origin. Single-file HTML/inline JS or `blob:` via `srcdoc`. | `sandbox="allow-scripts allow-forms"` *(NEVER combine `allow-same-origin` with host origin)* | Zero extra DNS/TLS for Day-1 local installs. `localStorage`/`IndexedDB`/Cache API throw `SecurityError`; relative module imports unavailable. |
+| **Profile 2 (Zero-Config Single-IP Fallback)** | Same hostname; opaque `null` origin. Single-file HTML/inline JS or `blob:` via `srcdoc`. | `sandbox="allow-scripts"` with `referrerpolicy="no-referrer"` *(NEVER combine `allow-same-origin` with host origin)* | Zero extra DNS/TLS for Day-1 local installs. `localStorage`/`IndexedDB`/Cache API throw `SecurityError`; relative module imports unavailable. |
 
 ### Tier B CSP Split: Profile 1 HTTP Header vs. Profile 2 `srcdoc` `<meta>` Policy
 
-**Profile 1 (Distinct eTLD+1 Origin — HTTP Response Headers):**
+**Profile 1 (Distinct eTLD+1 Origin — Default `wasm: false` HTTP Response Headers):**
 ```http
-Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data: blob:; worker-src 'self' blob:; child-src blob:; connect-src 'none'; frame-ancestors https://marrow.corp.internal; base-uri 'none'; form-action 'none'
+Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data: blob:; worker-src 'self' blob:; child-src blob:; connect-src 'none'; frame-ancestors https://marrow.corp.internal; base-uri 'none'; form-action 'none'
 X-Content-Type-Options: nosniff
 Cross-Origin-Resource-Policy: cross-origin
 ```
 
-**Profile 2 (Opaque `null` Origin `srcdoc` — Host-Injected `<meta>` Policy):**
+**Profile 2 (Opaque `null` Origin `srcdoc` — Default `wasm: false` Host-Injected `<meta>` Policy):**
 Under a `null` origin, `'self'` never matches inline scripts, `data:`, or `blob:` URLs.
 Omitting `worker-src` falls back to `default-src 'none'`. The host injects:
 ```html
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-<CSPRNG>' blob: 'wasm-unsafe-eval'; style-src 'unsafe-inline' blob:; img-src data: blob:; font-src data: blob:; worker-src blob:; child-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-<CSPRNG>' blob:; style-src 'unsafe-inline' blob:; img-src data: blob:; font-src data: blob:; worker-src blob:; child-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
 ```
+
+**Capability-Gated Plugin WASM CSP (`requested_capabilities.wasm`):**
+- The host omits `'wasm-unsafe-eval'` from `script-src` by default when `requested_capabilities.wasm` is `false`.
+- Setting `requested_capabilities.wasm: true` appends `'wasm-unsafe-eval'` to `script-src` and keeps `connect-src 'none'`.
 
 **Profile 2 Dynamic `import()`, Assets, Fonts & Inner Web Workers:**
 - **Option A (Default Single-File Bundle):** Inline JS chunks (`vite-plugin-singlefile` / `esbuild --bundle`), `data:` fonts/images, and Blob-inlined inner Workers (`new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })))`, inheriting `null` origin + `connect-src 'none'`).
@@ -158,3 +163,26 @@ interface TypedArraysSubgraphChunk {
 
 ## 6. Design-Token Sync Contract
 Host pushes `--marrow-bg-canvas`, `--marrow-bg-surface`, `--marrow-fg-primary`, `--marrow-fg-muted`, `--marrow-border-default`, `--marrow-accent`, `--marrow-status-ok`, `--marrow-status-drift`, `--marrow-status-error`, `--marrow-font-sans`, `--marrow-font-mono`, `--marrow-radius-sm`, `--marrow-radius-md`, and `color_scheme: "light" | "dark"` at handshake and on `events.themeChanged`. Zero-dependency `@marrow/ui-sdk` (~4 KiB) applies them to `:root`.
+
+---
+
+## 7. MCP Apps (`2026-01-26`) Compatibility Surface & `ViewportMount` Cliff
+
+### MCP Apps (`2026-01-26`) Bridge Surface
+`HostSdkBridge` exposes the MCP Apps (`2026-01-26`) JSON-RPC surface for `text/html;profile=mcp-app` guest bundles.
+The host injects read-only `--wb-*` CSS aliases strictly inside `text/html;profile=mcp-app` frames.
+Native Marrow views and `marrow.ui.sdk/v1` bundles use `--marrow-*` tokens directly.
+
+| Method | `HostSdkBridge` Contract |
+| :--- | :--- |
+| `ui/initialize` | Returns protocol version, `ActiveBranchContext`, granted capabilities, and theme tokens. |
+| `ui/update-model-context` | Publishes bounded guest model context for the active `context_epoch`. |
+| `ui/forwardShortcut` | Forwards allowlisted keys (`Mod+K`, `Mod+P`, `Mod+Shift+D`, `F6`, `Shift+F6`, `Escape`) to `KeyboardRouter`. |
+| `workbench/queryState` | Returns read-only active Branch, snapshot, and target Entity state. |
+| `workbench/proposeDiff` | Submits Branch-scoped mutation ops to the mandatory native host diff confirmation sheet. |
+
+### Imperative `ViewportMount` & `CanvasDataGrid` Cliff
+- **DOM Table Limit (`<= 400` cells):** Host views render `<HairlineTable>` when `rowCount * colCount <= 400`.
+- **Canvas Cliff (`> 400` cells):** `shouldUseCanvasDataGrid(rows, cols)` switches views to `<CanvasDataGrid>` via `ViewportMount<T>`.
+- **ARIA Grid Pool:** `CanvasDataGrid` paints a DPR-scaled `<canvas>` and pools at most `30` synchronized `role="grid"` rows.
+- **Topology Tiers:** `resolveTopologyRenderTier(nodes)` selects `svg` (`<= 400`), `canvas2d` (`401-4,000`), or `webgpu` (`> 4,000`).

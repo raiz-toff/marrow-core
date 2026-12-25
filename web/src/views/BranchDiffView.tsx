@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Button,
   HairlineTable,
@@ -42,11 +42,20 @@ import type {
 } from "../api/types";
 import {
   IframeSandboxHost,
+  TokenSyncService,
   resolveTierBSlotMounts,
   type ActiveBranchContextWire,
   type PendingMutationProposal,
-  type TokenSyncService,
 } from "../extensions";
+import {
+  handleTablistArrowKey,
+  isEditableElement,
+} from "../shell/KeyboardRouter";
+import {
+  CanvasDataGrid,
+  type CanvasGridColumn,
+} from "../viewport/CanvasDataGrid";
+import { shouldUseCanvasDataGrid } from "../viewport/viewportMount";
 
 export interface BranchDiffViewProps {
   branch: BranchRecord;
@@ -70,6 +79,8 @@ export interface BranchDiffViewProps {
 }
 
 const UTF8_ENCODER = new TextEncoder();
+const DIFF_GRID_COLUMN_COUNT = 4;
+const DIFF_CHORD_TIMEOUT_MS = 800;
 
 export function clampCheckSummaryBytes(raw: string, maxBytes = 256): string {
   const masked = maskSecretsInText(raw);
@@ -117,6 +128,13 @@ function formatDiffScalar(value: unknown): string {
   } catch {
     return maskSecretsInText(String(value));
   }
+}
+
+function formatDiffTextValue(value: unknown): string {
+  if (isSecretRefUri(value)) {
+    return maskSecretUri(value);
+  }
+  return formatDiffScalar(value);
 }
 
 function renderDiffValueNode(value: unknown): React.ReactNode {
@@ -176,10 +194,99 @@ export function BranchDiffView({
   );
   const [proposal, setProposal] = useState<ProposalRecord | null>(null);
   const [checks, setChecks] = useState<ReadonlyArray<ExternalCheckRecord>>([]);
+  const [selectedDiffRowIdx, setSelectedDiffRowIdx] = useState<number>(0);
 
   const isMainBranch = branch.branch_id === 0;
   const isAgentPrincipal = principal?.principal_type === "agent";
   const isBranchOpen = branch.status === "open" || branch.status === "conflict_requires_rebase";
+  const diffRowCount = isMainBranch ? 0 : (diffReport?.mutations.length ?? 0);
+
+  const resolvedTokenSync = useMemo<TokenSyncService>(
+    () => tokenSync ?? new TokenSyncService(),
+    [tokenSync],
+  );
+
+  const stepDiffRow = useCallback(
+    (direction: 1 | -1): void => {
+      setSelectedDiffRowIdx((prev) => {
+        if (diffRowCount <= 0) {
+          return 0;
+        }
+        const current = Math.min(Math.max(0, prev), diffRowCount - 1);
+        return Math.min(Math.max(0, current + direction), diffRowCount - 1);
+      });
+    },
+    [diffRowCount],
+  );
+
+  useEffect(() => {
+    if (diffRowCount <= 0) {
+      return;
+    }
+
+    let armedBracket: "[" | "]" | null = null;
+    let chordTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const clearBracketChord = (): void => {
+      armedBracket = null;
+      if (chordTimer !== null) {
+        clearTimeout(chordTimer);
+        chordTimer = null;
+      }
+    };
+
+    const armBracketChord = (bracket: "[" | "]"): void => {
+      clearBracketChord();
+      armedBracket = bracket;
+      chordTimer = setTimeout(() => {
+        armedBracket = null;
+        chordTimer = null;
+      }, DIFF_CHORD_TIMEOUT_MS);
+    };
+
+    const handleWindowKeyDown = (event: KeyboardEvent): void => {
+      const activeEl =
+        typeof document !== "undefined" ? document.activeElement : null;
+      if (
+        isEditableElement(event.target) ||
+        isEditableElement(activeEl) ||
+        activeEl?.closest('[aria-modal="true"]') !== null
+      ) {
+        clearBracketChord();
+        return;
+      }
+      if (event.metaKey || event.ctrlKey || event.altKey) {
+        clearBracketChord();
+        return;
+      }
+
+      if (armedBracket !== null) {
+        const prefix = armedBracket;
+        clearBracketChord();
+        if (event.key.toLowerCase() === "c" && !event.shiftKey) {
+          event.preventDefault();
+          stepDiffRow(prefix === "]" ? 1 : -1);
+          return;
+        }
+        if (event.key === "]" || event.key === "[") {
+          event.preventDefault();
+          armBracketChord(event.key);
+        }
+        return;
+      }
+
+      if (event.key === "]" || event.key === "[") {
+        event.preventDefault();
+        armBracketChord(event.key);
+      }
+    };
+
+    window.addEventListener("keydown", handleWindowKeyDown);
+    return () => {
+      clearBracketChord();
+      window.removeEventListener("keydown", handleWindowKeyDown);
+    };
+  }, [diffRowCount, stepDiffRow]);
 
   useEffect(() => {
     if (isMainBranch) {
@@ -205,6 +312,7 @@ export function BranchDiffView({
           return;
         }
         setDiffReport(diffRes);
+        setSelectedDiffRowIdx(0);
         setMergeReport(mergeRes);
         setProposal(proposalRes);
 
@@ -462,6 +570,13 @@ export function BranchDiffView({
     [],
   );
 
+  const entityDiffRows = diffReport?.mutations ?? [];
+  const clampedDiffRowIdx =
+    entityDiffRows.length === 0
+      ? 0
+      : Math.min(Math.max(0, selectedDiffRowIdx), entityDiffRows.length - 1);
+  const activeDiffRow = entityDiffRows[clampedDiffRowIdx] ?? null;
+
   const mutationColumns = useMemo<
     ReadonlyArray<HairlineColumn<DiffMutationItem>>
   >(
@@ -471,7 +586,10 @@ export function BranchDiffView({
         header: "Operation",
         mono: true,
         render: (row) => (
-          <span className="marrow-inline-chips">
+          <span
+            className="marrow-inline-chips"
+            data-diff-active={row === activeDiffRow ? "true" : undefined}
+          >
             <span className="marrow-mono">{row.op}</span>
             <PlaneChip
               plane={row.plane === "observed" ? "observed" : "intended"}
@@ -515,6 +633,53 @@ export function BranchDiffView({
               ))}
             </div>
           );
+        },
+      },
+    ],
+    [activeDiffRow],
+  );
+
+  const canvasMutationColumns = useMemo<
+    ReadonlyArray<CanvasGridColumn<DiffMutationItem>>
+  >(
+    () => [
+      {
+        id: "op",
+        header: "Operation",
+        widthPx: 180,
+        mono: true,
+        getValue: (row) =>
+          `${row.op} (${row.plane === "observed" ? "observed" : "intended"})`,
+      },
+      {
+        id: "kind_id",
+        header: "Schema Kind",
+        widthPx: 200,
+        mono: true,
+        getValue: (row) => row.kind_id,
+      },
+      {
+        id: "entity_id",
+        header: "Entity ID",
+        widthPx: 240,
+        mono: true,
+        getValue: (row) => row.entity_id,
+      },
+      {
+        id: "changes",
+        header: "Before vs After",
+        mono: true,
+        getValue: (row) => {
+          const fields = collectChangedFields(row);
+          if (fields.length === 0) {
+            return row.op;
+          }
+          return fields
+            .map(
+              (fieldName) =>
+                `${fieldName}: ${formatDiffTextValue(row.before?.[fieldName])} -> ${formatDiffTextValue(row.after?.[fieldName])}`,
+            )
+            .join("; ");
         },
       },
     ],
@@ -687,7 +852,11 @@ export function BranchDiffView({
     );
   }
 
-  const mutations = diffReport?.mutations ?? [];
+  const mutations = entityDiffRows;
+  const useCanvasDiffGrid = shouldUseCanvasDataGrid(
+    entityDiffRows.length,
+    DIFF_GRID_COLUMN_COUNT,
+  );
   const conflicts = mergeReport?.conflicts ?? [];
   const traceADeltas = Array.from(
     new Set([
@@ -831,19 +1000,56 @@ export function BranchDiffView({
         }
       />
 
-      <HairlineTable
-        caption={`Changed Entities on Branch ${branch.name} (${mutations.length} Mutations)`}
-        columns={mutationColumns}
-        rows={mutations}
-        getRowKey={(row) =>
-          `${row.op}-${row.plane ?? "intended"}-${row.kind_id}-${row.entity_id}`
-        }
-        emptyMessage={
-          loading
-            ? "Loading Branch diff against main."
-            : `No Entity Mutations exist on ${branch.name} relative to main.`
-        }
-      />
+      {useCanvasDiffGrid ? (
+        <section
+          aria-label={`Changed Entities on Branch ${branch.name}`}
+          data-diff-grid-mode="canvas"
+        >
+          <div className="marrow-section-header">
+            <h3 className="marrow-section-title">
+              Changed Entities on Branch {branch.name} ({entityDiffRows.length}{" "}
+              Mutations)
+            </h3>
+            <span className="marrow-muted-meta">
+              Change {clampedDiffRowIdx + 1} of {entityDiffRows.length}
+            </span>
+          </div>
+          <CanvasDataGrid
+            ariaLabel={`Changed Entities on Branch ${branch.name} (${entityDiffRows.length} Mutations)`}
+            tokens={resolvedTokenSync}
+            columns={canvasMutationColumns}
+            rows={entityDiffRows}
+            selectedRowIndex={clampedDiffRowIdx}
+            getRowKey={(row) =>
+              `${row.op}-${row.plane ?? "intended"}-${row.kind_id}-${row.entity_id}`
+            }
+            onSelectRow={(_row, rowIndex) => {
+              setSelectedDiffRowIdx(rowIndex);
+            }}
+            onActivateRow={(row) => {
+              onExtensionNavigate?.({
+                route: "entity",
+                id: row.entity_id,
+                kindId: row.kind_id,
+              });
+            }}
+          />
+        </section>
+      ) : (
+        <HairlineTable
+          caption={`Changed Entities on Branch ${branch.name} (${entityDiffRows.length} Mutations)`}
+          columns={mutationColumns}
+          rows={entityDiffRows}
+          getRowKey={(row) =>
+            `${row.op}-${row.plane ?? "intended"}-${row.kind_id}-${row.entity_id}`
+          }
+          emptyMessage={
+            loading
+              ? "Loading Branch diff against main."
+              : `No Entity Mutations exist on ${branch.name} relative to main.`
+          }
+        />
+      )}
 
       <HairlineTable
         caption={`External Proposal checks for Branch ${branch.name}`}
@@ -856,7 +1062,12 @@ export function BranchDiffView({
   );
 
   return (
-    <div className="marrow-view-pane">
+    <div
+      className="marrow-view-pane"
+      data-selected-diff-row={
+        entityDiffRows.length > 0 ? String(clampedDiffRowIdx) : undefined
+      }
+    >
       <div className="marrow-view-toolbar">
         <div className="marrow-view-toolbar-group">
           <h2 className="marrow-view-title">Branch Diff: {branch.name}</h2>
@@ -880,6 +1091,33 @@ export function BranchDiffView({
                   : mergeReport?.status ?? branch.status
             }
           />
+          {entityDiffRows.length > 0 ? (
+            <>
+              <span className="marrow-view-meta" aria-live="polite">
+                Change {clampedDiffRowIdx + 1} of {entityDiffRows.length}
+              </span>
+              <Button
+                variant="secondary"
+                compact
+                disabled={clampedDiffRowIdx <= 0}
+                onClick={() => {
+                  stepDiffRow(-1);
+                }}
+              >
+                Prev Change ([c)
+              </Button>
+              <Button
+                variant="secondary"
+                compact
+                disabled={clampedDiffRowIdx >= entityDiffRows.length - 1}
+                onClick={() => {
+                  stepDiffRow(1);
+                }}
+              >
+                Next Change (]c)
+              </Button>
+            </>
+          ) : null}
         </div>
 
         <div className="marrow-view-toolbar-group">
@@ -945,11 +1183,13 @@ export function BranchDiffView({
             className="marrow-ext-tab-strip"
             role="tablist"
             aria-label="Branch diff views"
+            onKeyDown={handleTablistArrowKey}
           >
             <button
               id={`${tabIdPrefix}-tab-host`}
               type="button"
               role="tab"
+              tabIndex={activeTabKey === "host" ? 0 : -1}
               className={
                 activeTabKey === "host"
                   ? "marrow-ext-tab marrow-ext-tab--active"
@@ -972,6 +1212,7 @@ export function BranchDiffView({
                   id={`${tabIdPrefix}-tab-${idx}`}
                   type="button"
                   role="tab"
+                  tabIndex={isSelected ? 0 : -1}
                   className={
                     isSelected
                       ? "marrow-ext-tab marrow-ext-tab--active"

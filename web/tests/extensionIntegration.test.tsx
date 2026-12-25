@@ -815,8 +815,10 @@ describe("Slice 5C Host Shell & Views UI Extension Integration", () => {
 
     const iframe = hostEl!.querySelector<HTMLIFrameElement>("iframe");
     expect(iframe).not.toBeNull();
-    expect(iframe?.getAttribute("sandbox")).toBe("allow-scripts allow-forms");
+    expect(iframe?.getAttribute("sandbox")).toBe("allow-scripts");
     expect(iframe?.getAttribute("sandbox")).not.toContain("allow-same-origin");
+    expect(iframe?.getAttribute("sandbox")).not.toContain("allow-forms");
+    expect(iframe?.getAttribute("referrerpolicy")).toBe("no-referrer");
 
     // Clicking Dual-Plane Detail switches freely back to the host dual-plane view.
     await act(async () => {

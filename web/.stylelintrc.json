@@ -3,6 +3,7 @@
     "color-no-hex": true,
     "color-named": "never",
     "function-disallowed-list": [
+      "light-dark",
       "rgb",
       "rgba",
       "hsl",
@@ -30,7 +31,24 @@
         "src/styles/tokens.css"
       ],
       "rules": {
-        "color-no-hex": null
+        "color-no-hex": null,
+        "function-disallowed-list": [
+          "rgb",
+          "rgba",
+          "hsl",
+          "hsla",
+          "hwb",
+          "lab",
+          "lch",
+          "oklab",
+          "oklch",
+          "color",
+          "linear-gradient",
+          "radial-gradient",
+          "conic-gradient",
+          "repeating-linear-gradient",
+          "repeating-radial-gradient"
+        ]
       }
     }
   ]

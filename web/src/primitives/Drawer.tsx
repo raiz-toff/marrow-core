@@ -19,27 +19,62 @@ export function Drawer({
 }: DrawerProps): React.JSX.Element | null {
   const titleId = React.useId();
   const subtitleId = React.useId();
+  const dialogRef = React.useRef<HTMLDialogElement | null>(null);
+
+  React.useLayoutEffect(() => {
+    if (!open) {
+      return;
+    }
+    const el = dialogRef.current;
+    if (!el) {
+      return;
+    }
+    if (!el.open) {
+      if (typeof el.showModal === "function") {
+        try {
+          el.showModal();
+        } catch {
+          el.setAttribute("open", "");
+        }
+      } else {
+        el.setAttribute("open", "");
+      }
+      if (!el.open) {
+        el.setAttribute("open", "");
+      }
+    }
+  }, [open]);
 
   if (!open) {
     return null;
   }
 
   return (
-    <div className="marrow-drawer-backdrop" onClick={onClose}>
+    <dialog
+      ref={dialogRef}
+      className="marrow-drawer-dialog"
+      aria-labelledby={titleId}
+      aria-describedby={subtitle ? subtitleId : undefined}
+      tabIndex={-1}
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
+      onClick={(event) => {
+        if (event.target === dialogRef.current) {
+          onClose();
+        }
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.stopPropagation();
+          onClose();
+        }
+      }}
+    >
       <div
         className="marrow-drawer"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        aria-describedby={subtitle ? subtitleId : undefined}
-        tabIndex={-1}
         onClick={(event) => event.stopPropagation()}
-        onKeyDown={(event) => {
-          if (event.key === "Escape") {
-            event.stopPropagation();
-            onClose();
-          }
-        }}
       >
         <header className="marrow-drawer__header">
           <div className="marrow-drawer__titles">
@@ -63,6 +98,6 @@ export function Drawer({
         </header>
         <div className="marrow-drawer__body">{children}</div>
       </div>
-    </div>
+    </dialog>
   );
 }

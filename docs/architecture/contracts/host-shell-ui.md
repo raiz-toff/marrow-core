@@ -124,3 +124,51 @@ Overrides are non-executable JSON or YAML config rows with zero Storage Epoch ch
 - **Per-Kind View Overrides:** Reorder or hide `list_columns` and `field_sections` per Schema Kind and Principal role.
 - **Toolbar Action Buttons:** Bind custom toolbar buttons to static Proposal templates or registered Tier A actions.
   Buttons never execute raw scripts and always submit through the Active Branch Context.
+
+---
+
+## 8. Bounded 5-Region Spatial Workbench Grid
+
+The host shell renders inside a `100dvh` by `100dvw` CSS Grid with `overflow: hidden`.
+All shell layout rules live inside `@layer shell` and read `--ui-*` geometry variables.
+Pointer-capture sash drags update `--ui-*` variables through `requestAnimationFrame` with zero React renders.
+The shell persists clamped pane dimensions to IndexedDB on `pointerup`.
+
+| Region | Landmark and Selector | Track Size and Collapse Rule |
+| :--- | :--- | :--- |
+| **Topbar** | `<header>` (`.marrow-topbar`) | `auto` row (`min-height: 36px`). Hosts Branch switcher and global actions. |
+| **Activity Rail** | `<nav>` (`[data-workbench-region="rail"]`) | Fixed `48px` column. Switches domains and toggles collapsible panes. |
+| **Primary Nav** | `<aside>` (`[data-workbench-region="nav"]`) | `var(--ui-nav-eff-w, 240px)` (`160px..480px`). Collapses via `Ctrl+B` to `0px`. |
+| **Center Stage** | `<main>` (`[data-workbench-region="stage"]`) | `minmax(480px, 1fr)`. Hosts active views and `1x2` compare splits. |
+| **Right Inspector** | `<aside>` (`[data-workbench-region="inspector"]`) | Default `400px` (`280px..640px`), clamped to preserve the `480px` stage floor. |
+| **Bottom Drawer** | `<section>` (`[data-workbench-region="drawer"]`) | `var(--ui-drawer-eff-h, 0px)` (`160px..480px`). Collapses by default (`Ctrl+J`). |
+| **Status Bar** | `<footer>` (`.marrow-statusbar`) | Fixed `24px` mono row showing Branch, Drift count, epoch, and `CSP: air-gap`. |
+
+---
+
+## 9. Canonical `/@{branch}/{domain}` URL Deep-Link Contract
+
+The host shell synchronizes Active Branch Context and stage location with `/@{branch}/{domain}` URLs.
+
+| Route Pattern | Target View | History Rule |
+| :--- | :--- | :--- |
+| `/@{branch}/entities` | Schema Kind list view | `pushState` on domain switch |
+| `/@{branch}/entities/{kindId}` | Filtered Entity list for `kindId` | `pushState` on Kind selection |
+| `/@{branch}/entities/{kindId}/{entityId}` | Entity Detail (`?lens=relations` opens Relation Inspector) | `pushState` on Entity open |
+| `/@{branch}/drift` | Drift Inbox for `branch` | `pushState` on domain switch |
+| `/@{branch}/branches` | Branch Diff and merge readiness | `pushState` on domain switch |
+| `/@{branch}/ext/{pluginKey}` | Tier B `app.full_page` UI Extension | `pushState` on page open |
+
+- Transient filters (`q`, `cursor`) debounce `replaceState` updates and never push duplicate history entries.
+- Query keys `drawer`, `inspect`, and `compare` bind provenance drawers and `1x2` stage comparisons.
+- URL encoders strip `secret_ref` URIs and bearer tokens before writing browser history.
+
+---
+
+## 10. Focus Cycling, Inert Panes, and Top-Layer Modals
+
+- `F6` and `Shift+F6` cycle keyboard focus across visible `[data-workbench-region]` landmarks in DOM order.
+- Collapsed panes (`0px`) set `inert` and `data-collapsed="true"` so `Tab` and `F6` skip them.
+- `j` and `k` move real DOM focus across interactive `.marrow-main` table rows.
+- `CommandBar`, slide-over `Drawer` sheets, and `MutationProposalSheet` mount native `<dialog>` elements via `showModal()`.
+- Native top-layer `<dialog>` modals trap focus, block background interaction, and close cleanly on `Escape`.

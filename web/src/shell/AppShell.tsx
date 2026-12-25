@@ -1,7 +1,16 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   Button,
   CommandBar,
+  SecretPill,
   StatusDot,
   Surface,
   type CommandItem,
@@ -15,8 +24,15 @@ import {
   listDrift,
   listKinds,
   onAuthInvalidated,
+  publishActiveUiContext,
+  streamOutboxEvents,
 } from "../api/client";
 import { MarrowApiError, formatApiError } from "../api/errors";
+import {
+  isSecretRefUri,
+  maskSecretUri,
+  maskSecretsInText,
+} from "../api/secretMask";
 import { resetThemeOverride } from "../api/themeGuard";
 import type {
   BootstrapPlugin,
@@ -47,21 +63,29 @@ import { ListView } from "../views/ListView";
 import { ProvenanceRevertDrawer } from "../views/ProvenanceRevertDrawer";
 import { RelationInspectorView } from "../views/RelationInspectorView";
 import { TypedFormDrawer } from "../views/TypedFormDrawer";
+import { isSecretRefField } from "../views/schemaHints";
 import { AuthGate } from "./AuthGate";
 import { BranchSwitcher } from "./BranchSwitcher";
 import { KeyboardRouter, type ShellViewId } from "./KeyboardRouter";
+import {
+  DEFAULT_WORKBENCH_LAYOUT,
+  createLayoutPersistence,
+  sanitizeWorkbenchLayout,
+  type LayoutPersistence,
+  type WorkbenchLayoutRecord,
+} from "./layoutPersistence";
 import { StatusBanner } from "./StatusBanner";
-import { ActiveBranchProvider, useActiveBranch } from "./useActiveBranch";
-
-type EntitiesSubView =
-  | { mode: "list" }
-  | { mode: "detail"; entity: EntityRecord }
-  | {
-      mode: "relations";
-      rootKindId: string;
-      rootEntityId: string;
-      previousEntity: EntityRecord | null;
-    };
+import {
+  ActiveBranchProvider,
+  useActiveBranch,
+  useWorkbenchStore,
+} from "./useActiveBranch";
+import {
+  WorkbenchStore,
+  createBrowserHistoryAdapter,
+  type EntitiesSubViewState,
+  type WorkbenchSnapshot,
+} from "./workbenchStore";
 
 interface TypedFormState {
   kind: KindDescriptor;
@@ -75,6 +99,25 @@ interface RailKindEntry {
   displayName: string;
   storageEpoch: number;
 }
+
+type SashKind = "nav" | "inspector" | "drawer";
+
+interface ActiveSashDragState {
+  readonly kind: SashKind;
+  readonly pointerId: number;
+  readonly startCoord: number;
+  readonly startSizePx: number;
+  currentSizePx: number;
+  rafId: number | null;
+}
+
+const MIN_NAV_WIDTH_PX = 160;
+const MAX_NAV_WIDTH_PX = 480;
+const MIN_INSPECTOR_WIDTH_PX = 280;
+const MAX_INSPECTOR_WIDTH_PX = 640;
+const EXPANDED_INSPECTOR_WIDTH_PX = 640;
+const MIN_DRAWER_HEIGHT_PX = 160;
+const MAX_DRAWER_HEIGHT_PX = 480;
 
 const RESERVED_SYSTEM_COLUMNS = new Set([
   "entity_id",
@@ -117,62 +160,451 @@ function synthesizeKindDescriptor(record: SchemaKindRecord): KindDescriptor {
   };
 }
 
+function clampSizePx(raw: number, min: number, max: number): number {
+  const rounded = Math.round(raw);
+  if (rounded < min) {
+    return min;
+  }
+  if (rounded > max) {
+    return max;
+  }
+  return rounded;
+}
+
+function applyWorkbenchLayoutVariables(
+  element: HTMLDivElement | null,
+  layout: WorkbenchLayoutRecord,
+): void {
+  if (element === null) {
+    return;
+  }
+  const clean = sanitizeWorkbenchLayout(layout);
+  const navW = `${clean.navWidthPx}px`;
+  const navEffW = clean.navCollapsed ? "0px" : navW;
+
+  const inspectorW = `${clean.inspectorWidthPx}px`;
+  const inspectorEffW = clean.inspectorCollapsed
+    ? "0px"
+    : clean.inspectorExpanded
+      ? `${EXPANDED_INSPECTOR_WIDTH_PX}px`
+      : inspectorW;
+
+  const drawerH = `${clean.drawerHeightPx}px`;
+  const drawerEffH = clean.drawerCollapsed ? "0px" : drawerH;
+
+  element.style.setProperty("--ui-nav-w", navW);
+  element.style.setProperty("--ui-nav-eff-w", navEffW);
+  element.style.setProperty("--ui-inspector-w", inspectorW);
+  element.style.setProperty("--ui-inspector-eff-w", inspectorEffW);
+  element.style.setProperty("--ui-drawer-h", drawerH);
+  element.style.setProperty("--ui-drawer-eff-h", drawerEffH);
+}
+
+function applyDraggedSashVariable(
+  element: HTMLDivElement | null,
+  kind: SashKind,
+  sizePx: number,
+): void {
+  if (element === null) {
+    return;
+  }
+  const pxValue = `${sizePx}px`;
+  if (kind === "nav") {
+    element.style.setProperty("--ui-nav-w", pxValue);
+    element.style.setProperty("--ui-nav-eff-w", pxValue);
+    return;
+  }
+  if (kind === "inspector") {
+    element.style.setProperty("--ui-inspector-w", pxValue);
+    element.style.setProperty("--ui-inspector-eff-w", pxValue);
+    return;
+  }
+  element.style.setProperty("--ui-drawer-h", pxValue);
+  element.style.setProperty("--ui-drawer-eff-h", pxValue);
+}
+
+function formatPreviewScalar(
+  field: FieldDescriptor | undefined,
+  rawValue: unknown,
+): React.ReactNode {
+  if (rawValue === undefined || rawValue === null) {
+    return <span className="marrow-mono">—</span>;
+  }
+  if (isSecretRefField(field, rawValue) || isSecretRefUri(rawValue)) {
+    return <SecretPill value={maskSecretUri(String(rawValue))} />;
+  }
+  if (typeof rawValue === "string") {
+    return <span className="marrow-mono">{maskSecretsInText(rawValue)}</span>;
+  }
+  if (typeof rawValue === "number" || typeof rawValue === "boolean") {
+    return <span className="marrow-mono">{String(rawValue)}</span>;
+  }
+  try {
+    return (
+      <span className="marrow-mono">
+        {maskSecretsInText(JSON.stringify(rawValue))}
+      </span>
+    );
+  } catch {
+    return (
+      <span className="marrow-mono">{maskSecretsInText(String(rawValue))}</span>
+    );
+  }
+}
+
+function collectPreviewFieldNames(
+  entity: EntityRecord,
+  kind: KindDescriptor | null,
+): ReadonlyArray<string> {
+  const ordered: string[] = [];
+  const seen = new Set<string>();
+  const addKey = (key: string): void => {
+    if (!RESERVED_SYSTEM_COLUMNS.has(key) && !seen.has(key)) {
+      seen.add(key);
+      ordered.push(key);
+    }
+  };
+  for (const field of kind?.fields ?? []) {
+    addKey(field.name);
+  }
+  for (const key of Object.keys(entity.intended ?? {})) {
+    addKey(key);
+  }
+  for (const key of Object.keys(entity.observed ?? {})) {
+    addKey(key);
+  }
+  return ordered.slice(0, 6);
+}
+
 function ShellWorkspace({
   onSignOut,
+  layoutPersistence,
 }: {
   onSignOut: (code?: string, message?: string) => void;
+  layoutPersistence?: LayoutPersistence;
 }) {
-  const { branches, activeBranchId, activeBranch, selectBranch, setBranches } =
+  const store = useWorkbenchStore();
+  const { branches, activeBranchId, activeBranch, selectBranch } =
     useActiveBranch();
 
-  const [tokenSync] = useState<TokenSyncService>(() => new TokenSyncService());
-  const [contextTracker, setContextTracker] = useState<{
-    branchId: number;
-    snapshotId: string;
-    epoch: number;
-  }>(() => ({
-    branchId: activeBranchId,
-    snapshotId: activeBranch.snapshot_id,
-    epoch: 1,
-  }));
+  const subscribeStore = useCallback(
+    (listener: () => void) => store.subscribe(listener),
+    [store],
+  );
+  const getStoreSnapshot = useCallback(
+    (): WorkbenchSnapshot => store.getSnapshot(),
+    [store],
+  );
+  const snap = useSyncExternalStore(
+    subscribeStore,
+    getStoreSnapshot,
+    getStoreSnapshot,
+  );
+  const {
+    contextEpoch,
+    activeView,
+    activeExtensionPageKey,
+    selectedKindId,
+    pendingEntityRoute,
+    query,
+  } = snap;
+  const entitiesSubView: EntitiesSubViewState = snap.entitiesSubView;
 
-  let contextEpoch = contextTracker.epoch;
-  if (
-    contextTracker.branchId !== activeBranchId ||
-    contextTracker.snapshotId !== activeBranch.snapshot_id
-  ) {
-    contextEpoch = contextTracker.epoch + 1;
-    setContextTracker({
-      branchId: activeBranchId,
-      snapshotId: activeBranch.snapshot_id,
-      epoch: contextEpoch,
-    });
+  const shellRef = useRef<HTMLDivElement | null>(null);
+  const lastHydratedEntityRef = useRef<string | null>(null);
+  const selectedRowIndexRef = useRef<number>(0);
+  const dragStateRef = useRef<ActiveSashDragState | null>(null);
+
+  const persistenceRef = useRef<LayoutPersistence | null>(null);
+  if (persistenceRef.current === null) {
+    persistenceRef.current = layoutPersistence ?? createLayoutPersistence();
   }
+  useEffect(() => {
+    if (layoutPersistence !== undefined) {
+      persistenceRef.current = layoutPersistence;
+    }
+  }, [layoutPersistence]);
 
+  const [layout, setLayout] = useState<WorkbenchLayoutRecord>(
+    () => DEFAULT_WORKBENCH_LAYOUT,
+  );
+  const layoutRef = useRef<WorkbenchLayoutRecord>(DEFAULT_WORKBENCH_LAYOUT);
+  layoutRef.current = layout;
+
+  const attachShellRef = useCallback((node: HTMLDivElement | null) => {
+    shellRef.current = node;
+    if (node !== null) {
+      applyWorkbenchLayoutVariables(node, layoutRef.current);
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    applyWorkbenchLayoutVariables(shellRef.current, layout);
+  }, [layout]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const persistence = persistenceRef.current ?? createLayoutPersistence();
+
+    void Promise.resolve(persistence.load())
+      .then((loaded) => {
+        if (!cancelled) {
+          const clean = sanitizeWorkbenchLayout(
+            loaded ?? DEFAULT_WORKBENCH_LAYOUT,
+          );
+          layoutRef.current = clean;
+          setLayout(clean);
+          applyWorkbenchLayoutVariables(shellRef.current, clean);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          layoutRef.current = DEFAULT_WORKBENCH_LAYOUT;
+          setLayout(DEFAULT_WORKBENCH_LAYOUT);
+          applyWorkbenchLayoutVariables(
+            shellRef.current,
+            DEFAULT_WORKBENCH_LAYOUT,
+          );
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      const activeDrag = dragStateRef.current;
+      if (
+        activeDrag !== null &&
+        activeDrag.rafId !== null &&
+        typeof cancelAnimationFrame === "function"
+      ) {
+        cancelAnimationFrame(activeDrag.rafId);
+      }
+      dragStateRef.current = null;
+    };
+  }, [layoutPersistence]);
+
+  const updateAndPersistLayout = useCallback(
+    (updater: (prev: WorkbenchLayoutRecord) => WorkbenchLayoutRecord) => {
+      const next = sanitizeWorkbenchLayout(updater(layoutRef.current));
+      layoutRef.current = next;
+      applyWorkbenchLayoutVariables(shellRef.current, next);
+      setLayout(next);
+      const persistence = persistenceRef.current;
+      if (persistence !== null) {
+        void Promise.resolve(persistence.save(next)).catch(() => {
+          // Ignore persistence errors; in-memory layout state stays active.
+        });
+      }
+    },
+    [],
+  );
+
+  const handleToggleNav = useCallback(() => {
+    updateAndPersistLayout((prev) => ({
+      ...prev,
+      navCollapsed: !prev.navCollapsed,
+    }));
+  }, [updateAndPersistLayout]);
+
+  const handleToggleInspector = useCallback(() => {
+    updateAndPersistLayout((prev) => ({
+      ...prev,
+      inspectorCollapsed: !prev.inspectorCollapsed,
+    }));
+  }, [updateAndPersistLayout]);
+
+  const handleToggleInspectorExpand = useCallback(() => {
+    updateAndPersistLayout((prev) => ({
+      ...prev,
+      inspectorCollapsed: false,
+      inspectorExpanded: !prev.inspectorExpanded,
+    }));
+  }, [updateAndPersistLayout]);
+
+  const handleToggleBottomDrawer = useCallback(() => {
+    updateAndPersistLayout((prev) => ({
+      ...prev,
+      drawerCollapsed: !prev.drawerCollapsed,
+    }));
+  }, [updateAndPersistLayout]);
+
+  const handleSashPointerDown = useCallback(
+    (kind: SashKind, event: React.PointerEvent<HTMLDivElement>) => {
+      if (event.button !== 0 && event.pointerType === "mouse") {
+        return;
+      }
+      event.preventDefault();
+      const current = layoutRef.current;
+      const startSizePx =
+        kind === "nav"
+          ? current.navCollapsed
+            ? MIN_NAV_WIDTH_PX
+            : current.navWidthPx
+          : kind === "inspector"
+            ? current.inspectorCollapsed
+              ? MIN_INSPECTOR_WIDTH_PX
+              : current.inspectorExpanded
+                ? EXPANDED_INSPECTOR_WIDTH_PX
+                : current.inspectorWidthPx
+            : current.drawerCollapsed
+              ? MIN_DRAWER_HEIGHT_PX
+              : current.drawerHeightPx;
+      const startCoord = kind === "drawer" ? event.clientY : event.clientX;
+
+      const targetEl = event.currentTarget;
+      targetEl.setAttribute("data-dragging", "true");
+      try {
+        targetEl.setPointerCapture?.(event.pointerId);
+      } catch {
+        // Ignore synthetic test events without active pointer registration.
+      }
+
+      dragStateRef.current = {
+        kind,
+        pointerId: event.pointerId,
+        startCoord,
+        startSizePx,
+        currentSizePx: startSizePx,
+        rafId: null,
+      };
+    },
+    [],
+  );
+
+  const handleSashPointerMove = useCallback(
+    (kind: SashKind, event: React.PointerEvent<HTMLDivElement>) => {
+      const activeDrag = dragStateRef.current;
+      if (
+        activeDrag === null ||
+        activeDrag.kind !== kind ||
+        activeDrag.pointerId !== event.pointerId
+      ) {
+        return;
+      }
+
+      let nextSizePx: number;
+      if (kind === "nav") {
+        nextSizePx = clampSizePx(
+          activeDrag.startSizePx + (event.clientX - activeDrag.startCoord),
+          MIN_NAV_WIDTH_PX,
+          MAX_NAV_WIDTH_PX,
+        );
+      } else if (kind === "inspector") {
+        nextSizePx = clampSizePx(
+          activeDrag.startSizePx + (activeDrag.startCoord - event.clientX),
+          MIN_INSPECTOR_WIDTH_PX,
+          MAX_INSPECTOR_WIDTH_PX,
+        );
+      } else {
+        nextSizePx = clampSizePx(
+          activeDrag.startSizePx + (activeDrag.startCoord - event.clientY),
+          MIN_DRAWER_HEIGHT_PX,
+          MAX_DRAWER_HEIGHT_PX,
+        );
+      }
+
+      activeDrag.currentSizePx = nextSizePx;
+      if (activeDrag.rafId === null) {
+        if (typeof requestAnimationFrame === "function") {
+          activeDrag.rafId = requestAnimationFrame(() => {
+            const live = dragStateRef.current;
+            if (live !== null && live.kind === kind) {
+              live.rafId = null;
+              applyDraggedSashVariable(
+                shellRef.current,
+                kind,
+                live.currentSizePx,
+              );
+            }
+          });
+        } else {
+          applyDraggedSashVariable(shellRef.current, kind, nextSizePx);
+        }
+      }
+    },
+    [],
+  );
+
+  const finishSashPointerDrag = useCallback(
+    (kind: SashKind, event: React.PointerEvent<HTMLDivElement>) => {
+      const activeDrag = dragStateRef.current;
+      if (
+        activeDrag === null ||
+        activeDrag.kind !== kind ||
+        activeDrag.pointerId !== event.pointerId
+      ) {
+        return;
+      }
+      if (
+        activeDrag.rafId !== null &&
+        typeof cancelAnimationFrame === "function"
+      ) {
+        cancelAnimationFrame(activeDrag.rafId);
+      }
+      dragStateRef.current = null;
+
+      const targetEl = event.currentTarget;
+      targetEl.removeAttribute("data-dragging");
+      try {
+        targetEl.releasePointerCapture?.(event.pointerId);
+      } catch {
+        // Ignore synthetic test events without active pointer registration.
+      }
+
+      const finalPx = activeDrag.currentSizePx;
+      applyDraggedSashVariable(shellRef.current, kind, finalPx);
+
+      updateAndPersistLayout((prev) => {
+        if (kind === "nav") {
+          return {
+            ...prev,
+            navWidthPx: finalPx,
+            navCollapsed: false,
+          };
+        }
+        if (kind === "inspector") {
+          return {
+            ...prev,
+            inspectorWidthPx: finalPx,
+            inspectorCollapsed: false,
+            inspectorExpanded: false,
+          };
+        }
+        return {
+          ...prev,
+          drawerHeightPx: finalPx,
+          drawerCollapsed: false,
+        };
+      });
+    },
+    [updateAndPersistLayout],
+  );
+
+  const [tokenSync] = useState<TokenSyncService>(() => new TokenSyncService());
   const [bootstrap, setBootstrap] = useState<UIBootstrapPayload | null>(null);
   const [kinds, setKinds] = useState<ReadonlyArray<SchemaKindRecord>>([]);
-  const [selectedKindId, setSelectedKindId] = useState<string>("");
-  const [activeView, setActiveView] = useState<ShellViewId>("entities");
-  const [activeExtensionPageKey, setActiveExtensionPageKey] = useState<
-    string | null
-  >(null);
+  const [metadataReady, setMetadataReady] = useState<boolean>(false);
   const [activePaletteAction, setActivePaletteAction] = useState<{
     plugin: BootstrapPlugin;
     slot: PluginSlot;
   } | null>(null);
-  const [entitiesSubView, setEntitiesSubView] = useState<EntitiesSubView>({
-    mode: "list",
-  });
 
   const [driftPage, setDriftPage] = useState<DriftListPage | null>(null);
   const [selectedRowIndex, setSelectedRowIndex] = useState<number>(0);
+  selectedRowIndexRef.current = selectedRowIndex;
+
+  const updateSelectedRowIndex = useCallback((idx: number) => {
+    selectedRowIndexRef.current = idx;
+    setSelectedRowIndex(idx);
+  }, []);
 
   const [typedFormState, setTypedFormState] = useState<TypedFormState | null>(
     null,
   );
   const [adoptDriftRecords, setAdoptDriftRecords] =
     useState<ReadonlyArray<DriftRecord> | null>(null);
-  const [provenanceOpen, setProvenanceOpen] = useState<boolean>(false);
+  const [provenanceOpen, setProvenanceOpen] = useState<boolean>(
+    () => store.getSnapshot().query.drawer === "provenance",
+  );
   const [pendingExtensionProposal, setPendingExtensionProposal] =
     useState<PendingMutationProposal | null>(null);
 
@@ -200,6 +632,39 @@ function ShellWorkspace({
   }, []);
 
   useEffect(() => {
+    let activeController: AbortController | null = null;
+    store.setContextPublisher((payload) => {
+      activeController?.abort();
+      const ac = new AbortController();
+      activeController = ac;
+      void publishActiveUiContext(payload, { signal: ac.signal }).catch(
+        () => undefined,
+      );
+    });
+    return () => {
+      store.setContextPublisher(null);
+      activeController?.abort();
+      activeController = null;
+    };
+  }, [store]);
+
+  useEffect(() => {
+    if (!metadataReady) {
+      return;
+    }
+    const ac = new AbortController();
+    void streamOutboxEvents({
+      signal: ac.signal,
+      onEvent: () => {
+        setRefreshTick((t) => t + 1);
+      },
+    }).catch(() => undefined);
+    return () => {
+      ac.abort();
+    };
+  }, [metadataReady]);
+
+  useEffect(() => {
     let cancelled = false;
 
     async function loadShellMetadata(): Promise<void> {
@@ -215,27 +680,30 @@ function ShellWorkspace({
         }
         setBootstrap(bootData);
         tokenSync.applyAndBroadcast(bootData.theme);
-        setBranches(branchList);
+        store.setBranches(branchList);
         setKinds(kindList);
-        setSelectedKindId((prev) => {
-          const bootKinds = bootData.kinds ?? [];
-          const knownIds = new Set<string>([
-            ...bootKinds.map((item) => item.kind_id),
-            ...kindList.map((item) => item.kind_id),
-          ]);
-          if (prev.length > 0 && knownIds.has(prev)) {
-            return prev;
+
+        const bootKinds = bootData.kinds ?? [];
+        const knownKindIds: string[] = [];
+        const seenKindIds = new Set<string>();
+        for (const item of bootKinds) {
+          if (!seenKindIds.has(item.kind_id)) {
+            seenKindIds.add(item.kind_id);
+            knownKindIds.push(item.kind_id);
           }
-          const firstBoot = bootKinds[0];
-          if (firstBoot !== undefined) {
-            return firstBoot.kind_id;
+        }
+        for (const item of kindList) {
+          if (!seenKindIds.has(item.kind_id)) {
+            seenKindIds.add(item.kind_id);
+            knownKindIds.push(item.kind_id);
           }
-          const firstKind = kindList[0];
-          return firstKind !== undefined ? firstKind.kind_id : "";
-        });
+        }
+        store.ensureDefaultKind(knownKindIds);
+        setMetadataReady(true);
         setBannerError(null);
       } catch (err) {
         if (!cancelled) {
+          setMetadataReady(true);
           handleApiFailure(err);
         }
       } finally {
@@ -249,7 +717,7 @@ function ShellWorkspace({
     return () => {
       cancelled = true;
     };
-  }, [setBranches, handleApiFailure, refreshTick, tokenSync]);
+  }, [store, handleApiFailure, refreshTick, tokenSync]);
 
   useEffect(() => {
     let cancelled = false;
@@ -273,6 +741,56 @@ function ShellWorkspace({
     };
   }, [activeBranchId, activeView, refreshTick, handleApiFailure]);
 
+  const pendingRouteKey =
+    pendingEntityRoute !== null
+      ? `${pendingEntityRoute.kindId}\u0000${pendingEntityRoute.entityId}`
+      : null;
+
+  useEffect(() => {
+    if (!metadataReady || pendingRouteKey === null) {
+      return;
+    }
+    const sep = pendingRouteKey.indexOf("\u0000");
+    if (sep <= 0) {
+      return;
+    }
+    const kindId = pendingRouteKey.slice(0, sep);
+    const entityId = pendingRouteKey.slice(sep + 1);
+    const fetchSignature = `${activeBranchId}\u0000${refreshTick}\u0000${kindId}\u0000${entityId}`;
+    let cancelled = false;
+
+    async function hydratePendingEntity(): Promise<void> {
+      try {
+        const full = await getEntity(activeBranchId, kindId, entityId);
+        if (!cancelled) {
+          lastHydratedEntityRef.current = fetchSignature;
+          store.resolveInspectedEntity(full);
+        }
+      } catch (err) {
+        if (cancelled) {
+          return;
+        }
+        if (err instanceof MarrowApiError && err.status === 404) {
+          store.clearMissingInspectedEntity(kindId, entityId);
+          return;
+        }
+        handleApiFailure(err);
+      }
+    }
+
+    void hydratePendingEntity();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    metadataReady,
+    activeBranchId,
+    refreshTick,
+    pendingRouteKey,
+    store,
+    handleApiFailure,
+  ]);
+
   const detailTargetKey =
     entitiesSubView.mode === "detail"
       ? `${entitiesSubView.entity.kind_id}\u0000${entitiesSubView.entity.entity_id}`
@@ -280,6 +798,7 @@ function ShellWorkspace({
 
   useEffect(() => {
     if (detailTargetKey === null) {
+      lastHydratedEntityRef.current = null;
       return;
     }
     const sep = detailTargetKey.indexOf("\u0000");
@@ -288,32 +807,25 @@ function ShellWorkspace({
     }
     const kindId = detailTargetKey.slice(0, sep);
     const entityId = detailTargetKey.slice(sep + 1);
+    const fetchSignature = `${activeBranchId}\u0000${refreshTick}\u0000${kindId}\u0000${entityId}`;
+    if (lastHydratedEntityRef.current === fetchSignature) {
+      return;
+    }
     let cancelled = false;
 
     async function syncInspectedEntity(): Promise<void> {
       try {
         const refreshed = await getEntity(activeBranchId, kindId, entityId);
         if (!cancelled) {
-          setEntitiesSubView((current) =>
-            current.mode === "detail" &&
-            current.entity.kind_id === kindId &&
-            current.entity.entity_id === entityId
-              ? { mode: "detail", entity: refreshed }
-              : current,
-          );
+          lastHydratedEntityRef.current = fetchSignature;
+          store.resolveInspectedEntity(refreshed);
         }
       } catch (err) {
         if (cancelled) {
           return;
         }
         if (err instanceof MarrowApiError && err.status === 404) {
-          setEntitiesSubView((current) =>
-            current.mode === "detail" &&
-            current.entity.kind_id === kindId &&
-            current.entity.entity_id === entityId
-              ? { mode: "list" }
-              : current,
-          );
+          store.clearMissingInspectedEntity(kindId, entityId);
           return;
         }
         handleApiFailure(err);
@@ -324,7 +836,7 @@ function ShellWorkspace({
     return () => {
       cancelled = true;
     };
-  }, [activeBranchId, refreshTick, detailTargetKey, handleApiFailure]);
+  }, [activeBranchId, refreshTick, detailTargetKey, store, handleApiFailure]);
 
   const allKindDescriptors = useMemo<ReadonlyArray<KindDescriptor>>(() => {
     const schemaById = new Map<string, SchemaKindRecord>();
@@ -465,38 +977,58 @@ function ShellWorkspace({
     });
   }, []);
 
-  const navigateToView = useCallback((view: ShellViewId) => {
-    setActiveExtensionPageKey(null);
-    setActiveView(view);
-    setSelectedRowIndex(0);
-    if (view === "entities") {
-      setEntitiesSubView({ mode: "list" });
+  const closeProvenanceDrawer = useCallback(() => {
+    setProvenanceOpen(false);
+    if (store.getSnapshot().query.drawer === "provenance") {
+      store.updateQueryImmediate({ drawer: undefined });
     }
-  }, []);
+  }, [store]);
+
+  const queryDrawer = query.drawer;
+  useEffect(() => {
+    if (queryDrawer === "provenance") {
+      dismissPendingExtensionProposal();
+      setTypedFormState(null);
+      setAdoptDriftRecords(null);
+      setProvenanceOpen(true);
+    } else {
+      setProvenanceOpen(false);
+    }
+  }, [queryDrawer, dismissPendingExtensionProposal]);
+
+  const navigateToView = useCallback(
+    (view: ShellViewId) => {
+      updateSelectedRowIndex(0);
+      store.navigateToView(view);
+    },
+    [store, updateSelectedRowIndex],
+  );
+
+  const selectKindAndNavigate = useCallback(
+    (kindId: string) => {
+      updateSelectedRowIndex(0);
+      store.selectKind(kindId);
+      const nextSnap = store.getSnapshot();
+      if (
+        nextSnap.activeView !== "entities" ||
+        nextSnap.activeExtensionPageKey !== null ||
+        nextSnap.entitiesSubView.mode !== "list"
+      ) {
+        store.navigateToView("entities");
+      }
+    },
+    [store, updateSelectedRowIndex],
+  );
 
   const openEntityDetail = useCallback(
     (seed: EntityRecord | { kind_id: string; entity_id: string }) => {
-      setActiveExtensionPageKey(null);
-      setSelectedKindId(seed.kind_id);
-      setActiveView("entities");
       if ("intended" in seed) {
-        setEntitiesSubView({ mode: "detail", entity: seed });
+        store.openEntityDetail(seed);
         return;
       }
-      void (async () => {
-        try {
-          const full = await getEntity(
-            activeBranchId,
-            seed.kind_id,
-            seed.entity_id,
-          );
-          setEntitiesSubView({ mode: "detail", entity: full });
-        } catch (err) {
-          handleApiFailure(err);
-        }
-      })();
+      store.setPendingEntitySeed(seed.kind_id, seed.entity_id);
     },
-    [activeBranchId, handleApiFailure],
+    [store],
   );
 
   const handleExtensionNavigate = useCallback(
@@ -525,11 +1057,18 @@ function ShellWorkspace({
     [navigateToView, selectBranch, selectedKindId, openEntityDetail],
   );
 
+  const handleUpdateModelContext = useCallback(
+    (pluginId: string, modelContext: Record<string, unknown>) => {
+      store.setPluginModelContext(pluginId, modelContext);
+    },
+    [store],
+  );
+
   const openExtensionProposalSheet = useCallback(
     (proposal: PendingMutationProposal) => {
       setTypedFormState(null);
       setAdoptDriftRecords(null);
-      setProvenanceOpen(false);
+      closeProvenanceDrawer();
       setPendingExtensionProposal((current) => {
         if (current !== null && current !== proposal) {
           current.rejectProposal({
@@ -541,35 +1080,35 @@ function ShellWorkspace({
         return proposal;
       });
     },
-    [],
+    [closeProvenanceDrawer],
   );
 
   const openCreateEntityDrawer = useCallback(
     (kind: KindDescriptor) => {
       dismissPendingExtensionProposal();
       setAdoptDriftRecords(null);
-      setProvenanceOpen(false);
+      closeProvenanceDrawer();
       setTypedFormState({
         kind,
         existingEntity: null,
         lockedJoinField: null,
       });
     },
-    [dismissPendingExtensionProposal],
+    [dismissPendingExtensionProposal, closeProvenanceDrawer],
   );
 
   const openEditEntityDrawer = useCallback(
     (kind: KindDescriptor, entity: EntityRecord) => {
       dismissPendingExtensionProposal();
       setAdoptDriftRecords(null);
-      setProvenanceOpen(false);
+      closeProvenanceDrawer();
       setTypedFormState({
         kind,
         existingEntity: entity,
         lockedJoinField: null,
       });
     },
-    [dismissPendingExtensionProposal],
+    [dismissPendingExtensionProposal, closeProvenanceDrawer],
   );
 
   const openEditSidecarDrawer = useCallback(
@@ -580,14 +1119,14 @@ function ShellWorkspace({
     ) => {
       dismissPendingExtensionProposal();
       setAdoptDriftRecords(null);
-      setProvenanceOpen(false);
+      closeProvenanceDrawer();
       setTypedFormState({
         kind: aspectKind,
         existingEntity: existing,
         lockedJoinField: lockedJoin,
       });
     },
-    [dismissPendingExtensionProposal],
+    [dismissPendingExtensionProposal, closeProvenanceDrawer],
   );
 
   const openAdoptDriftDrawer = useCallback(
@@ -597,10 +1136,10 @@ function ShellWorkspace({
       }
       dismissPendingExtensionProposal();
       setTypedFormState(null);
-      setProvenanceOpen(false);
+      closeProvenanceDrawer();
       setAdoptDriftRecords(records);
     },
-    [dismissPendingExtensionProposal],
+    [dismissPendingExtensionProposal, closeProvenanceDrawer],
   );
 
   const openProvenanceDrawer = useCallback(() => {
@@ -608,7 +1147,10 @@ function ShellWorkspace({
     setTypedFormState(null);
     setAdoptDriftRecords(null);
     setProvenanceOpen(true);
-  }, [dismissPendingExtensionProposal]);
+    if (store.getSnapshot().query.drawer !== "provenance") {
+      store.updateQueryImmediate({ drawer: "provenance" });
+    }
+  }, [dismissPendingExtensionProposal, store]);
 
   const anyDrawerOpen =
     typedFormState !== null ||
@@ -630,7 +1172,7 @@ function ShellWorkspace({
       return;
     }
     if (provenanceOpen) {
-      setProvenanceOpen(false);
+      closeProvenanceDrawer();
     }
   }, [
     pendingExtensionProposal,
@@ -638,16 +1180,18 @@ function ShellWorkspace({
     typedFormState,
     adoptDriftRecords,
     provenanceOpen,
+    closeProvenanceDrawer,
   ]);
 
   const handleMoveRow = useCallback(
     (delta: 1 | -1) => {
-      const renderedRows =
+      const rowNodes =
         typeof document !== "undefined"
-          ? document.querySelectorAll(
+          ? document.querySelectorAll<HTMLElement>(
               ".marrow-main tbody tr.marrow-table__row--interactive",
-            ).length
-          : 0;
+            )
+          : null;
+      const renderedRows = rowNodes !== null ? rowNodes.length : 0;
       const fallbackCount =
         activeView === "drift"
           ? driftRows.length
@@ -658,16 +1202,28 @@ function ShellWorkspace({
       if (totalRows <= 0) {
         return;
       }
-      setSelectedRowIndex((prev) => {
-        const next = prev + delta;
-        if (next < 0) {
-          return 0;
+      const prev = selectedRowIndexRef.current;
+      const unclamped = prev + delta;
+      const next =
+        unclamped < 0
+          ? 0
+          : unclamped >= totalRows
+            ? totalRows - 1
+            : unclamped;
+      selectedRowIndexRef.current = next;
+      setSelectedRowIndex(next);
+
+      const rowEl =
+        rowNodes !== null && next >= 0 && next < rowNodes.length
+          ? rowNodes.item(next)
+          : null;
+      if (rowEl !== null) {
+        if (!rowEl.hasAttribute("tabindex")) {
+          rowEl.tabIndex = -1;
         }
-        if (next >= totalRows) {
-          return totalRows - 1;
-        }
-        return next;
-      });
+        rowEl.focus({ preventScroll: true });
+        rowEl.scrollIntoView?.({ block: "nearest" });
+      }
     },
     [activeView, driftRows.length, branches.length],
   );
@@ -799,7 +1355,7 @@ function ShellWorkspace({
         label: mount.slot.label ?? mount.plugin.id,
         meta: `Extension · ${mount.plugin.id}`,
         onSelect: () => {
-          setActiveExtensionPageKey(`${mount.plugin.id}::${idx}`);
+          store.openExtensionPage(`${mount.plugin.id}::${idx}`);
           setCommandBarOpen(false);
         },
       });
@@ -828,8 +1384,7 @@ function ShellWorkspace({
         label: descriptor.kind_id,
         meta: `Pack ${descriptor.pack_id} · Epoch ${descriptor.storage_epoch ?? 1}`,
         onSelect: () => {
-          setSelectedKindId(descriptor.kind_id);
-          navigateToView("entities");
+          selectKindAndNavigate(descriptor.kind_id);
           setCommandBarOpen(false);
         },
       });
@@ -858,10 +1413,12 @@ function ShellWorkspace({
     fullPageMounts,
     paletteActionMounts,
     navigateToView,
+    selectKindAndNavigate,
     openProvenanceDrawer,
     openCreateEntityDrawer,
     openAdoptDriftDrawer,
     selectBranch,
+    store,
   ]);
 
   const disabledOverlayNotice =
@@ -869,10 +1426,300 @@ function ShellWorkspace({
       ? bootstrap.disabled[0]
       : undefined;
 
+  const activeDetailEntity =
+    entitiesSubView.mode === "detail" ? entitiesSubView.entity : null;
+
   const activeDetailKind =
-    entitiesSubView.mode === "detail"
-      ? (kindDescriptorById.get(entitiesSubView.entity.kind_id) ?? null)
+    activeDetailEntity !== null
+      ? (kindDescriptorById.get(activeDetailEntity.kind_id) ?? null)
       : null;
+
+  const detailFieldMap = useMemo(() => {
+    const map = new Map<string, FieldDescriptor>();
+    for (const field of activeDetailKind?.fields ?? []) {
+      map.set(field.name, field);
+    }
+    return map;
+  }, [activeDetailKind]);
+
+  const scopedDrifts = useMemo(() => {
+    if (activeDetailEntity !== null) {
+      return driftRows.filter(
+        (d) =>
+          d.status === "open" &&
+          d.kind_id === activeDetailEntity.kind_id &&
+          d.entity_id === activeDetailEntity.entity_id,
+      );
+    }
+    if (selectedKindId.length > 0) {
+      return driftRows.filter(
+        (d) => d.status === "open" && d.kind_id === selectedKindId,
+      );
+    }
+    return driftRows.filter((d) => d.status === "open");
+  }, [driftRows, activeDetailEntity, selectedKindId]);
+
+  const selectedDriftRow =
+    activeView === "drift" ? (driftRows[selectedRowIndex] ?? null) : null;
+
+  const activeSchemaBundleId =
+    activeBranch.pinned_schema_bundle_id.trim().length > 0
+      ? activeBranch.pinned_schema_bundle_id.trim()
+      : (activeFallbackKind?.schema_bundle_id ?? "unpinned");
+
+  const compareTargetRef =
+    typeof query.compare === "string" && query.compare.trim().length > 0
+      ? query.compare.trim()
+      : null;
+
+  const compareBranchRecord = useMemo(() => {
+    if (compareTargetRef === null) {
+      return null;
+    }
+    return (
+      branches.find(
+        (item) =>
+          item.name === compareTargetRef ||
+          String(item.branch_id) === compareTargetRef,
+      ) ?? null
+    );
+  }, [branches, compareTargetRef]);
+
+  const stagePrimaryContent = (
+    <>
+      {bannerError !== null && (
+        <StatusBanner
+          tone="error"
+          code={bannerError.code}
+          message={bannerError.message}
+          actionLabel="Retry"
+          onAction={() => setRefreshTick((t) => t + 1)}
+          onDismiss={() => setBannerError(null)}
+        />
+      )}
+
+      {disabledOverlayNotice !== undefined && (
+        <StatusBanner
+          tone="drift"
+          code={disabledOverlayNotice.reason}
+          message={`${disabledOverlayNotice.reason}: Overlay skipped ${disabledOverlayNotice.kind} ${disabledOverlayNotice.id} from ${disabledOverlayNotice.source}. Inspect overlay YAML configuration.`}
+        />
+      )}
+
+      {activePaletteAction !== null && (
+        <Surface
+          as="section"
+          border="bottom"
+          padded
+          aria-label="Extension command action"
+        >
+          <div className="marrow-view-toolbar">
+            <div className="marrow-view-toolbar-group">
+              <span className="marrow-section-title">
+                {activePaletteAction.slot.label ??
+                  activePaletteAction.plugin.id}
+              </span>
+              <span className="marrow-code-uri">
+                {`${activePaletteAction.plugin.id}@${activePaletteAction.plugin.version}`}
+              </span>
+            </div>
+            <Button
+              variant="ghost"
+              compact
+              onClick={() => setActivePaletteAction(null)}
+            >
+              Dismiss Action
+            </Button>
+          </div>
+          <DeclarativeWorkerHost
+            plugin={activePaletteAction.plugin}
+            slot={activePaletteAction.slot}
+            contextEpoch={contextEpoch}
+            branch={activeBranchWire}
+            renderPayload={{
+              slot_id: "command.palette_action",
+              selected_kind_id: selectedKindId,
+            }}
+            principalCanWrite={principalCanWrite}
+            tokenSync={tokenSync}
+            onProposeMutation={openExtensionProposalSheet}
+            onNavigate={handleExtensionNavigate}
+            onUpdateModelContext={handleUpdateModelContext}
+          />
+        </Surface>
+      )}
+
+      {activeFullPageMount !== null && (
+        <section
+          className="marrow-view-pane"
+          aria-label={`Extension Page ${activeFullPageMount.slot.label ?? activeFullPageMount.plugin.id}`}
+        >
+          <div className="marrow-view-toolbar">
+            <div className="marrow-view-toolbar-group">
+              <h2 className="marrow-view-title">
+                {activeFullPageMount.slot.label ??
+                  activeFullPageMount.plugin.id}
+              </h2>
+              <span className="marrow-code-uri">
+                {`${activeFullPageMount.plugin.id}@${activeFullPageMount.plugin.version}`}
+              </span>
+              <span className="marrow-code-uri">
+                {activeBranch.snapshot_id}
+              </span>
+            </div>
+            <div className="marrow-view-toolbar-group">
+              <Button
+                variant="secondary"
+                compact
+                onClick={() => navigateToView("entities")}
+              >
+                Back to Entities
+              </Button>
+            </div>
+          </div>
+          <IframeSandboxHost
+            plugin={activeFullPageMount.plugin}
+            slot={activeFullPageMount.slot}
+            contextEpoch={contextEpoch}
+            branch={activeBranchWire}
+            principalCanWrite={principalCanWrite}
+            tokenSync={tokenSync}
+            onProposeMutation={openExtensionProposalSheet}
+            onNavigate={handleExtensionNavigate}
+            onUpdateModelContext={handleUpdateModelContext}
+          />
+        </section>
+      )}
+
+      {activeFullPageMount === null &&
+        activeView === "entities" &&
+        entitiesSubView.mode === "list" && (
+          <ListView
+            branch={activeBranch}
+            kind={activeKindDescriptor}
+            fallbackKind={activeFallbackKind}
+            viewOverride={
+              selectedKindId.length > 0
+                ? bootstrap?.views.kinds?.[selectedKindId]
+                : undefined
+            }
+            driftItems={driftRows}
+            selectedRowIndex={selectedRowIndex}
+            onSelectRowIndex={updateSelectedRowIndex}
+            onInspectEntity={(entity) => openEntityDetail(entity)}
+            onCreateEntity={(kind) => openCreateEntityDrawer(kind)}
+            onError={handleApiFailure}
+            refreshTick={refreshTick}
+            plugins={activePlugins}
+            contextEpoch={contextEpoch}
+            tokenSync={tokenSync}
+            principalCanWrite={principalCanWrite}
+            onProposeMutation={openExtensionProposalSheet}
+            onExtensionNavigate={handleExtensionNavigate}
+          />
+        )}
+
+      {activeFullPageMount === null &&
+        activeView === "entities" &&
+        entitiesSubView.mode === "detail" && (
+          <EntityDetailView
+            branch={activeBranch}
+            entity={entitiesSubView.entity}
+            kind={activeDetailKind}
+            allKinds={allKindDescriptors}
+            viewOverride={
+              bootstrap?.views.kinds?.[entitiesSubView.entity.kind_id]
+            }
+            driftItems={driftRows}
+            principal={principal}
+            onBackToList={() => {
+              navigateToView("entities");
+            }}
+            onEditEntity={(kind, entity) => openEditEntityDrawer(kind, entity)}
+            onEditSidecarAspect={(aspectKind, existing, lockedJoin) =>
+              openEditSidecarDrawer(aspectKind, existing, lockedJoin)
+            }
+            onAdoptDrift={(records) => openAdoptDriftDrawer(records)}
+            onOpenRelations={(entity) => {
+              store.openRelations(entity.kind_id, entity.entity_id, entity);
+            }}
+            onError={handleApiFailure}
+            refreshTick={refreshTick}
+            plugins={activePlugins}
+            contextEpoch={contextEpoch}
+            tokenSync={tokenSync}
+            principalCanWrite={principalCanWrite}
+            onProposeMutation={openExtensionProposalSheet}
+            onExtensionNavigate={handleExtensionNavigate}
+          />
+        )}
+
+      {activeFullPageMount === null &&
+        activeView === "entities" &&
+        entitiesSubView.mode === "relations" && (
+          <RelationInspectorView
+            branch={activeBranch}
+            rootKindId={entitiesSubView.rootKindId}
+            rootEntityId={entitiesSubView.rootEntityId}
+            viewOverride={
+              bootstrap?.views.kinds?.[entitiesSubView.rootKindId]
+            }
+            onSelectEntity={(kindId, entityId) =>
+              openEntityDetail({ kind_id: kindId, entity_id: entityId })
+            }
+            onBack={() => {
+              const prev = entitiesSubView.previousEntity;
+              if (prev !== null && prev !== undefined) {
+                store.openEntityDetail(prev);
+              } else {
+                navigateToView("entities");
+              }
+            }}
+            onError={handleApiFailure}
+            refreshTick={refreshTick}
+            plugins={activePlugins}
+            contextEpoch={contextEpoch}
+            tokenSync={tokenSync}
+            principalCanWrite={principalCanWrite}
+            onProposeMutation={openExtensionProposalSheet}
+            onExtensionNavigate={handleExtensionNavigate}
+          />
+        )}
+
+      {activeFullPageMount === null && activeView === "branches" && (
+        <BranchDiffView
+          branch={activeBranch}
+          branches={branches}
+          principal={principal}
+          onSelectBranch={(branchId) => selectBranch(branchId)}
+          onOpenProvenance={openProvenanceDrawer}
+          onMutated={() => setRefreshTick((t) => t + 1)}
+          onError={handleApiFailure}
+          refreshTick={refreshTick}
+          plugins={activePlugins}
+          contextEpoch={contextEpoch}
+          tokenSync={tokenSync}
+          principalCanWrite={principalCanWrite}
+          onProposeMutation={openExtensionProposalSheet}
+          onExtensionNavigate={handleExtensionNavigate}
+        />
+      )}
+
+      {activeFullPageMount === null && activeView === "drift" && (
+        <DriftInboxView
+          branch={activeBranch}
+          items={driftRows}
+          truncated={Boolean(driftPage?.truncated)}
+          selectedRowIndex={selectedRowIndex}
+          onSelectRowIndex={updateSelectedRowIndex}
+          onInspectEntity={(kindId, entityId) =>
+            openEntityDetail({ kind_id: kindId, entity_id: entityId })
+          }
+          onAdoptSelected={(records) => openAdoptDriftDrawer(records)}
+        />
+      )}
+    </>
+  );
 
   return (
     <KeyboardRouter
@@ -885,8 +1732,13 @@ function ShellWorkspace({
       onMoveRow={handleMoveRow}
       onActivateRow={handleActivateRow}
       onQuickSearch={() => setCommandBarOpen(true)}
+      onToggleNav={handleToggleNav}
+      onToggleInspector={handleToggleInspector}
+      onToggleBottomDrawer={handleToggleBottomDrawer}
+      onQuickEntityJump={() => setCommandBarOpen(true)}
+      onReviewStagedDiff={() => navigateToView("branches")}
     >
-      <div className="marrow-shell">
+      <div ref={attachShellRef} className="marrow-shell">
         <Surface
           as="header"
           border="bottom"
@@ -947,12 +1799,95 @@ function ShellWorkspace({
         </Surface>
 
         <div className="marrow-workspace">
+          <nav
+            className="marrow-activity-rail"
+            data-workbench-region="rail"
+            aria-label="Activity Rail"
+            tabIndex={-1}
+          >
+            <div className="marrow-activity-group">
+              <button
+                type="button"
+                className="marrow-activity-btn"
+                aria-label="Entities View"
+                title="Entities (g l)"
+                aria-pressed={
+                  activeFullPageMount === null && activeView === "entities"
+                }
+                onClick={() => navigateToView("entities")}
+              >
+                <span aria-hidden="true">EN</span>
+              </button>
+              <button
+                type="button"
+                className="marrow-activity-btn"
+                aria-label="Drift Inbox View"
+                title="Drift Inbox (g d)"
+                aria-pressed={
+                  activeFullPageMount === null && activeView === "drift"
+                }
+                onClick={() => navigateToView("drift")}
+              >
+                <span aria-hidden="true">DR</span>
+              </button>
+              <button
+                type="button"
+                className="marrow-activity-btn"
+                aria-label="Branches and Diff View"
+                title="Branches (g b)"
+                aria-pressed={
+                  activeFullPageMount === null && activeView === "branches"
+                }
+                onClick={() => navigateToView("branches")}
+              >
+                <span aria-hidden="true">BR</span>
+              </button>
+            </div>
+
+            <div className="marrow-activity-group">
+              <button
+                type="button"
+                className="marrow-activity-btn"
+                aria-label="Toggle Primary Navigation"
+                title="Toggle Primary Navigation (Ctrl+B)"
+                aria-expanded={!layout.navCollapsed}
+                onClick={handleToggleNav}
+              >
+                <span aria-hidden="true">NV</span>
+              </button>
+              <button
+                type="button"
+                className="marrow-activity-btn"
+                aria-label="Toggle Contextual Inspector"
+                title="Toggle Contextual Inspector (Ctrl+Alt+I)"
+                aria-expanded={!layout.inspectorCollapsed}
+                onClick={handleToggleInspector}
+              >
+                <span aria-hidden="true">IN</span>
+              </button>
+              <button
+                type="button"
+                className="marrow-activity-btn"
+                aria-label="Toggle Bottom Workspace Drawer"
+                title="Toggle Bottom Workspace Drawer (Ctrl+J)"
+                aria-expanded={!layout.drawerCollapsed}
+                onClick={handleToggleBottomDrawer}
+              >
+                <span aria-hidden="true">DW</span>
+              </button>
+            </div>
+          </nav>
+
           <Surface
             as="aside"
             border="right"
             padded={false}
-            className="marrow-rail"
+            className="marrow-rail marrow-pane"
+            data-workbench-region="nav"
+            data-collapsed={layout.navCollapsed ? "true" : undefined}
+            inert={layout.navCollapsed ? true : undefined}
             aria-label="Blueprint Navigation Rail"
+            tabIndex={-1}
           >
             <div className="marrow-rail-section">
               <p className="marrow-rail-heading">Workspace</p>
@@ -1020,8 +1955,7 @@ function ShellWorkspace({
                             className="marrow-rail-item"
                             aria-current={isCurrent ? "page" : undefined}
                             onClick={() => {
-                              setSelectedKindId(entry.kindId);
-                              navigateToView("entities");
+                              selectKindAndNavigate(entry.kindId);
                             }}
                           >
                             <span>{entry.displayName}</span>
@@ -1051,7 +1985,7 @@ function ShellWorkspace({
                       type="button"
                       className="marrow-rail-item"
                       aria-current={isCurrent ? "page" : undefined}
-                      onClick={() => setActiveExtensionPageKey(pageKey)}
+                      onClick={() => store.openExtensionPage(pageKey)}
                     >
                       <span>{mount.slot.label ?? mount.plugin.id}</span>
                       <span className="marrow-kbd-hint">
@@ -1064,253 +1998,427 @@ function ShellWorkspace({
             ) : null}
           </Surface>
 
+          <div
+            className="marrow-sash marrow-sash--nav"
+            data-sash="nav"
+            data-sash-collapsed={layout.navCollapsed ? "true" : undefined}
+            aria-hidden="true"
+            onPointerDown={(e) => handleSashPointerDown("nav", e)}
+            onPointerMove={(e) => handleSashPointerMove("nav", e)}
+            onPointerUp={(e) => finishSashPointerDrag("nav", e)}
+            onPointerCancel={(e) => finishSashPointerDrag("nav", e)}
+          />
+
           <Surface
             as="main"
             border="none"
             padded={false}
-            className="marrow-main"
+            className="marrow-main marrow-pane"
+            data-workbench-region="stage"
             aria-label="Active Workspace View"
+            tabIndex={-1}
           >
-            {bannerError !== null && (
-              <StatusBanner
-                tone="error"
-                code={bannerError.code}
-                message={bannerError.message}
-                actionLabel="Retry"
-                onAction={() => setRefreshTick((t) => t + 1)}
-                onDismiss={() => setBannerError(null)}
-              />
-            )}
-
-            {disabledOverlayNotice !== undefined && (
-              <StatusBanner
-                tone="drift"
-                code={disabledOverlayNotice.reason}
-                message={`${disabledOverlayNotice.reason}: Overlay skipped ${disabledOverlayNotice.kind} ${disabledOverlayNotice.id} from ${disabledOverlayNotice.source}. Inspect overlay YAML configuration.`}
-              />
-            )}
-
-            {activePaletteAction !== null && (
-              <Surface
-                as="section"
-                border="bottom"
-                padded
-                aria-label="Extension command action"
-              >
-                <div className="marrow-view-toolbar">
-                  <div className="marrow-view-toolbar-group">
-                    <span className="marrow-section-title">
-                      {activePaletteAction.slot.label ??
-                        activePaletteAction.plugin.id}
-                    </span>
-                    <span className="marrow-code-uri">
-                      {`${activePaletteAction.plugin.id}@${activePaletteAction.plugin.version}`}
-                    </span>
-                  </div>
-                  <Button
-                    variant="ghost"
-                    compact
-                    onClick={() => setActivePaletteAction(null)}
-                  >
-                    Dismiss Action
-                  </Button>
+            {compareTargetRef !== null ? (
+              <div className="marrow-stage-compare">
+                <div className="marrow-stage-compare__primary">
+                  {stagePrimaryContent}
                 </div>
-                <DeclarativeWorkerHost
-                  plugin={activePaletteAction.plugin}
-                  slot={activePaletteAction.slot}
-                  contextEpoch={contextEpoch}
-                  branch={activeBranchWire}
-                  renderPayload={{
-                    slot_id: "command.palette_action",
-                    selected_kind_id: selectedKindId,
-                  }}
-                  principalCanWrite={principalCanWrite}
-                  tokenSync={tokenSync}
-                  onProposeMutation={openExtensionProposalSheet}
-                  onNavigate={handleExtensionNavigate}
-                />
-              </Surface>
+                <section
+                  className="marrow-compare-pane"
+                  aria-label="Compare Target Snapshot"
+                >
+                  <div className="marrow-view-header">
+                    <div className="marrow-view-title-group">
+                      <h2 className="marrow-view-title">
+                        {`Compare: ${compareBranchRecord?.name ?? compareTargetRef}`}
+                      </h2>
+                      <span className="marrow-view-meta">
+                        {compareBranchRecord?.snapshot_id ?? "target snapshot"}
+                      </span>
+                    </div>
+                    <div className="marrow-inline-chips">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        compact
+                        onClick={() => navigateToView("branches")}
+                      >
+                        Open Full Branch Diff
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        compact
+                        onClick={() =>
+                          store.updateQueryImmediate({ compare: undefined })
+                        }
+                      >
+                        Exit Compare
+                      </Button>
+                    </div>
+                  </div>
+                  <div className="marrow-compare-body">
+                    <div className="marrow-drawer-meta">
+                      <div className="marrow-meta-pair">
+                        <span className="marrow-meta-key">Active Branch</span>
+                        <span className="marrow-meta-val">
+                          {`${activeBranch.name} (${activeBranch.snapshot_id})`}
+                        </span>
+                      </div>
+                      <div className="marrow-meta-pair">
+                        <span className="marrow-meta-key">Target Branch</span>
+                        <span className="marrow-meta-val">
+                          {compareBranchRecord !== null
+                            ? `${compareBranchRecord.name} (${compareBranchRecord.snapshot_id})`
+                            : compareTargetRef}
+                        </span>
+                      </div>
+                      <div className="marrow-meta-pair">
+                        <span className="marrow-meta-key">
+                          Active Watermarks
+                        </span>
+                        <span className="marrow-meta-val">
+                          {`intended ${activeBranch.last_intended_seq} / observed ${activeBranch.last_observed_seq}`}
+                        </span>
+                      </div>
+                      <div className="marrow-meta-pair">
+                        <span className="marrow-meta-key">
+                          Target Watermarks
+                        </span>
+                        <span className="marrow-meta-val">
+                          {compareBranchRecord !== null
+                            ? `intended ${compareBranchRecord.last_intended_seq} / observed ${compareBranchRecord.last_observed_seq}`
+                            : "awaiting branch resolution"}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+              </div>
+            ) : (
+              stagePrimaryContent
             )}
+          </Surface>
 
-            {activeFullPageMount !== null && (
-              <section
-                className="marrow-view-pane"
-                aria-label={`Extension Page ${activeFullPageMount.slot.label ?? activeFullPageMount.plugin.id}`}
-              >
-                <div className="marrow-view-toolbar">
-                  <div className="marrow-view-toolbar-group">
-                    <h2 className="marrow-view-title">
-                      {activeFullPageMount.slot.label ??
-                        activeFullPageMount.plugin.id}
-                    </h2>
-                    <span className="marrow-code-uri">
-                      {`${activeFullPageMount.plugin.id}@${activeFullPageMount.plugin.version}`}
-                    </span>
-                    <span className="marrow-code-uri">
-                      {activeBranch.snapshot_id}
-                    </span>
-                  </div>
-                  <div className="marrow-view-toolbar-group">
-                    <Button
-                      variant="secondary"
-                      compact
-                      onClick={() => navigateToView("entities")}
-                    >
-                      Back to Entities
-                    </Button>
-                  </div>
+          <div
+            className="marrow-sash marrow-sash--inspector"
+            data-sash="inspector"
+            data-sash-collapsed={
+              layout.inspectorCollapsed ? "true" : undefined
+            }
+            aria-hidden="true"
+            onPointerDown={(e) => handleSashPointerDown("inspector", e)}
+            onPointerMove={(e) => handleSashPointerMove("inspector", e)}
+            onPointerUp={(e) => finishSashPointerDrag("inspector", e)}
+            onPointerCancel={(e) => finishSashPointerDrag("inspector", e)}
+          />
+
+          <Surface
+            as="aside"
+            border="left"
+            padded={false}
+            className="marrow-inspector marrow-pane"
+            data-workbench-region="inspector"
+            data-collapsed={layout.inspectorCollapsed ? "true" : undefined}
+            data-expanded={layout.inspectorExpanded ? "true" : undefined}
+            inert={layout.inspectorCollapsed ? true : undefined}
+            aria-label="Contextual Inspector"
+            tabIndex={-1}
+          >
+            <div className="marrow-inspector-header">
+              <h2 className="marrow-inspector-title">Contextual Inspector</h2>
+              <div className="marrow-inspector-actions">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  compact
+                  aria-pressed={layout.inspectorExpanded}
+                  onClick={handleToggleInspectorExpand}
+                >
+                  {layout.inspectorExpanded
+                    ? "Restore Inspector"
+                    : "Expand Inspector"}
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  compact
+                  title="Collapse Inspector (Ctrl+Alt+I)"
+                  onClick={handleToggleInspector}
+                >
+                  Collapse Inspector
+                </Button>
+              </div>
+            </div>
+
+            <div className="marrow-inspector-body">
+              <div className="marrow-drawer-meta">
+                <div className="marrow-meta-pair">
+                  <span className="marrow-meta-key">Active Branch</span>
+                  <span className="marrow-meta-val">{activeBranch.name}</span>
                 </div>
-                <IframeSandboxHost
-                  plugin={activeFullPageMount.plugin}
-                  slot={activeFullPageMount.slot}
-                  contextEpoch={contextEpoch}
-                  branch={activeBranchWire}
-                  principalCanWrite={principalCanWrite}
-                  tokenSync={tokenSync}
-                  onProposeMutation={openExtensionProposalSheet}
-                  onNavigate={handleExtensionNavigate}
-                />
-              </section>
-            )}
+                <div className="marrow-meta-pair">
+                  <span className="marrow-meta-key">Snapshot ID</span>
+                  <span className="marrow-meta-val">
+                    {activeBranch.snapshot_id}
+                  </span>
+                </div>
+                <div className="marrow-meta-pair">
+                  <span className="marrow-meta-key">Split Watermarks</span>
+                  <span className="marrow-meta-val">
+                    {`intended ${activeBranch.last_intended_seq} / observed ${activeBranch.last_observed_seq}`}
+                  </span>
+                </div>
+                <div className="marrow-meta-pair">
+                  <span className="marrow-meta-key">Schema Bundle ID</span>
+                  <span className="marrow-meta-val">
+                    {activeSchemaBundleId}
+                  </span>
+                </div>
+              </div>
 
-            {activeFullPageMount === null &&
-              activeView === "entities" &&
-              entitiesSubView.mode === "list" && (
-                <ListView
-                  branch={activeBranch}
-                  kind={activeKindDescriptor}
-                  fallbackKind={activeFallbackKind}
-                  viewOverride={
-                    selectedKindId.length > 0
-                      ? bootstrap?.views.kinds?.[selectedKindId]
-                      : undefined
-                  }
-                  driftItems={driftRows}
-                  selectedRowIndex={selectedRowIndex}
-                  onSelectRowIndex={(idx) => setSelectedRowIndex(idx)}
-                  onInspectEntity={(entity) => openEntityDetail(entity)}
-                  onCreateEntity={(kind) => openCreateEntityDrawer(kind)}
-                  onError={handleApiFailure}
-                  refreshTick={refreshTick}
-                  plugins={activePlugins}
-                  contextEpoch={contextEpoch}
-                  tokenSync={tokenSync}
-                  principalCanWrite={principalCanWrite}
-                  onProposeMutation={openExtensionProposalSheet}
-                  onExtensionNavigate={handleExtensionNavigate}
-                />
-              )}
-
-            {activeFullPageMount === null &&
-              activeView === "entities" &&
-              entitiesSubView.mode === "detail" && (
-                <EntityDetailView
-                  branch={activeBranch}
-                  entity={entitiesSubView.entity}
-                  kind={activeDetailKind}
-                  allKinds={allKindDescriptors}
-                  viewOverride={
-                    bootstrap?.views.kinds?.[entitiesSubView.entity.kind_id]
-                  }
-                  driftItems={driftRows}
-                  principal={principal}
-                  onBackToList={() => {
-                    setEntitiesSubView({ mode: "list" });
-                  }}
-                  onEditEntity={(kind, entity) =>
-                    openEditEntityDrawer(kind, entity)
-                  }
-                  onEditSidecarAspect={(aspectKind, existing, lockedJoin) =>
-                    openEditSidecarDrawer(aspectKind, existing, lockedJoin)
-                  }
-                  onAdoptDrift={(records) => openAdoptDriftDrawer(records)}
-                  onOpenRelations={(entity) => {
-                    setEntitiesSubView({
-                      mode: "relations",
-                      rootKindId: entity.kind_id,
-                      rootEntityId: entity.entity_id,
-                      previousEntity: entity,
-                    });
-                  }}
-                  onError={handleApiFailure}
-                  refreshTick={refreshTick}
-                  plugins={activePlugins}
-                  contextEpoch={contextEpoch}
-                  tokenSync={tokenSync}
-                  principalCanWrite={principalCanWrite}
-                  onProposeMutation={openExtensionProposalSheet}
-                  onExtensionNavigate={handleExtensionNavigate}
-                />
-              )}
-
-            {activeFullPageMount === null &&
-              activeView === "entities" &&
-              entitiesSubView.mode === "relations" && (
-                <RelationInspectorView
-                  branch={activeBranch}
-                  rootKindId={entitiesSubView.rootKindId}
-                  rootEntityId={entitiesSubView.rootEntityId}
-                  viewOverride={
-                    bootstrap?.views.kinds?.[entitiesSubView.rootKindId]
-                  }
-                  onSelectEntity={(kindId, entityId) =>
-                    openEntityDetail({ kind_id: kindId, entity_id: entityId })
-                  }
-                  onBack={() => {
-                    const prev = entitiesSubView.previousEntity;
-                    if (prev !== null) {
-                      setEntitiesSubView({ mode: "detail", entity: prev });
-                    } else {
-                      setEntitiesSubView({ mode: "list" });
+              <div className="marrow-plane-card">
+                <div className="marrow-plane-header">
+                  <span className="marrow-field-name">Open Drift Summary</span>
+                  <StatusDot
+                    status={scopedDrifts.length > 0 ? "drift" : "ok"}
+                    label={
+                      scopedDrifts.length > 0
+                        ? `${scopedDrifts.length} open`
+                        : "0 open"
                     }
-                  }}
-                  onError={handleApiFailure}
-                  refreshTick={refreshTick}
-                  plugins={activePlugins}
-                  contextEpoch={contextEpoch}
-                  tokenSync={tokenSync}
-                  principalCanWrite={principalCanWrite}
-                  onProposeMutation={openExtensionProposalSheet}
-                  onExtensionNavigate={handleExtensionNavigate}
-                />
-              )}
+                    mono
+                  />
+                </div>
+                <div className="marrow-field-list">
+                  <div className="marrow-field-row">
+                    <div className="marrow-field-top">
+                      <span className="marrow-field-name">Scope</span>
+                      <span className="marrow-field-value">
+                        {activeDetailEntity !== null
+                          ? `${activeDetailEntity.kind_id} / ${activeDetailEntity.entity_id}`
+                          : selectedKindId.length > 0
+                            ? selectedKindId
+                            : "All Schema Kinds"}
+                      </span>
+                    </div>
+                  </div>
+                  {scopedDrifts.length > 0 ? (
+                    <div className="marrow-field-row">
+                      <div className="marrow-field-top">
+                        <span className="marrow-field-name">
+                          {`Branch Total: ${driftRows.length} open`}
+                        </span>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          compact
+                          onClick={() => navigateToView("drift")}
+                        >
+                          Open Drift Inbox
+                        </Button>
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+              </div>
 
-            {activeFullPageMount === null && activeView === "branches" && (
-              <BranchDiffView
-                branch={activeBranch}
-                branches={branches}
-                principal={principal}
-                onSelectBranch={(branchId) => selectBranch(branchId)}
-                onOpenProvenance={openProvenanceDrawer}
-                onMutated={() => setRefreshTick((t) => t + 1)}
-                onError={handleApiFailure}
-                refreshTick={refreshTick}
-                plugins={activePlugins}
-                contextEpoch={contextEpoch}
-                tokenSync={tokenSync}
-                principalCanWrite={principalCanWrite}
-                onProposeMutation={openExtensionProposalSheet}
-                onExtensionNavigate={handleExtensionNavigate}
-              />
-            )}
-
-            {activeFullPageMount === null && activeView === "drift" && (
-              <DriftInboxView
-                branch={activeBranch}
-                items={driftRows}
-                truncated={Boolean(driftPage?.truncated)}
-                selectedRowIndex={selectedRowIndex}
-                onSelectRowIndex={(idx) => setSelectedRowIndex(idx)}
-                onInspectEntity={(kindId, entityId) =>
-                  openEntityDetail({ kind_id: kindId, entity_id: entityId })
-                }
-                onAdoptSelected={(records) => openAdoptDriftDrawer(records)}
-              />
-            )}
+              <div className="marrow-plane-card">
+                <div className="marrow-plane-header">
+                  <span className="marrow-field-name">
+                    Dual-Plane Quick Preview
+                  </span>
+                  <span className="marrow-kbd-hint">Intended vs Observed</span>
+                </div>
+                {activeDetailEntity !== null ? (
+                  <div className="marrow-field-list">
+                    {collectPreviewFieldNames(
+                      activeDetailEntity,
+                      activeDetailKind,
+                    ).map((fieldName) => {
+                      const fieldDesc = detailFieldMap.get(fieldName);
+                      const intendedVal =
+                        activeDetailEntity.intended?.[fieldName];
+                      const observedVal =
+                        activeDetailEntity.observed?.[fieldName];
+                      return (
+                        <div key={fieldName} className="marrow-field-row">
+                          <span className="marrow-field-name">{fieldName}</span>
+                          <div className="marrow-field-top">
+                            <span className="marrow-meta-key">Intended</span>
+                            <span className="marrow-field-value">
+                              {formatPreviewScalar(fieldDesc, intendedVal)}
+                            </span>
+                          </div>
+                          <div className="marrow-field-top">
+                            <span className="marrow-meta-key">Observed</span>
+                            <span className="marrow-field-value">
+                              {formatPreviewScalar(fieldDesc, observedVal)}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : selectedDriftRow !== null ? (
+                  <div className="marrow-field-list">
+                    <div className="marrow-field-row">
+                      <span className="marrow-field-name">
+                        {`${selectedDriftRow.kind_id} · ${selectedDriftRow.field_name}`}
+                      </span>
+                      <div className="marrow-field-top">
+                        <span className="marrow-meta-key">Intended</span>
+                        <span className="marrow-field-value">
+                          {formatPreviewScalar(
+                            undefined,
+                            selectedDriftRow.intended_value,
+                          )}
+                        </span>
+                      </div>
+                      <div className="marrow-field-top">
+                        <span className="marrow-meta-key">Observed</span>
+                        <span className="marrow-field-value">
+                          {formatPreviewScalar(
+                            undefined,
+                            selectedDriftRow.observed_value,
+                          )}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="marrow-field-list">
+                    <div className="marrow-field-row">
+                      <div className="marrow-field-top">
+                        <span className="marrow-field-name">Active Kind</span>
+                        <span className="marrow-field-value">
+                          {activeKindDescriptor?.kind_id ??
+                            (selectedKindId || "None")}
+                        </span>
+                      </div>
+                      <div className="marrow-field-top">
+                        <span className="marrow-meta-key">Schema Fields</span>
+                        <span className="marrow-field-value">
+                          {activeKindDescriptor !== null
+                            ? `${activeKindDescriptor.fields.length} declared`
+                            : "Select an Entity to compare planes"}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
           </Surface>
         </div>
 
-        <section aria-label="Workspace Drawers">
+        <div
+          className="marrow-sash marrow-sash--drawer"
+          data-sash="drawer"
+          data-sash-collapsed={layout.drawerCollapsed ? "true" : undefined}
+          aria-hidden="true"
+          onPointerDown={(e) => handleSashPointerDown("drawer", e)}
+          onPointerMove={(e) => handleSashPointerMove("drawer", e)}
+          onPointerUp={(e) => finishSashPointerDrag("drawer", e)}
+          onPointerCancel={(e) => finishSashPointerDrag("drawer", e)}
+        />
+
+        <Surface
+          as="section"
+          border="top"
+          padded={false}
+          className="marrow-bottom-drawer marrow-pane"
+          data-workbench-region="drawer"
+          data-collapsed={layout.drawerCollapsed ? "true" : undefined}
+          inert={layout.drawerCollapsed ? true : undefined}
+          aria-label="Bottom Workspace Drawer"
+          tabIndex={-1}
+        >
+          <div className="marrow-bottom-drawer-header">
+            <span className="marrow-inspector-title">
+              Bottom Workspace Drawer
+            </span>
+            <div className="marrow-inline-chips">
+              <Button
+                type="button"
+                variant="secondary"
+                compact
+                onClick={() => navigateToView("branches")}
+              >
+                Open Branch Diff
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                compact
+                onClick={openProvenanceDrawer}
+              >
+                Provenance & Revert
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                compact
+                title="Collapse Bottom Drawer (Ctrl+J)"
+                onClick={handleToggleBottomDrawer}
+              >
+                Collapse Drawer
+              </Button>
+            </div>
+          </div>
+
+          <div className="marrow-bottom-drawer-grid">
+            <div className="marrow-meta-pair">
+              <span className="marrow-meta-key">Staged Branch Status</span>
+              <span className="marrow-meta-val">
+                {`${activeBranch.name} (${activeBranch.status}) · ${principalCanWrite ? "branch_write" : "read_only"}`}
+              </span>
+            </div>
+            <div className="marrow-meta-pair">
+              <span className="marrow-meta-key">Open Drift Queue</span>
+              <span className="marrow-meta-val">
+                {`${driftRows.length} open on ${activeBranch.name}`}
+              </span>
+            </div>
+            <div className="marrow-meta-pair">
+              <span className="marrow-meta-key">Snapshot Lineage</span>
+              <span className="marrow-meta-val">
+                {`base ${activeBranch.base_snapshot_seq} -> head ${activeBranch.head_snapshot_seq ?? activeBranch.last_snapshot_seq}`}
+              </span>
+            </div>
+          </div>
+        </Surface>
+
+        <footer className="marrow-statusbar" aria-label="Workbench Status Bar">
+          <div className="marrow-statusbar-group">
+            <span className="marrow-statusbar-item">
+              {`Branch: ${activeBranch.name} (${activeBranch.snapshot_id})`}
+            </span>
+            <span className="marrow-statusbar-item">
+              {`Drift: ${driftRows.length} open`}
+            </span>
+          </div>
+          <div className="marrow-statusbar-group">
+            <span className="marrow-statusbar-item">
+              {`Context Epoch: ${contextEpoch}`}
+            </span>
+            <span className="marrow-statusbar-item">CSP: air-gap</span>
+            <button
+              type="button"
+              className="marrow-statusbar-btn"
+              aria-expanded={!layout.drawerCollapsed}
+              title="Toggle Bottom Workspace Drawer (Ctrl+J)"
+              onClick={handleToggleBottomDrawer}
+            >
+              Drawer
+            </button>
+          </div>
+        </footer>
+
+        <section
+          className="marrow-overlay-host"
+          aria-label="Workspace Drawers"
+        >
           <TypedFormDrawer
             open={typedFormState !== null}
             branch={activeBranch}
@@ -1343,11 +2451,11 @@ function ShellWorkspace({
             open={provenanceOpen}
             branch={activeBranch}
             principal={principal}
-            onClose={() => setProvenanceOpen(false)}
+            onClose={closeProvenanceDrawer}
             onReverted={(stagingBranchId) => {
-              setProvenanceOpen(false);
+              closeProvenanceDrawer();
               selectBranch(stagingBranchId);
-              setActiveView("branches");
+              store.navigateToView("branches");
               setRefreshTick((t) => t + 1);
             }}
           />
@@ -1362,20 +2470,67 @@ function ShellWorkspace({
               setRefreshTick((t) => t + 1);
             }}
           />
-        </section>
 
-        <CommandBar
-          open={commandBarOpen}
-          items={commandItems}
-          onClose={() => setCommandBarOpen(false)}
-          placeholder="Search Schema Kinds, Branches, or Drift Inbox..."
-        />
+          <CommandBar
+            open={commandBarOpen}
+            items={commandItems}
+            onClose={() => setCommandBarOpen(false)}
+            placeholder="Search Schema Kinds, Branches, or Drift Inbox..."
+          />
+        </section>
       </div>
     </KeyboardRouter>
   );
 }
 
-export function AppShell() {
+function createShellWorkbenchStore(): WorkbenchStore {
+  return new WorkbenchStore({
+    history: createBrowserHistoryAdapter(),
+    syncHistory: true,
+  });
+}
+
+function AuthenticatedShell({
+  onSignOut,
+  layoutPersistence,
+}: {
+  onSignOut: (code?: string, message?: string) => void;
+  layoutPersistence?: LayoutPersistence;
+}) {
+  const [store, setStore] = useState<WorkbenchStore>(() =>
+    createShellWorkbenchStore(),
+  );
+  const disposedStoreRef = useRef<WorkbenchStore | null>(null);
+
+  useEffect(() => {
+    if (disposedStoreRef.current === store) {
+      const fresh = createShellWorkbenchStore();
+      disposedStoreRef.current = null;
+      setStore(fresh);
+      return;
+    }
+    const owned = store;
+    return () => {
+      disposedStoreRef.current = owned;
+      owned.dispose();
+    };
+  }, [store]);
+
+  return (
+    <ActiveBranchProvider store={store}>
+      <ShellWorkspace
+        onSignOut={onSignOut}
+        layoutPersistence={layoutPersistence}
+      />
+    </ActiveBranchProvider>
+  );
+}
+
+export interface AppShellProps {
+  readonly layoutPersistence?: LayoutPersistence;
+}
+
+export function AppShell({ layoutPersistence }: AppShellProps = {}) {
   const [authenticated, setAuthenticated] = useState<boolean>(() =>
     hasBearerToken(),
   );
@@ -1409,13 +2564,12 @@ export function AppShell() {
   }
 
   return (
-    <ActiveBranchProvider>
-      <ShellWorkspace
-        onSignOut={(code, message) => {
-          setAuthenticated(false);
-          setAuthReason({ code, message });
-        }}
-      />
-    </ActiveBranchProvider>
+    <AuthenticatedShell
+      layoutPersistence={layoutPersistence}
+      onSignOut={(code, message) => {
+        setAuthenticated(false);
+        setAuthReason({ code, message });
+      }}
+    />
   );
 }

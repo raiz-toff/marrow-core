@@ -9,6 +9,9 @@
 ## 1. Visual Hierarchy and Surface Rules
 
 - Use a neutral zinc blueprint and terminal layout.
+- Order stylesheets with `@layer reset, tokens, primitives, shell, views, extensions, overrides`.
+- Do not write unlayered top-level CSS rules in host stylesheets.
+- Set `container-type: inline-size` on workbench panes and use `@container` size queries.
 - Use `1px` hairline borders to separate surfaces and table cells.
 - Use one internal primitive kit in the Core Host Shell. Do not mix third-party UI kits.
 - Use flat `6px` or `8px` geometric dots and `1px` outlined chips for status.
@@ -42,6 +45,11 @@ The Host SDK sends these exact 13 tokens and `color_scheme` (`"light" | "dark"`)
 
 Components must reference `--marrow-*` tokens, not raw hex colors.
 Body text contrast must stay `>= 4.5:1`. Border and focus contrast must stay `>= 3:1`.
+
+- Resolve light and dark colors in CSS via `color-scheme: light dark` and `light-dark()`.
+- Register geometry custom properties (`--ui-*`, `--marrow-radius-*`, `--ext-*`) with top-level `@property` descriptors.
+- Canvas and WebGPU views read resolved hex colors from `ThemeTokenCache`, never per frame.
+- Inject read-only `--wb-*` token aliases only inside MCP Apps (`text/html;profile=mcp-app`) frames.
 
 ---
 
