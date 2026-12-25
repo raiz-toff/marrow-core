@@ -13,6 +13,7 @@ import {
   formatTruncatedListMessage,
 } from "../api/errors";
 import type {
+  BlueprintDescriptor,
   BootstrapPlugin,
   BranchRecord,
   DriftRecord,
@@ -53,6 +54,8 @@ export interface ListViewProps {
   onSelectRowIndex: (index: number) => void;
   onInspectEntity: (entity: EntityRecord) => void;
   onCreateEntity: (kind: KindDescriptor) => void;
+  blueprints?: ReadonlyArray<BlueprintDescriptor>;
+  onCreateFromBlueprint?: (blueprint: BlueprintDescriptor) => void;
   onError: (err: unknown) => void;
   refreshTick: number;
   plugins?: ReadonlyArray<BootstrapPlugin>;
@@ -205,6 +208,8 @@ export function ListView({
   onSelectRowIndex,
   onInspectEntity,
   onCreateEntity,
+  blueprints,
+  onCreateFromBlueprint,
   onError,
   refreshTick,
   plugins,
@@ -240,22 +245,34 @@ export function ListView({
   }, [kind]);
 
   const filterableFields = React.useMemo(() => {
+    let base: string[] = [];
     if (kind && kind.fields.length > 0) {
-      return kind.fields
+      base = kind.fields
         .filter((f) => f.type !== "secret_ref")
         .map((f) => f.name);
-    }
-    if (fallbackKind) {
+    } else if (fallbackKind) {
       const merged = new Set<string>([
         ...fallbackKind.spec_columns,
         ...fallbackKind.obs_columns,
       ]);
       merged.delete("branch_id");
       merged.delete("snapshot_seq");
-      return Array.from(merged);
+      base = Array.from(merged);
     }
-    return [];
-  }, [kind, fallbackKind]);
+    if (activeKindId.length > 0 && !base.includes("template_origin_ref")) {
+      return [...base, "template_origin_ref"];
+    }
+    return base;
+  }, [kind, fallbackKind, activeKindId]);
+
+  const kindBlueprints = React.useMemo(
+    () =>
+      kind
+        ? (blueprints ?? []).filter((bp) => bp.root_kind === kind.kind_id)
+        : [],
+    [blueprints, kind],
+  );
+  const primaryBlueprint = kindBlueprints[0];
 
   React.useEffect(() => {
     setCurrentCursor(null);
@@ -701,6 +718,17 @@ export function ListView({
               </option>
             ))}
           </select>
+          {kind &&
+          primaryBlueprint !== undefined &&
+          onCreateFromBlueprint ? (
+            <Button
+              variant="secondary"
+              compact
+              onClick={() => onCreateFromBlueprint(primaryBlueprint)}
+            >
+              Create from Blueprint
+            </Button>
+          ) : null}
           {kind ? (
             <Button
               variant="primary"

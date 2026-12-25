@@ -225,6 +225,9 @@ func (s *Server) toolBranchDiff(ctx context.Context, cap auth.Capability, raw js
 		scoped := ownership.FilterReadMap(cap, m.KindID, m.Fields)
 		fields, red := redactMap(scoped, m.KindID, m.Plane == "observed" && st, s.secretFields, maxF, &truncF)
 		item := map[string]any{"op": m.Op, "kind_id": m.KindID, "entity_id": m.EntityID, "plane": m.Plane, "fields": fields}
+		if m.TemplateOriginRef != "" {
+			item["template_origin_ref"] = m.TemplateOriginRef
+		}
 		if m.Plane == "observed" {
 			markUntrusted(item, red)
 		}

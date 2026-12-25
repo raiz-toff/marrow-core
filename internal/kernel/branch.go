@@ -46,13 +46,14 @@ type BranchRecord struct {
 }
 
 type EntityMutation struct {
-	Op          string // "create", "update", or "delete"
-	NamespaceID string // UUID; empty defaults to defaultNamespaceID
-	KindID      string
-	EntityID    string // UUIDv7
-	Plane       string // "intended" or "observed"
-	Fields      map[string]any
-	Slots       []SlotWrite
+	Op                string // "create", "update", or "delete"
+	NamespaceID       string // UUID; empty defaults to defaultNamespaceID
+	KindID            string
+	EntityID          string // UUIDv7
+	Plane             string // "intended" or "observed"
+	TemplateOriginRef string // optional "<pack_id>@<ver>/<blueprint_id>" audit tag
+	Fields            map[string]any
+	Slots             []SlotWrite
 }
 
 type MutationBatch struct {
@@ -76,13 +77,14 @@ type CommitReceipt struct {
 }
 
 type EntityView struct {
-	BranchID    int64
-	NamespaceID string
-	KindID      string
-	EntityID    string
-	SnapshotSeq int64
-	Intended    map[string]any
-	Observed    map[string]any
+	BranchID          int64
+	NamespaceID       string
+	KindID            string
+	EntityID          string
+	TemplateOriginRef string
+	SnapshotSeq       int64
+	Intended          map[string]any
+	Observed          map[string]any
 }
 
 func (s *PGStore) CreateBranch(ctx context.Context, spec BranchSpec) (BranchRecord, error) {
@@ -189,11 +191,11 @@ func (s *PGStore) ReadEntity(ctx context.Context, branchID, snapshotSeq int64, k
 			return err
 		}
 		baseSeq := map[bool]int64{true: branch.BaseSnapshotSeq, false: snapshotSeq}[branch.BranchID > 0]
-		var nsID string
-		if err := tx.QueryRow(ctx, `SELECT namespace_id::text FROM entity_index WHERE kind_id=$2 AND entity_id=$3::uuid AND ((branch_id=$1 AND sys_range @> $4::bigint) OR (branch_id=0 AND sys_range @> $5::bigint)) ORDER BY branch_id DESC LIMIT 1`, branch.BranchID, kindID, entityID, snapshotSeq, baseSeq).Scan(&nsID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		var nsID, originRef string
+		if err := tx.QueryRow(ctx, `SELECT namespace_id::text, COALESCE(template_origin_ref, '') FROM entity_index WHERE kind_id=$2 AND entity_id=$3::uuid AND ((branch_id=$1 AND sys_range @> $4::bigint) OR (branch_id=0 AND sys_range @> $5::bigint)) ORDER BY branch_id DESC LIMIT 1`, branch.BranchID, kindID, entityID, snapshotSeq, baseSeq).Scan(&nsID, &originRef); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		view, found = EntityView{BranchID: branchID, NamespaceID: nsID, KindID: kindID, EntityID: entityID, SnapshotSeq: snapshotSeq, Intended: intended, Observed: observed}, true
+		view, found = EntityView{BranchID: branchID, NamespaceID: nsID, KindID: kindID, EntityID: entityID, TemplateOriginRef: originRef, SnapshotSeq: snapshotSeq, Intended: intended, Observed: observed}, true
 		return nil
 	})
 }
@@ -423,7 +425,20 @@ func closeEntityPhaseATx(ctx context.Context, tx pgx.Tx, branchID, newSnapSeq in
 }
 
 func insertEntityPhaseBTx(ctx context.Context, tx pgx.Tx, branchID, newSnapSeq int64, ent EntityMutation, planeTable string, cols []string, carried map[string]any) error {
-	if _, err := tx.Exec(ctx, `INSERT INTO entity_index (branch_id, namespace_id, entity_id, kind_id, sys_range) VALUES ($1,$2::uuid,$3::uuid,$4,int8range($5,NULL,'[)')) ON CONFLICT (branch_id, entity_id) WHERE upper_inf(sys_range) DO NOTHING`, branchID, ent.NamespaceID, ent.EntityID, ent.KindID, newSnapSeq); err != nil {
+	originRef := ent.TemplateOriginRef
+	if originRef == "" {
+		err := tx.QueryRow(ctx, `SELECT COALESCE(template_origin_ref, '') FROM entity_index WHERE branch_id=$1 AND entity_id=$2::uuid AND upper_inf(sys_range) LIMIT 1`, branchID, ent.EntityID).Scan(&originRef)
+		if errors.Is(err, pgx.ErrNoRows) && branchID > 0 {
+			err = tx.QueryRow(ctx, `SELECT COALESCE(e.template_origin_ref, '') FROM entity_index e JOIN branches b ON b.branch_id=$1 WHERE e.branch_id=0 AND e.entity_id=$2::uuid AND e.sys_range @> b.base_snapshot_seq::bigint AND NOT EXISTS (SELECT 1 FROM branch_tombstones t WHERE t.branch_id=$1 AND t.entity_id=e.entity_id AND t.plane='intended') LIMIT 1`, branchID, ent.EntityID).Scan(&originRef)
+		}
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+	}
+	if _, err := tx.Exec(ctx, `UPDATE entity_index SET sys_range=int8range(lower(sys_range),$1,'[)') WHERE branch_id=$2 AND entity_id=$3::uuid AND upper_inf(sys_range) AND lower(sys_range)<$1 AND COALESCE(template_origin_ref,'')<>COALESCE($4,'')`, newSnapSeq, branchID, ent.EntityID, originRef); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO entity_index (branch_id, namespace_id, entity_id, kind_id, template_origin_ref, sys_range) VALUES ($1,$2::uuid,$3::uuid,$4,NULLIF($5,''),int8range($6,NULL,'[)')) ON CONFLICT (branch_id, entity_id) WHERE upper_inf(sys_range) DO UPDATE SET template_origin_ref=COALESCE(EXCLUDED.template_origin_ref, entity_index.template_origin_ref)`, branchID, ent.NamespaceID, ent.EntityID, ent.KindID, originRef, newSnapSeq); err != nil {
 		return err
 	}
 	qTable, err := QuoteIdentifier(planeTable)

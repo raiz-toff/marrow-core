@@ -38,6 +38,7 @@ type Overlay struct {
 	ddlPlan     kernel.BundleDDLPlan
 	kinds       []schema.KindDescriptor
 	relations   []schema.RelationDescriptor
+	blueprints  []schema.BlueprintDescriptor
 	packs       map[string]packState
 	plugins     map[string]pluginState
 	byAsset     map[string]map[string][]byte
@@ -55,6 +56,7 @@ type packState struct {
 	policyRules                            []schema.CELPolicySpec
 	kinds                                  []schema.KindDescriptor
 	relations                              []schema.RelationDescriptor
+	blueprints                             []schema.BlueprintDescriptor
 }
 
 type pluginState struct {
@@ -116,15 +118,16 @@ type bootstrapPrincipal struct {
 }
 
 type bootstrapPayload struct {
-	Principal *bootstrapPrincipal         `json:"principal,omitempty"`
-	Layers    []string                    `json:"layers"`
-	Theme     bootstrapTheme              `json:"theme"`
-	Views     schema.ViewsOverride        `json:"views"`
-	Kinds     []schema.KindDescriptor     `json:"kinds"`
-	Relations []schema.RelationDescriptor `json:"relations"`
-	Plugins   []bootstrapPlugin           `json:"plugins"`
-	Packs     []bootstrapPack             `json:"packs"`
-	Disabled  []disabledEntry             `json:"disabled"`
+	Principal  *bootstrapPrincipal          `json:"principal,omitempty"`
+	Layers     []string                     `json:"layers"`
+	Theme      bootstrapTheme               `json:"theme"`
+	Views      schema.ViewsOverride         `json:"views"`
+	Kinds      []schema.KindDescriptor      `json:"kinds"`
+	Relations  []schema.RelationDescriptor  `json:"relations"`
+	Blueprints []schema.BlueprintDescriptor `json:"blueprints,omitempty"`
+	Plugins    []bootstrapPlugin            `json:"plugins"`
+	Packs      []bootstrapPack              `json:"packs"`
+	Disabled   []disabledEntry              `json:"disabled"`
 }
 
 // LoadOverlay merges embedded < system < workspace layers with containment and no-downgrade shadowing.
@@ -277,7 +280,8 @@ func (ov *Overlay) loadPacksDir(layer, rootReal string, pubKeys map[string]ed255
 			ov.packs[id] = packState{id: id, version: version, source: layer, reason: "PACK_INVALID"}
 			continue
 		}
-		ov.packs[id] = packState{id: id, version: version, source: layer, entryPath: entryPath, active: true, secretFields: sf, fieldPlanes: fp, fieldOwners: fo, policyRules: polRules, kinds: kinds, relations: rels}
+		bps, _ := schema.ExtractPackBlueprints(entryPath)
+		ov.packs[id] = packState{id: id, version: version, source: layer, entryPath: entryPath, active: true, secretFields: sf, fieldPlanes: fp, fieldOwners: fo, policyRules: polRules, kinds: kinds, relations: rels, blueprints: bps}
 	}
 }
 
@@ -376,6 +380,7 @@ func (ov *Overlay) rebuildIndexes() {
 	ov.ddlPlan = kernel.BundleDDLPlan{}
 	ov.kinds = nil
 	ov.relations = nil
+	ov.blueprints = nil
 	ov.byAsset = map[string]map[string][]byte{}
 	packIDs := make([]string, 0, len(ov.packs))
 	var activePaths []string
@@ -429,11 +434,18 @@ func (ov *Overlay) rebuildIndexes() {
 		ov.policyRules = append(ov.policyRules, p.policyRules...)
 		ov.kinds = append(ov.kinds, p.kinds...)
 		ov.relations = append(ov.relations, p.relations...)
+		ov.blueprints = append(ov.blueprints, p.blueprints...)
 	}
 	sort.Slice(ov.kinds, func(i, j int) bool { return ov.kinds[i].KindID < ov.kinds[j].KindID })
 	sort.Slice(ov.relations, func(i, j int) bool {
 		a, b := ov.relations[i], ov.relations[j]
 		return a.PackID+"."+a.Name+":"+a.FromKind+"->"+a.ToKind < b.PackID+"."+b.Name+":"+b.FromKind+"->"+b.ToKind
+	})
+	sort.Slice(ov.blueprints, func(i, j int) bool {
+		if ov.blueprints[i].PackID != ov.blueprints[j].PackID {
+			return ov.blueprints[i].PackID < ov.blueprints[j].PackID
+		}
+		return ov.blueprints[i].ID < ov.blueprints[j].ID
 	})
 	sort.SliceStable(ov.policyRules, func(i, j int) bool {
 		if ov.policyRules[i].TargetKind != ov.policyRules[j].TargetKind {
@@ -567,7 +579,50 @@ func (ov *Overlay) bootstrapPayload() bootstrapPayload {
 		}
 		return disabled[i].ID < disabled[j].ID
 	})
-	return bootstrapPayload{Layers: redactStrings(ov.Layers), Theme: th, Views: views, Kinds: slices.Clone(ov.kinds), Relations: slices.Clone(ov.relations), Plugins: plugins, Packs: packs, Disabled: disabled}
+	return bootstrapPayload{Layers: redactStrings(ov.Layers), Theme: th, Views: views, Kinds: slices.Clone(ov.kinds), Relations: slices.Clone(ov.relations), Blueprints: slices.Clone(ov.blueprints), Plugins: plugins, Packs: packs, Disabled: disabled}
+}
+
+// ExpandBlueprint resolves an active pack blueprint and expands its Intended entity batch.
+func (ov *Overlay) ExpandBlueprint(req schema.BlueprintExpandRequest) (schema.BlueprintExpandResult, bool, error) {
+	if ov == nil {
+		return schema.BlueprintExpandResult{}, false, nil
+	}
+	bpID := strings.TrimSpace(req.BlueprintID)
+	if bpID == "" {
+		return schema.BlueprintExpandResult{}, false, nil
+	}
+	if packID, shortID, hasSlash := strings.Cut(bpID, "/"); hasSlash {
+		ps, ok := ov.packs[packID]
+		if !ok || !ps.active || ps.entryPath == "" || shortID == "" || !slices.ContainsFunc(ps.blueprints, func(b schema.BlueprintDescriptor) bool { return b.ID == shortID }) {
+			return schema.BlueprintExpandResult{}, false, nil
+		}
+		sub := req
+		sub.BlueprintID = shortID
+		res, err := schema.ExpandPackBlueprint(ps.entryPath, sub)
+		return res, true, err
+	}
+	packIDs := make([]string, 0, len(ov.packs))
+	for id := range ov.packs {
+		packIDs = append(packIDs, id)
+	}
+	sort.Strings(packIDs)
+	var matches []packState
+	for _, id := range packIDs {
+		ps := ov.packs[id]
+		if ps.active && ps.entryPath != "" && slices.ContainsFunc(ps.blueprints, func(b schema.BlueprintDescriptor) bool { return b.ID == bpID }) {
+			matches = append(matches, ps)
+		}
+	}
+	if len(matches) == 0 {
+		return schema.BlueprintExpandResult{}, false, nil
+	}
+	if len(matches) > 1 {
+		return schema.BlueprintExpandResult{}, true, fmt.Errorf("ambiguous blueprint %q across active packs; qualify as <pack_id>/<blueprint_id>", bpID)
+	}
+	sub := req
+	sub.BlueprintID = bpID
+	res, err := schema.ExpandPackBlueprint(matches[0].entryPath, sub)
+	return res, true, err
 }
 
 func (ov *Overlay) summary() map[string]any {

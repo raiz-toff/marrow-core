@@ -448,12 +448,12 @@ func fetchOverlayRelationsTx(ctx context.Context, tx pgx.Tx, branch BranchRecord
 
 func hydrateEntitiesTx(ctx context.Context, tx pgx.Tx, branch BranchRecord, snapSeq int64, visited map[string]bool) ([]EntityView, error) {
 	ids, baseSeq := sortedKeys(visited), map[bool]int64{true: branch.BaseSnapshotSeq, false: snapSeq}[branch.BranchID > 0]
-	type meta struct{ nsID, kindID string }
-	rows, err := tx.Query(ctx, `SELECT DISTINCT ON (entity_id) entity_id::text,namespace_id::text,kind_id FROM entity_index WHERE entity_id=ANY($2::uuid[]) AND ((branch_id=$1 AND sys_range @> $3::bigint) OR (branch_id=0 AND sys_range @> $4::bigint)) ORDER BY entity_id,branch_id DESC`, branch.BranchID, ids, snapSeq, baseSeq)
-	metas, groups, synth, eid, ns, kid := make(map[string]meta, len(ids)), map[string][]string{}, []EntityMutation(nil), "", "", ""
+	type meta struct{ nsID, kindID, originRef string }
+	rows, err := tx.Query(ctx, `SELECT DISTINCT ON (entity_id) entity_id::text,namespace_id::text,kind_id,COALESCE(template_origin_ref,'') FROM entity_index WHERE entity_id=ANY($2::uuid[]) AND ((branch_id=$1 AND sys_range @> $3::bigint) OR (branch_id=0 AND sys_range @> $4::bigint)) ORDER BY entity_id,branch_id DESC`, branch.BranchID, ids, snapSeq, baseSeq)
+	metas, groups, synth, eid, ns, kid, originRef := make(map[string]meta, len(ids)), map[string][]string{}, []EntityMutation(nil), "", "", "", ""
 	if err == nil {
-		_, err = pgx.ForEachRow(rows, []any{&eid, &ns, &kid}, func() error {
-			metas[eid], groups[kid], synth = meta{ns, kid}, append(groups[kid], eid), append(synth, EntityMutation{KindID: kid})
+		_, err = pgx.ForEachRow(rows, []any{&eid, &ns, &kid, &originRef}, func() error {
+			metas[eid], groups[kid], synth = meta{ns, kid, originRef}, append(groups[kid], eid), append(synth, EntityMutation{KindID: kid})
 			return nil
 		})
 	}
@@ -473,7 +473,7 @@ func hydrateEntitiesTx(ctx context.Context, tx pgx.Tx, branch BranchRecord, snap
 	out := make([]EntityView, 0, len(metas))
 	for _, id := range ids {
 		if m, ok := metas[id]; ok && (intByK[m.kindID][id] != nil || obsByK[m.kindID][id] != nil) {
-			out = append(out, EntityView{BranchID: branch.BranchID, NamespaceID: m.nsID, KindID: m.kindID, EntityID: id, SnapshotSeq: snapSeq, Intended: intByK[m.kindID][id], Observed: obsByK[m.kindID][id]})
+			out = append(out, EntityView{BranchID: branch.BranchID, NamespaceID: m.nsID, KindID: m.kindID, EntityID: id, TemplateOriginRef: m.originRef, SnapshotSeq: snapSeq, Intended: intByK[m.kindID][id], Observed: obsByK[m.kindID][id]})
 		}
 	}
 	return out, nil

@@ -65,14 +65,15 @@ type RevertResult struct {
 }
 
 type deltaCell struct {
-	EntityID    string         `json:"entity_id"`
-	KindID      string         `json:"kind_id"`
-	NamespaceID string         `json:"namespace_id"`
-	Op          string         `json:"op"`
-	PreFields   map[string]any `json:"pre_fields,omitempty"`
-	PostFields  map[string]any `json:"post_fields,omitempty"`
-	PreSlots    []SlotWrite    `json:"pre_slots,omitempty"`
-	PostSlots   []SlotWrite    `json:"post_slots,omitempty"`
+	EntityID          string         `json:"entity_id"`
+	KindID            string         `json:"kind_id"`
+	NamespaceID       string         `json:"namespace_id"`
+	Op                string         `json:"op"`
+	TemplateOriginRef string         `json:"template_origin_ref,omitempty"`
+	PreFields         map[string]any `json:"pre_fields,omitempty"`
+	PostFields        map[string]any `json:"post_fields,omitempty"`
+	PreSlots          []SlotWrite    `json:"pre_slots,omitempty"`
+	PostSlots         []SlotWrite    `json:"post_slots,omitempty"`
 }
 
 type deltaEdge struct {
@@ -472,12 +473,20 @@ func captureIntendedDeltaTx(ctx context.Context, tx pgx.Tx, target BranchRecord,
 		if ent.Plane != "intended" {
 			continue
 		}
-		rec, cell := kindTables[ent.KindID], deltaCell{EntityID: ent.EntityID, KindID: ent.KindID, NamespaceID: ent.NamespaceID, Op: ent.Op}
+		rec, cell := kindTables[ent.KindID], deltaCell{EntityID: ent.EntityID, KindID: ent.KindID, NamespaceID: ent.NamespaceID, Op: ent.Op, TemplateOriginRef: ent.TemplateOriginRef}
 		var preRow map[string]any
 		if ent.Op == "update" || ent.Op == "delete" {
 			var err error
 			if preRow, _, err = queryPlaneRowAtTx(ctx, tx, target.BranchID, target.LastSnapshotSeq, ent.EntityID, rec.SpecTable, rec.SpecColumns); err != nil {
 				return intendedDelta{}, err
+			}
+			baseSeq := map[bool]int64{true: target.BaseSnapshotSeq, false: target.LastSnapshotSeq}[target.BranchID > 0]
+			var preOriginRef string
+			if err = tx.QueryRow(ctx, `SELECT COALESCE(template_origin_ref, '') FROM entity_index WHERE entity_id=$2::uuid AND ((branch_id=$1 AND sys_range @> $3::bigint) OR (branch_id=0 AND sys_range @> $4::bigint)) ORDER BY branch_id DESC LIMIT 1`, target.BranchID, ent.EntityID, target.LastSnapshotSeq, baseSeq).Scan(&preOriginRef); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return intendedDelta{}, err
+			}
+			if preOriginRef != "" {
+				cell.TemplateOriginRef = preOriginRef
 			}
 		}
 		switch ent.Op {
@@ -618,7 +627,7 @@ func (s *PGStore) planRevertDelta(ctx context.Context, targetProv ProvenanceReco
 				}
 				conflicts = append(conflicts, mkC(c, "", nil, maskedCur, "Entity was recreated on main after delete."))
 			}
-			muts = append(muts, EntityMutation{Op: op, NamespaceID: ns, KindID: c.KindID, EntityID: c.EntityID, Plane: "intended", Fields: cloneUnmaskedMap(c.PreFields)})
+			muts = append(muts, EntityMutation{Op: op, NamespaceID: ns, KindID: c.KindID, EntityID: c.EntityID, Plane: "intended", TemplateOriginRef: c.TemplateOriginRef, Fields: cloneUnmaskedMap(c.PreFields)})
 		case "update":
 			restore := make(map[string]any)
 			for k, postV := range c.PostFields {
@@ -643,7 +652,7 @@ func (s *PGStore) planRevertDelta(ctx context.Context, targetProv ProvenanceReco
 						}
 					}
 				}
-				muts = append(muts, EntityMutation{Op: op, NamespaceID: ns, KindID: c.KindID, EntityID: c.EntityID, Plane: "intended", Fields: restore})
+				muts = append(muts, EntityMutation{Op: op, NamespaceID: ns, KindID: c.KindID, EntityID: c.EntityID, Plane: "intended", TemplateOriginRef: c.TemplateOriginRef, Fields: restore})
 			}
 		}
 	}

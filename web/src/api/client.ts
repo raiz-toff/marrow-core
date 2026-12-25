@@ -4,6 +4,9 @@ import type {
   AdoptDriftInput,
   AdoptDriftResponse,
   ApiErrorPayload,
+  BlueprintDescriptor,
+  BlueprintEmitSummary,
+  BlueprintParamDescriptor,
   BootstrapPlugin,
   BranchDiffReport,
   BranchRecord,
@@ -16,6 +19,8 @@ import type {
   EntityListPage,
   EntityMutationInput,
   EntityRecord,
+  ExpandBlueprintInput,
+  ExpandBlueprintResponse,
   ExternalCheckRecord,
   FieldDescriptor,
   FieldSectionHint,
@@ -373,6 +378,10 @@ export function normalizeEntityRecord(
     sanitized.entity_id ?? sanitized.EntityID,
     "",
   ).trim();
+  const templateOriginRef = readString(
+    sanitized.template_origin_ref ?? sanitized.TemplateOriginRef,
+    "",
+  ).trim();
 
   const rawIntended = sanitized.intended ?? sanitized.Intended;
   const intended = isRecord(rawIntended) ? rawIntended : null;
@@ -415,6 +424,9 @@ export function normalizeEntityRecord(
   };
   if (namespaceId.length > 0) {
     record.namespace_id = namespaceId;
+  }
+  if (templateOriginRef.length > 0) {
+    record.template_origin_ref = templateOriginRef;
   }
   if (managedFields !== undefined) {
     record.managed_fields = managedFields;
@@ -882,6 +894,114 @@ function normalizeRelationDescriptor(raw: unknown): RelationDescriptor | null {
   return out;
 }
 
+function normalizeBlueprintParamDescriptor(
+  raw: unknown,
+): BlueprintParamDescriptor | null {
+  if (!isRecord(raw)) {
+    return null;
+  }
+  const name = readString(raw.name ?? raw.Name, "").trim();
+  if (name.length === 0) {
+    return null;
+  }
+  const type = readString(raw.type ?? raw.Type, "string").trim() || "string";
+  const out: BlueprintParamDescriptor = { name, type };
+
+  const targetKind = readString(
+    raw.target_kind ?? raw.TargetKind,
+    "",
+  ).trim();
+  if (targetKind.length > 0) {
+    out.target_kind = targetKind;
+  }
+  const schemes = readStringArray(raw.schemes ?? raw.Schemes);
+  if (schemes.length > 0) {
+    out.schemes = schemes;
+  }
+  const values = readStringArray(raw.values ?? raw.Values);
+  if (values.length > 0) {
+    out.values = values;
+  }
+  return out;
+}
+
+function normalizeBlueprintEmitSummary(
+  raw: unknown,
+): BlueprintEmitSummary | null {
+  if (!isRecord(raw)) {
+    return null;
+  }
+  const kindId = readString(raw.kind_id ?? raw.KindID, "").trim();
+  if (kindId.length === 0) {
+    return null;
+  }
+  const count = readSafeNonNegativeInt(raw.count ?? raw.Count, 0);
+  return { kind_id: kindId, count };
+}
+
+function normalizeBlueprintDescriptor(
+  raw: unknown,
+): BlueprintDescriptor | null {
+  if (!isRecord(raw)) {
+    return null;
+  }
+  const id = readString(raw.id ?? raw.ID, "").trim();
+  if (id.length === 0) {
+    return null;
+  }
+  const packId = readString(raw.pack_id ?? raw.PackID, "").trim();
+  const packVersion = readString(
+    raw.pack_version ?? raw.PackVersion,
+    "",
+  ).trim();
+  const templateOriginRef = readString(
+    raw.template_origin_ref ?? raw.TemplateOriginRef,
+    "",
+  ).trim();
+  const rootKind = readString(raw.root_kind ?? raw.RootKind, "").trim();
+
+  const rawParams = Array.isArray(raw.params ?? raw.Params)
+    ? ((raw.params ?? raw.Params) as unknown[])
+    : [];
+  const params: BlueprintParamDescriptor[] = [];
+  for (const item of rawParams) {
+    const param = normalizeBlueprintParamDescriptor(item);
+    if (param !== null) {
+      params.push(param);
+    }
+  }
+
+  const rawEmitted = Array.isArray(raw.emitted_kinds ?? raw.EmittedKinds)
+    ? ((raw.emitted_kinds ?? raw.EmittedKinds) as unknown[])
+    : [];
+  const emittedKinds: BlueprintEmitSummary[] = [];
+  let derivedTotal = 0;
+  for (const item of rawEmitted) {
+    const summary = normalizeBlueprintEmitSummary(item);
+    if (summary !== null) {
+      emittedKinds.push(summary);
+      derivedTotal += summary.count;
+    }
+  }
+
+  const rawTotal = raw.total_entities ?? raw.TotalEntities;
+  const totalEntities =
+    typeof rawTotal === "number"
+      ? readSafeNonNegativeInt(rawTotal, derivedTotal)
+      : derivedTotal;
+
+  return {
+    id,
+    pack_id: packId,
+    pack_version: packVersion,
+    template_origin_ref: templateOriginRef,
+    root_kind: rootKind,
+    params,
+    emitted_kinds: emittedKinds,
+    total_entities: totalEntities,
+  };
+}
+
 function normalizePrincipalSummary(
   raw: unknown,
 ): PrincipalSummary | undefined {
@@ -1136,7 +1256,98 @@ export function normalizeBootstrapPayload(raw: unknown): UIBootstrapPayload {
     payload.relations = relations;
   }
 
+  const rawBlueprints = sanitized.blueprints ?? sanitized.Blueprints;
+  if (Array.isArray(rawBlueprints)) {
+    const blueprints: BlueprintDescriptor[] = [];
+    for (const entry of rawBlueprints) {
+      const bp = normalizeBlueprintDescriptor(entry);
+      if (bp !== null) {
+        blueprints.push(bp);
+      }
+    }
+    payload.blueprints = blueprints;
+  }
+
   return payload;
+}
+
+function normalizeExpandBlueprintResponse(
+  raw: unknown,
+  fallbackBranchId: number,
+): ExpandBlueprintResponse {
+  const sanitized = sanitizeSecretPayload(raw);
+  if (!isRecord(sanitized)) {
+    throw new MarrowApiError(502, {
+      code: "INVALID_RESPONSE",
+      message: "Expand Blueprint response payload is not an object.",
+      fix_hint: "Check /v1/branches/{id}/blueprints response format.",
+    });
+  }
+
+  const rawBranch =
+    sanitized.branch_id ?? sanitized.BranchID ?? fallbackBranchId;
+  const branchId = assertSafeBranchId(
+    typeof rawBranch === "number" ? rawBranch : fallbackBranchId,
+  );
+  const blueprintId = readString(
+    sanitized.blueprint_id ?? sanitized.BlueprintID,
+    "",
+  ).trim();
+  const templateOriginRef = readString(
+    sanitized.template_origin_ref ?? sanitized.TemplateOriginRef,
+    "",
+  ).trim();
+  const rootKind = readString(
+    sanitized.root_kind ?? sanitized.RootKind,
+    "",
+  ).trim();
+  const rootEntityId = readString(
+    sanitized.root_entity_id ?? sanitized.RootEntityID,
+    "",
+  ).trim();
+  const emittedCount = readSafeNonNegativeInt(
+    sanitized.emitted_count ?? sanitized.EmittedCount,
+    0,
+  );
+
+  const rawAliases = sanitized.aliases ?? sanitized.Aliases;
+  const aliases: Record<string, string> = {};
+  if (isRecord(rawAliases)) {
+    for (const [alias, id] of Object.entries(rawAliases)) {
+      if (typeof id === "string") {
+        aliases[alias] = id;
+      }
+    }
+  }
+
+  const rawSnapId = readString(
+    sanitized.snapshot_id ?? sanitized.SnapshotID,
+    "",
+  ).trim();
+  const explicitSeq = sanitized.snapshot_seq ?? sanitized.SnapshotSeq;
+  const snapshotSeq =
+    typeof explicitSeq === "number"
+      ? readSafeNonNegativeInt(explicitSeq, 0)
+      : (parseSnapshotSeqFromId(rawSnapId) ?? 0);
+  const snapshotId =
+    rawSnapId.length > 0 ? rawSnapId : `${branchId}@${snapshotSeq}`;
+  const provenanceId = readString(
+    sanitized.provenance_id ?? sanitized.ProvenanceID,
+    "",
+  ).trim();
+
+  return {
+    branch_id: branchId,
+    blueprint_id: blueprintId,
+    template_origin_ref: templateOriginRef,
+    root_kind: rootKind,
+    root_entity_id: rootEntityId,
+    emitted_count: emittedCount,
+    aliases,
+    snapshot_id: snapshotId,
+    snapshot_seq: snapshotSeq,
+    provenance_id: provenanceId,
+  };
 }
 
 function normalizeCommitMutationResponse(
@@ -1348,6 +1559,13 @@ function normalizeDiffMutationItem(raw: unknown): DiffMutationItem | null {
   ).trim();
   if (namespaceId.length > 0) {
     out.namespace_id = namespaceId;
+  }
+  const templateOriginRef = readString(
+    raw.template_origin_ref ?? raw.TemplateOriginRef,
+    "",
+  ).trim();
+  if (templateOriginRef.length > 0) {
+    out.template_origin_ref = templateOriginRef;
   }
   const plane = readString(raw.plane ?? raw.Plane, "").trim();
   if (plane.length > 0) {
@@ -2327,6 +2545,42 @@ export function createApiClient(options: ApiClientOptions = {}) {
       return normalizeCommitMutationResponse(body, safeId);
     },
 
+    async expandBlueprint(
+      branchId: number,
+      input: ExpandBlueprintInput,
+    ): Promise<ExpandBlueprintResponse> {
+      const safeId = assertSafeBranchId(branchId);
+      const trimmedBlueprintId = input.blueprint_id.trim();
+      if (trimmedBlueprintId.length === 0) {
+        throw new MarrowApiError(400, {
+          code: "INVALID_REQUEST",
+          message: "Blueprint expansion requires a blueprint_id.",
+          fix_hint: "Select a valid Blueprint.",
+        });
+      }
+
+      const payload: Record<string, unknown> = {
+        blueprint_id: trimmedBlueprintId,
+        params: input.params ?? {},
+      };
+      if (
+        input.namespace_id !== undefined &&
+        input.namespace_id.trim().length > 0
+      ) {
+        payload.namespace_id = input.namespace_id.trim();
+      }
+
+      const body = await requestJson(
+        `/v1/branches/${safeId}/blueprints`,
+        {
+          method: "POST",
+          body: JSON.stringify(payload),
+        },
+        options,
+      );
+      return normalizeExpandBlueprintResponse(body, safeId);
+    },
+
     async listDrift(branchId: number): Promise<DriftListPage> {
       const safeId = assertSafeBranchId(branchId);
       const body = await requestJson(
@@ -2975,6 +3229,7 @@ export const listKinds = defaultClient.listKinds;
 export const listEntities = defaultClient.listEntities;
 export const getEntity = defaultClient.getEntity;
 export const commitMutations = defaultClient.commitMutations;
+export const expandBlueprint = defaultClient.expandBlueprint;
 export const listDrift = defaultClient.listDrift;
 export const adoptDrift = defaultClient.adoptDrift;
 export const getBranchDiff = defaultClient.getBranchDiff;

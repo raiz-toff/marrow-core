@@ -85,6 +85,30 @@ type (
 		Cardinality string `json:"cardinality,omitempty"`
 		DAGAcyclic  bool   `json:"dag_acyclic,omitempty"`
 	}
+	// BlueprintParamDescriptor describes one typed parameter of a declarative blueprint.
+	BlueprintParamDescriptor struct {
+		Name       string   `json:"name"`
+		Type       string   `json:"type"`
+		TargetKind string   `json:"target_kind,omitempty"`
+		Schemes    []string `json:"schemes,omitempty"`
+		Values     []string `json:"values,omitempty"`
+	}
+	// BlueprintEmitSummary summarizes how many entities of a Kind a blueprint emits.
+	BlueprintEmitSummary struct {
+		KindID string `json:"kind_id"`
+		Count  int    `json:"count"`
+	}
+	// BlueprintDescriptor describes one declarative expand-on-create blueprint for UI/API discovery.
+	BlueprintDescriptor struct {
+		ID                string                     `json:"id"`
+		PackID            string                     `json:"pack_id"`
+		PackVersion       string                     `json:"pack_version"`
+		TemplateOriginRef string                     `json:"template_origin_ref"`
+		RootKind          string                     `json:"root_kind"`
+		Params            []BlueprintParamDescriptor `json:"params"`
+		EmittedKinds      []BlueprintEmitSummary     `json:"emitted_kinds"`
+		TotalEntities     int                        `json:"total_entities"`
+	}
 )
 
 func canonKind(packID, ref string) string {

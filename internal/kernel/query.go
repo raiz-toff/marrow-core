@@ -133,7 +133,10 @@ func (s *PGStore) QueryOverlay(ctx context.Context, q OverlayQuery) (OverlayPage
 		if hydrateN > maxScan {
 			hydrateN = maxScan
 		}
-		toHydrate := candidates[:hydrateN]
+		toHydrate := make([]string, hydrateN)
+		for i := 0; i < hydrateN; i++ {
+			toHydrate[i] = candidates[i].entityID
+		}
 		var intendedRows, observedRows map[string]map[string]any
 		if q.IncludeIntended {
 			intendedRows, err = batchReadPlaneRowsTx(rCtx, tx, branch, snapSeq, q.KindID, toHydrate, "intended", tbl.SpecTable, tbl.SpecColumns)
@@ -146,19 +149,19 @@ func (s *PGStore) QueryOverlay(ctx context.Context, q OverlayQuery) (OverlayPage
 		}
 		lastScanned := ""
 		page = OverlayPage{SnapshotID: snapID, Items: make([]EntityView, 0)}
-		for _, eid := range candidates {
+		for _, cand := range candidates {
 			if page.ScannedRows >= maxScan || len(page.Items) >= limit {
 				page.Truncated = true
 				break
 			}
 			page.ScannedRows++
-			lastScanned = eid
-			intended := intendedRows[eid]
-			observed := observedRows[eid]
-			if (intended == nil && observed == nil) || (len(q.EqualsFilters) > 0 && !matchesEqualsFilters(q.EqualsFilters, intended, observed)) {
+			lastScanned = cand.entityID
+			intended := intendedRows[cand.entityID]
+			observed := observedRows[cand.entityID]
+			if (intended == nil && observed == nil) || (len(q.EqualsFilters) > 0 && !matchesEqualsFilters(q.EqualsFilters, cand.templateOriginRef, intended, observed)) {
 				continue
 			}
-			page.Items = append(page.Items, EntityView{BranchID: q.BranchID, NamespaceID: q.NamespaceID, KindID: q.KindID, EntityID: eid, SnapshotSeq: snapSeq, Intended: intended, Observed: observed})
+			page.Items = append(page.Items, EntityView{BranchID: q.BranchID, NamespaceID: q.NamespaceID, KindID: q.KindID, EntityID: cand.entityID, TemplateOriginRef: cand.templateOriginRef, SnapshotSeq: snapSeq, Intended: intended, Observed: observed})
 		}
 		page.Truncated = page.Truncated || len(candidates) > page.ScannedRows
 		if page.Truncated && lastScanned != "" && len(q.CursorKeys) > 0 {
@@ -289,11 +292,29 @@ func normalizeOverlayQuery(q OverlayQuery) (OverlayQuery, int, int, time.Time, e
 	return q, limit, maxScan, now, nil
 }
 
-func fetchOverlayCandidatesTx(ctx context.Context, tx pgx.Tx, branch BranchRecord, snapSeq int64, q OverlayQuery, lastEntityID string, fetchLimit int) ([]string, error) {
+type overlayCand struct {
+	entityID          string
+	templateOriginRef string
+}
+
+func fetchOverlayCandidatesTx(ctx context.Context, tx pgx.Tx, branch BranchRecord, snapSeq int64, q OverlayQuery, lastEntityID string, fetchLimit int) ([]overlayCand, error) {
+	var rows pgx.Rows
+	var err error
 	if branch.BranchID == 0 {
-		return queryStringsTx(ctx, tx, `SELECT entity_id::text FROM entity_index WHERE branch_id=0 AND namespace_id=$1::uuid AND kind_id=$2 AND sys_range @> $3::bigint AND ($4='' OR entity_id>$4::uuid) ORDER BY entity_id ASC LIMIT $5`, q.NamespaceID, q.KindID, snapSeq, lastEntityID, fetchLimit)
+		rows, err = tx.Query(ctx, `SELECT entity_id::text, COALESCE(template_origin_ref, '') FROM entity_index WHERE branch_id=0 AND namespace_id=$1::uuid AND kind_id=$2 AND sys_range @> $3::bigint AND ($4='' OR entity_id>$4::uuid) ORDER BY entity_id ASC LIMIT $5`, q.NamespaceID, q.KindID, snapSeq, lastEntityID, fetchLimit)
+	} else {
+		rows, err = tx.Query(ctx, `SELECT DISTINCT ON (u.entity_id) u.entity_id::text, u.template_origin_ref FROM (SELECT d.entity_id, d.branch_id, COALESCE(d.template_origin_ref, '') AS template_origin_ref FROM entity_index d WHERE d.branch_id=$1 AND d.namespace_id=$2::uuid AND d.kind_id=$3 AND d.sys_range @> $4::bigint AND ($6='' OR d.entity_id>$6::uuid) UNION ALL SELECT m.entity_id, m.branch_id, COALESCE(m.template_origin_ref, '') AS template_origin_ref FROM entity_index m WHERE m.branch_id=0 AND m.namespace_id=$2::uuid AND m.kind_id=$3 AND m.sys_range @> $5::bigint AND ($6='' OR m.entity_id>$6::uuid) AND NOT EXISTS (SELECT 1 FROM branch_tombstones t WHERE t.branch_id=$1 AND t.kind_id=m.kind_id AND t.entity_id=m.entity_id AND t.deleted_at_seq<=$4::bigint AND (($7 AND NOT $8 AND t.plane='intended') OR (NOT $7 AND $8 AND t.plane='observed') OR ($7 AND $8 AND t.plane='intended' AND EXISTS (SELECT 1 FROM branch_tombstones t2 WHERE t2.branch_id=$1 AND t2.kind_id=m.kind_id AND t2.entity_id=m.entity_id AND t2.plane='observed' AND t2.deleted_at_seq<=$4::bigint))))) u ORDER BY u.entity_id ASC, u.branch_id DESC LIMIT $9`, branch.BranchID, q.NamespaceID, q.KindID, snapSeq, branch.BaseSnapshotSeq, lastEntityID, q.IncludeIntended, q.IncludeObserved, fetchLimit)
 	}
-	return queryStringsTx(ctx, tx, `SELECT u.entity_id::text FROM (SELECT d.entity_id FROM entity_index d WHERE d.branch_id=$1 AND d.namespace_id=$2::uuid AND d.kind_id=$3 AND d.sys_range @> $4::bigint AND ($6='' OR d.entity_id>$6::uuid) UNION SELECT m.entity_id FROM entity_index m WHERE m.branch_id=0 AND m.namespace_id=$2::uuid AND m.kind_id=$3 AND m.sys_range @> $5::bigint AND ($6='' OR m.entity_id>$6::uuid) AND NOT EXISTS (SELECT 1 FROM branch_tombstones t WHERE t.branch_id=$1 AND t.kind_id=m.kind_id AND t.entity_id=m.entity_id AND t.deleted_at_seq<=$4::bigint AND (($7 AND NOT $8 AND t.plane='intended') OR (NOT $7 AND $8 AND t.plane='observed') OR ($7 AND $8 AND t.plane='intended' AND EXISTS (SELECT 1 FROM branch_tombstones t2 WHERE t2.branch_id=$1 AND t2.kind_id=m.kind_id AND t2.entity_id=m.entity_id AND t2.plane='observed' AND t2.deleted_at_seq<=$4::bigint))))) u ORDER BY u.entity_id ASC LIMIT $9`, branch.BranchID, q.NamespaceID, q.KindID, snapSeq, branch.BaseSnapshotSeq, lastEntityID, q.IncludeIntended, q.IncludeObserved, fetchLimit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]overlayCand, 0)
+	var c overlayCand
+	_, err = pgx.ForEachRow(rows, []any{&c.entityID, &c.templateOriginRef}, func() error {
+		out = append(out, c)
+		return nil
+	})
+	return out, err
 }
 
 func computeQueryDigest(q OverlayQuery) (string, error) {
@@ -371,8 +392,20 @@ func parseSnapshotID(s string) (int64, int64, error) {
 	return b, seq, nil
 }
 
-func matchesEqualsFilters(filters, intended, observed map[string]any) bool {
+func matchesEqualsFilters(filters map[string]any, templateOriginRef string, intended, observed map[string]any) bool {
 	for k, want := range filters {
+		if k == "template_origin_ref" {
+			if want == nil {
+				if templateOriginRef != "" {
+					return false
+				}
+				continue
+			}
+			if templateOriginRef != fmt.Sprint(want) {
+				return false
+			}
+			continue
+		}
 		got, ok := intended[k]
 		if !ok && observed != nil {
 			got, ok = observed[k]

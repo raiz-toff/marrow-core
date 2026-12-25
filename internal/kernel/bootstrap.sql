@@ -146,13 +146,15 @@ CREATE TABLE IF NOT EXISTS branch_tombstones (
 );
 
 CREATE TABLE IF NOT EXISTS entity_index (
-    branch_id    bigint    NOT NULL,
-    namespace_id uuid      NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000',
-    entity_id    uuid      NOT NULL,
-    kind_id      text      NOT NULL,
-    sys_range    int8range NOT NULL CHECK (NOT isempty(sys_range) AND upper_inc(sys_range) = false),
+    branch_id           bigint    NOT NULL,
+    namespace_id        uuid      NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000',
+    entity_id           uuid      NOT NULL,
+    kind_id             text      NOT NULL,
+    template_origin_ref text,
+    sys_range           int8range NOT NULL CHECK (NOT isempty(sys_range) AND upper_inc(sys_range) = false),
     PRIMARY KEY (branch_id, entity_id, sys_range)
 ) WITH (fillfactor = 80);
+ALTER TABLE entity_index ADD COLUMN IF NOT EXISTS template_origin_ref text;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_entity_index_live
     ON entity_index (branch_id, entity_id)
     WHERE upper_inf(sys_range);

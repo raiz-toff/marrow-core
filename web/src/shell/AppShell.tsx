@@ -35,6 +35,7 @@ import {
 } from "../api/secretMask";
 import { resetThemeOverride } from "../api/themeGuard";
 import type {
+  BlueprintDescriptor,
   BootstrapPlugin,
   DriftListPage,
   DriftRecord,
@@ -56,6 +57,7 @@ import {
   type PendingMutationProposal,
 } from "../extensions";
 import { AdoptDriftDrawer } from "../views/AdoptDriftDrawer";
+import { BlueprintExpandDrawer } from "../views/BlueprintExpandDrawer";
 import { BranchDiffView } from "../views/BranchDiffView";
 import { DriftInboxView } from "../views/DriftInboxView";
 import { EntityDetailView } from "../views/EntityDetailView";
@@ -91,6 +93,12 @@ interface TypedFormState {
   kind: KindDescriptor;
   existingEntity: EntityRecord | null;
   lockedJoinField: { field: string; entityId: string } | null;
+}
+
+interface BlueprintDrawerState {
+  open: boolean;
+  rootKindId: string;
+  blueprintId?: string;
 }
 
 interface RailKindEntry {
@@ -600,6 +608,11 @@ function ShellWorkspace({
   const [typedFormState, setTypedFormState] = useState<TypedFormState | null>(
     null,
   );
+  const [blueprintDrawerState, setBlueprintDrawerState] =
+    useState<BlueprintDrawerState>({
+      open: false,
+      rootKindId: "",
+    });
   const [adoptDriftRecords, setAdoptDriftRecords] =
     useState<ReadonlyArray<DriftRecord> | null>(null);
   const [provenanceOpen, setProvenanceOpen] = useState<boolean>(
@@ -989,6 +1002,7 @@ function ShellWorkspace({
     if (queryDrawer === "provenance") {
       dismissPendingExtensionProposal();
       setTypedFormState(null);
+      setBlueprintDrawerState({ open: false, rootKindId: "" });
       setAdoptDriftRecords(null);
       setProvenanceOpen(true);
     } else {
@@ -1067,6 +1081,7 @@ function ShellWorkspace({
   const openExtensionProposalSheet = useCallback(
     (proposal: PendingMutationProposal) => {
       setTypedFormState(null);
+      setBlueprintDrawerState({ open: false, rootKindId: "" });
       setAdoptDriftRecords(null);
       closeProvenanceDrawer();
       setPendingExtensionProposal((current) => {
@@ -1086,6 +1101,7 @@ function ShellWorkspace({
   const openCreateEntityDrawer = useCallback(
     (kind: KindDescriptor) => {
       dismissPendingExtensionProposal();
+      setBlueprintDrawerState({ open: false, rootKindId: "" });
       setAdoptDriftRecords(null);
       closeProvenanceDrawer();
       setTypedFormState({
@@ -1097,9 +1113,25 @@ function ShellWorkspace({
     [dismissPendingExtensionProposal, closeProvenanceDrawer],
   );
 
+  const openCreateFromBlueprintDrawer = useCallback(
+    (blueprint: BlueprintDescriptor) => {
+      dismissPendingExtensionProposal();
+      setTypedFormState(null);
+      setAdoptDriftRecords(null);
+      closeProvenanceDrawer();
+      setBlueprintDrawerState({
+        open: true,
+        rootKindId: blueprint.root_kind,
+        blueprintId: blueprint.id,
+      });
+    },
+    [dismissPendingExtensionProposal, closeProvenanceDrawer],
+  );
+
   const openEditEntityDrawer = useCallback(
     (kind: KindDescriptor, entity: EntityRecord) => {
       dismissPendingExtensionProposal();
+      setBlueprintDrawerState({ open: false, rootKindId: "" });
       setAdoptDriftRecords(null);
       closeProvenanceDrawer();
       setTypedFormState({
@@ -1118,6 +1150,7 @@ function ShellWorkspace({
       lockedJoin: { field: string; entityId: string },
     ) => {
       dismissPendingExtensionProposal();
+      setBlueprintDrawerState({ open: false, rootKindId: "" });
       setAdoptDriftRecords(null);
       closeProvenanceDrawer();
       setTypedFormState({
@@ -1136,6 +1169,7 @@ function ShellWorkspace({
       }
       dismissPendingExtensionProposal();
       setTypedFormState(null);
+      setBlueprintDrawerState({ open: false, rootKindId: "" });
       closeProvenanceDrawer();
       setAdoptDriftRecords(records);
     },
@@ -1145,6 +1179,7 @@ function ShellWorkspace({
   const openProvenanceDrawer = useCallback(() => {
     dismissPendingExtensionProposal();
     setTypedFormState(null);
+    setBlueprintDrawerState({ open: false, rootKindId: "" });
     setAdoptDriftRecords(null);
     setProvenanceOpen(true);
     if (store.getSnapshot().query.drawer !== "provenance") {
@@ -1154,6 +1189,7 @@ function ShellWorkspace({
 
   const anyDrawerOpen =
     typedFormState !== null ||
+    blueprintDrawerState.open ||
     adoptDriftRecords !== null ||
     provenanceOpen ||
     pendingExtensionProposal !== null;
@@ -1167,6 +1203,10 @@ function ShellWorkspace({
       setTypedFormState(null);
       return;
     }
+    if (blueprintDrawerState.open) {
+      setBlueprintDrawerState({ open: false, rootKindId: "" });
+      return;
+    }
     if (adoptDriftRecords !== null) {
       setAdoptDriftRecords(null);
       return;
@@ -1178,6 +1218,7 @@ function ShellWorkspace({
     pendingExtensionProposal,
     dismissPendingExtensionProposal,
     typedFormState,
+    blueprintDrawerState.open,
     adoptDriftRecords,
     provenanceOpen,
     closeProvenanceDrawer,
@@ -1608,6 +1649,10 @@ function ShellWorkspace({
             onSelectRowIndex={updateSelectedRowIndex}
             onInspectEntity={(entity) => openEntityDetail(entity)}
             onCreateEntity={(kind) => openCreateEntityDrawer(kind)}
+            blueprints={bootstrap?.blueprints}
+            onCreateFromBlueprint={(blueprint) =>
+              openCreateFromBlueprintDrawer(blueprint)
+            }
             onError={handleApiFailure}
             refreshTick={refreshTick}
             plugins={activePlugins}
@@ -2429,6 +2474,22 @@ function ShellWorkspace({
             onClose={() => setTypedFormState(null)}
             onCommitted={(targetBranchId) => {
               setTypedFormState(null);
+              selectBranch(targetBranchId);
+              setRefreshTick((t) => t + 1);
+            }}
+          />
+
+          <BlueprintExpandDrawer
+            open={blueprintDrawerState.open}
+            branch={activeBranch}
+            blueprints={bootstrap?.blueprints ?? []}
+            rootKindId={blueprintDrawerState.rootKindId}
+            initialBlueprintId={blueprintDrawerState.blueprintId}
+            onClose={() =>
+              setBlueprintDrawerState({ open: false, rootKindId: "" })
+            }
+            onCommitted={(targetBranchId, _rootKind, _rootEntityId) => {
+              setBlueprintDrawerState({ open: false, rootKindId: "" });
               selectBranch(targetBranchId);
               setRefreshTick((t) => t + 1);
             }}

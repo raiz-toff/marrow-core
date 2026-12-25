@@ -97,6 +97,21 @@ func (s *Server) handleUIBootstrap(w http.ResponseWriter, r *http.Request) {
 		bp.Views.Kinds[k] = kv
 	}
 	bp.Kinds, bp.Relations = outKinds, outRels
+	if len(bp.Blueprints) > 0 {
+		outBPs := make([]schema.BlueprintDescriptor, 0, len(bp.Blueprints))
+		for _, b := range bp.Blueprints {
+			if !ownership.AllowsReadScope(cap, b.RootKind) {
+				continue
+			}
+			if slices.ContainsFunc(b.EmittedKinds, func(ek schema.BlueprintEmitSummary) bool {
+				return !ownership.AllowsReadScope(cap, ek.KindID)
+			}) {
+				continue
+			}
+			outBPs = append(outBPs, b)
+		}
+		bp.Blueprints = outBPs
+	}
 	for i := range bp.Plugins {
 		bp.Plugins[i] = authorizeBootstrapPlugin(bp.Plugins[i], cap, outKinds)
 	}

@@ -179,6 +179,49 @@ export interface DisabledOverlayEntry {
   reason: string;
 }
 
+export interface BlueprintParamDescriptor {
+  name: string;
+  type: string;
+  target_kind?: string;
+  schemes?: string[];
+  values?: string[];
+}
+
+export interface BlueprintEmitSummary {
+  kind_id: string;
+  count: number;
+}
+
+export interface BlueprintDescriptor {
+  id: string;
+  pack_id: string;
+  pack_version: string;
+  template_origin_ref: string;
+  root_kind: string;
+  params: BlueprintParamDescriptor[];
+  emitted_kinds: BlueprintEmitSummary[];
+  total_entities: number;
+}
+
+export interface ExpandBlueprintInput {
+  blueprint_id: string;
+  namespace_id?: string;
+  params: Record<string, unknown>;
+}
+
+export interface ExpandBlueprintResponse {
+  branch_id: number;
+  blueprint_id: string;
+  template_origin_ref: string;
+  root_kind: string;
+  root_entity_id: string;
+  emitted_count: number;
+  aliases: Record<string, string>;
+  snapshot_id: string;
+  snapshot_seq: number;
+  provenance_id: string;
+}
+
 export interface UIBootstrapPayload {
   layers: string[];
   theme: BootstrapTheme;
@@ -189,6 +232,7 @@ export interface UIBootstrapPayload {
   principal?: PrincipalSummary;
   kinds?: KindDescriptor[];
   relations?: RelationDescriptor[];
+  blueprints?: BlueprintDescriptor[];
 }
 
 export interface BranchRecord {
@@ -225,6 +269,7 @@ export interface EntityRecord {
   namespace_id?: string;
   kind_id: string;
   entity_id: string;
+  template_origin_ref?: string;
   intended: Record<string, unknown> | null;
   observed: Record<string, unknown> | null;
   untrusted_observed: boolean;
@@ -310,6 +355,7 @@ export interface DiffMutationItem {
   kind_id: string;
   entity_id: string;
   namespace_id?: string;
+  template_origin_ref?: string;
   op: string;
   plane?: string;
   before?: Record<string, unknown> | null;

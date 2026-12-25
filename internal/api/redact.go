@@ -22,6 +22,7 @@ type (
 		NamespaceID       string            `json:"namespace_id,omitempty"`
 		KindID            string            `json:"kind_id"`
 		EntityID          string            `json:"entity_id"`
+		TemplateOriginRef string            `json:"template_origin_ref,omitempty"`
 		Intended          map[string]any    `json:"intended"`
 		Observed          map[string]any    `json:"observed"`
 		UntrustedObserved bool              `json:"untrusted_observed,omitempty"`
@@ -114,7 +115,7 @@ func redactMap(m map[string]any, kindID string, strip bool, secrets map[string][
 func redactEntityView(ev kernel.EntityView, c auth.Capability, secrets map[string][]string) entityDTO {
 	i, _ := redactMap(ev.Intended, ev.KindID, false, secrets)
 	o, r := redactMap(ev.Observed, ev.KindID, isAgentRestricted(c), secrets)
-	return entityDTO{BranchID: ev.BranchID, SnapshotID: fmt.Sprintf("%d@%d", ev.BranchID, ev.SnapshotSeq), NamespaceID: ev.NamespaceID, KindID: ev.KindID, EntityID: ev.EntityID, Intended: i, Observed: o, UntrustedObserved: ev.Observed != nil, UntrustedRedacted: r}
+	return entityDTO{BranchID: ev.BranchID, SnapshotID: fmt.Sprintf("%d@%d", ev.BranchID, ev.SnapshotSeq), NamespaceID: ev.NamespaceID, KindID: ev.KindID, EntityID: ev.EntityID, TemplateOriginRef: ev.TemplateOriginRef, Intended: i, Observed: o, UntrustedObserved: ev.Observed != nil, UntrustedRedacted: r}
 }
 
 func redactConflict(c kernel.MergeConflict, cap auth.Capability, secrets map[string][]string) conflictDTO {

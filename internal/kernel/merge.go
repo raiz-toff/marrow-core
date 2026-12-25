@@ -370,10 +370,13 @@ func queryStringsTx(ctx context.Context, tx pgx.Tx, q string, args ...any) (out 
 
 func collectAndCheckMergeDeltaTx(ctx context.Context, tx pgx.Tx, source, target BranchRecord, secretFields map[string][]string) ([]EntityMutation, []DAGEdgeWrite, []RelationEdge, map[string]KindTableRecord, []MergeConflict, error) {
 	kindIDs, err := queryStringsTx(ctx, tx, `SELECT kind_id FROM entity_index WHERE branch_id=$1 AND lower(sys_range)>0 UNION SELECT kind_id FROM branch_tombstones WHERE branch_id=$1 ORDER BY kind_id ASC`, source.BranchID)
-	nsRows, nErr := tx.Query(ctx, `SELECT entity_id::text,namespace_id::text FROM entity_index WHERE branch_id=$1 AND upper_inf(sys_range)`, source.BranchID)
-	nsByEntity, eidTmp, nsTmp := make(map[string]string), "", ""
+	nsRows, nErr := tx.Query(ctx, `SELECT DISTINCT ON (q.entity_id) q.entity_id::text, q.namespace_id::text, q.origin_ref FROM (SELECT s.entity_id, s.namespace_id, COALESCE(NULLIF(s.template_origin_ref, ''), (SELECT COALESCE(m.template_origin_ref, '') FROM entity_index m WHERE m.branch_id=0 AND m.entity_id=s.entity_id AND m.sys_range @> $2::bigint LIMIT 1), '') AS origin_ref, 1 AS prio FROM entity_index s WHERE s.branch_id=$1 AND upper_inf(s.sys_range) UNION ALL SELECT m.entity_id, m.namespace_id, COALESCE(m.template_origin_ref, '') AS origin_ref, 2 AS prio FROM entity_index m JOIN branch_tombstones t ON t.branch_id=$1 AND t.entity_id=m.entity_id WHERE m.branch_id=0 AND m.sys_range @> $2::bigint) q ORDER BY q.entity_id, q.prio ASC`, source.BranchID, source.BaseSnapshotSeq)
+	nsByEntity, originByEntity, eidTmp, nsTmp, originTmp := make(map[string]string), make(map[string]string), "", "", ""
 	if nErr == nil {
-		_, nErr = pgx.ForEachRow(nsRows, []any{&eidTmp, &nsTmp}, func() error { nsByEntity[eidTmp] = nsTmp; return nil })
+		_, nErr = pgx.ForEachRow(nsRows, []any{&eidTmp, &nsTmp, &originTmp}, func() error {
+			nsByEntity[eidTmp], originByEntity[eidTmp] = nsTmp, originTmp
+			return nil
+		})
 	}
 	if err = firstErr(err, nErr); err != nil {
 		return nil, nil, nil, nil, nil, err
@@ -414,7 +417,7 @@ func collectAndCheckMergeDeltaTx(ctx context.Context, tx pgx.Tx, source, target 
 				if baseRow != nil && tgtRow == nil {
 					conflicts = append(conflicts, MergeConflict{Kind: "delete_vs_modify", EntityID: eid, KindID: kid, Plane: plane, Message: "Target deleted entity plane modified by source.", FixHint: "Restore or drop the entity change before merging."})
 				} else if baseRow == nil && tgtRow == nil {
-					deltas, createdIDs[eid] = append(deltas, EntityMutation{Op: "create", NamespaceID: ns, KindID: kid, EntityID: eid, Plane: plane, Fields: srcRow}), true
+					deltas, createdIDs[eid] = append(deltas, EntityMutation{Op: "create", NamespaceID: ns, KindID: kid, EntityID: eid, Plane: plane, TemplateOriginRef: originByEntity[eid], Fields: srcRow}), true
 				} else {
 					changed := make(map[string]any)
 					for _, col := range cols {
@@ -429,7 +432,7 @@ func collectAndCheckMergeDeltaTx(ctx context.Context, tx pgx.Tx, source, target 
 						}
 					}
 					if baseRow != nil && len(changed) > 0 {
-						deltas = append(deltas, EntityMutation{Op: "update", NamespaceID: ns, KindID: kid, EntityID: eid, Plane: plane, Fields: changed})
+						deltas = append(deltas, EntityMutation{Op: "update", NamespaceID: ns, KindID: kid, EntityID: eid, Plane: plane, TemplateOriginRef: originByEntity[eid], Fields: changed})
 					}
 				}
 			}
@@ -452,7 +455,8 @@ func collectAndCheckMergeDeltaTx(ctx context.Context, tx pgx.Tx, source, target 
 					deletedIntended[eid] = deletedIntended[eid] || plane == "intended"
 					deletedObserved[eid] = deletedObserved[eid] || plane == "observed"
 					deletedAny[eid] = kid
-					deltas = append(deltas, EntityMutation{Op: "delete", NamespaceID: defaultNamespaceID, KindID: kid, EntityID: eid, Plane: plane})
+					ns := map[bool]string{true: nsByEntity[eid], false: defaultNamespaceID}[nsByEntity[eid] != ""]
+					deltas = append(deltas, EntityMutation{Op: "delete", NamespaceID: ns, KindID: kid, EntityID: eid, Plane: plane, TemplateOriginRef: originByEntity[eid]})
 				}
 			}
 		}

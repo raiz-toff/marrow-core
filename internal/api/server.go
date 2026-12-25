@@ -128,7 +128,7 @@ func NewServer(cfg Config) (*Server, error) {
 		"GET /v1/outbox":   s.handleOutbox,
 		"GET /v1/branches": s.handleListBranches, "POST /v1/branches": s.handleCreateBranch,
 		"GET /v1/branches/{id}": s.handleGetBranch, "POST /v1/branches/{id}/abort": s.handleAbortBranch,
-		"POST /v1/branches/{id}/mutations": s.handleBranchMutations, "GET /v1/branches/{id}/diff": s.handleBranchDiff,
+		"POST /v1/branches/{id}/mutations": s.handleBranchMutations, "POST /v1/branches/{id}/blueprints": s.handleBranchBlueprintExpand, "GET /v1/branches/{id}/diff": s.handleBranchDiff,
 		"GET /v1/branches/{id}/entities": s.handleListEntities, "GET /v1/branches/{id}/entities/{kind}/{entity_id}": s.handleGetEntity,
 		"GET /v1/branches/{id}/neighborhood": s.handleNeighborhood, "GET /v1/branches/{id}/drift": s.handleListDrift,
 		"POST /v1/branches/{id}/drift/adopt": s.handleAdoptDrift, "POST /v1/branches/{id}/merge": s.handleMergeBranch,

@@ -29,10 +29,18 @@ type PackTestOptions struct {
 }
 
 type fixtureFile struct {
-	ValidEntities    []fixtureEntity   `yaml:"valid_entities"`
-	InvalidEntities  []fixtureEntity   `yaml:"invalid_entities"`
-	ValidRelations   []fixtureRelation `yaml:"valid_relations"`
-	InvalidRelations []fixtureRelation `yaml:"invalid_relations"`
+	ValidEntities     []fixtureEntity        `yaml:"valid_entities"`
+	InvalidEntities   []fixtureEntity        `yaml:"invalid_entities"`
+	ValidRelations    []fixtureRelation      `yaml:"valid_relations"`
+	InvalidRelations  []fixtureRelation      `yaml:"invalid_relations"`
+	ValidBlueprints   []blueprintFixtureSpec `yaml:"valid_blueprints"`
+	InvalidBlueprints []blueprintFixtureSpec `yaml:"invalid_blueprints"`
+}
+
+type blueprintFixtureSpec struct {
+	BlueprintID       string         `yaml:"blueprint_id"`
+	Params            map[string]any `yaml:"params"`
+	ExpectedErrorCode string         `yaml:"expected_error_code"`
 }
 
 type fixtureEntity struct {
@@ -385,6 +393,20 @@ func runPackFixtures(ctx context.Context, store *kernel.PGStore, branchID int64,
 				diags = append(diags, newError("FIXTURE_ERROR_CODE_MISMATCH", fp, "fixture", fmt.Sprintf("Expected error_code %q, got %q (%s: %s).", rel.ExpectedErrorCode, code, cKind, msg), "Change expected_error_code or the fixture relation.", map[string]any{"expected_error_code": rel.ExpectedErrorCode, "actual_error_code": code, "constraint_kind": cKind}))
 			}
 		}
+		for i, bp := range f.ValidBlueprints {
+			if code, cKind, msg := evalFixtureBlueprint(ctx, store, branchID, packDir, bp, constraints, bindingsByTarget, fmt.Sprintf("fbv-%s-%d", yf.name, i)); code != "" {
+				diags = append(diags, newError("FIXTURE_VALID_BLUEPRINT_FAILED", fmt.Sprintf("fixtures/%s:valid_blueprints[%d]", yf.name, i), cmp.Or(cKind, "fixture"), msg, "Fix blueprint parameters or constraints.", map[string]any{"error_code": code, "constraint_kind": cKind}))
+			}
+		}
+		for i, bp := range f.InvalidBlueprints {
+			fp := fmt.Sprintf("fixtures/%s:invalid_blueprints[%d]", yf.name, i)
+			code, cKind, msg := evalFixtureBlueprint(ctx, store, branchID, packDir, bp, constraints, bindingsByTarget, fmt.Sprintf("fbi-%s-%d", yf.name, i))
+			if code == "" {
+				diags = append(diags, newError("FIXTURE_INVALID_BLUEPRINT_ACCEPTED", fp, "fixture", "Expected invalid fixture blueprint to fail validation, but it succeeded.", "Tighten pack constraints or fix the negative blueprint case.", nil))
+			} else if !matchesExpectedErrorCode(bp.ExpectedErrorCode, code, cKind, msg) {
+				diags = append(diags, newError("FIXTURE_ERROR_CODE_MISMATCH", fp, "fixture", fmt.Sprintf("Expected error_code %q, got %q (%s: %s).", bp.ExpectedErrorCode, code, cKind, msg), "Change expected_error_code or the fixture blueprint.", map[string]any{"expected_error_code": bp.ExpectedErrorCode, "actual_error_code": code, "constraint_kind": cKind}))
+			}
+		}
 	}
 	return diags, nil
 }
@@ -431,6 +453,56 @@ func evalFixtureEntity(ctx context.Context, store *kernel.PGStore, branchID int6
 	_, err := store.CommitMutation(ctx, kernel.MutationBatch{
 		BranchID: branchID, CommitPlane: plane, PrincipalID: "pack-test", PrincipalType: "system", CausalRequestID: reqID,
 		Entities: []kernel.EntityMutation{{Op: "create", KindID: kindID, EntityID: entID, Plane: plane, Fields: ent.Fields, Slots: slots}},
+	})
+	var ce *kernel.ConstraintError
+	if errors.As(err, &ce) {
+		return ce.Code, ce.ConstraintKind, ce.Message
+	}
+	if err != nil {
+		return "COMMIT_REJECTED", "fixture", err.Error()
+	}
+	return "", "", ""
+}
+
+func evalFixtureBlueprint(ctx context.Context, store *kernel.PGStore, branchID int64, packDir string, bp blueprintFixtureSpec, constraints []kernel.FieldConstraintSpec, bindingsByTarget map[string][]kernel.ConstraintBindingRecord, reqID string) (string, string, string) {
+	res, err := ExpandPackBlueprint(packDir, BlueprintExpandRequest{
+		BlueprintID: bp.BlueprintID,
+		Params:      bp.Params,
+	})
+	if err != nil {
+		msg := err.Error()
+		code, _, hasPrefix := strings.Cut(msg, ":")
+		if !hasPrefix || strings.ContainsAny(code, " \t") {
+			code = "BLUEPRINT_EXPAND_ERROR"
+		}
+		return code, "blueprint", msg
+	}
+	for i := range res.Entities {
+		ent := &res.Entities[i]
+		for _, c := range constraints {
+			if ent.Plane == "observed" || c.KindID != ent.KindID {
+				continue
+			}
+			val := ent.Fields[c.Field]
+			if val == nil && c.Required {
+				return "MISSING_REQUIRED_FIELD", "required_field", fmt.Sprintf("required field %s.%s is missing", c.KindID, c.Field)
+			}
+			if val != nil && (c.Min != nil || c.Max != nil) {
+				if n, ok := asFloat64(val); !ok || (c.Min != nil && n < *c.Min) || (c.Max != nil && n > *c.Max) {
+					return "RANGE_VIOLATION", "domain_range", fmt.Sprintf("field %s.%s value %v violates bounds", c.KindID, c.Field, val)
+				}
+			}
+			if val != nil && len(c.AllowedValues) > 0 && !slices.Contains(c.AllowedValues, fmt.Sprint(val)) {
+				return "INVALID_ENUM_VALUE", "domain_range", fmt.Sprintf("field %s.%s value %v is not allowed", c.KindID, c.Field, val)
+			}
+		}
+		if ent.Plane == "intended" {
+			ent.Slots = buildFixtureSlots(ent.Fields, bindingsByTarget[ent.KindID])
+		}
+	}
+	_, err = store.CommitMutation(ctx, kernel.MutationBatch{
+		BranchID: branchID, CommitPlane: "intended", PrincipalID: "pack-test", PrincipalType: "system", CausalRequestID: reqID,
+		Entities: res.Entities,
 	})
 	var ce *kernel.ConstraintError
 	if errors.As(err, &ce) {

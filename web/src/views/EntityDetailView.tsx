@@ -674,6 +674,18 @@ export function EntityDetailView({
           <span className="marrow-code-uri">{entity.kind_id}</span>
           <span className="marrow-code-uri">{entity.entity_id}</span>
           <span className="marrow-code-uri">{entity.snapshot_id}</span>
+          {entity.template_origin_ref &&
+          entity.template_origin_ref.trim().length > 0 ? (
+            <span
+              className="marrow-origin-badge"
+              aria-label="Blueprint Origin"
+            >
+              <span className="marrow-muted-meta">Blueprint Origin</span>
+              <code className="marrow-code-uri">
+                {entity.template_origin_ref.trim()}
+              </code>
+            </span>
+          ) : null}
           {hasAnyDivergence ? (
             <StatusDot status="drift" label="Drift" />
           ) : (

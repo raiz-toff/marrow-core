@@ -187,7 +187,11 @@ func (s *Server) handleBranchDiff(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		f, red := redactMap(filterMapByScope(cap, m.KindID, m.Fields), m.KindID, m.Plane == "observed" && isAgentRestricted(cap), s.secretFields)
-		muts = append(muts, map[string]any{"op": m.Op, "namespace_id": ns, "kind_id": m.KindID, "entity_id": m.EntityID, "plane": m.Plane, "fields": f, "untrusted_observed": m.Plane == "observed", "untrusted_redacted": red})
+		item := map[string]any{"op": m.Op, "namespace_id": ns, "kind_id": m.KindID, "entity_id": m.EntityID, "plane": m.Plane, "fields": f, "untrusted_observed": m.Plane == "observed", "untrusted_redacted": red}
+		if m.TemplateOriginRef != "" {
+			item["template_origin_ref"] = m.TemplateOriginRef
+		}
+		muts = append(muts, item)
 	}
 	conflicts, _ := s.filterAndRedactConflicts(d.Conflicts, cap, 0)
 	s.writeJSON(w, 200, map[string]any{"source_branch_id": d.SourceBranchID, "target_branch_id": d.TargetBranchID, "base_snapshot_seq": d.BaseSnapshotSeq, "source_snapshot_seq": d.SourceSnapshotSeq, "target_snapshot_seq": d.TargetSnapshotSeq, "mutations": muts, "dag_edges": d.DAGEdges, "conflicts": conflicts})
@@ -975,6 +979,13 @@ func (s *Server) parseEqualsFilters(w http.ResponseWriter, ctx context.Context, 
 		field := strings.TrimSpace(strings.TrimPrefix(k, "eq."))
 		if field == "" || len(vals) != 1 || len(out) >= 8 {
 			return nil, !s.badReq(w, "Invalid eq.<field> query filter or more than 8 filters.", "Supply at most 8 single-valued eq.<field>=<value> parameters.")
+		}
+		if field == "template_origin_ref" {
+			if out == nil {
+				out = map[string]any{}
+			}
+			out[field] = vals[0]
+			continue
 		}
 		fd, hasKind, hasField := s.findOverlayField(kindID, field)
 		isSec := slices.Contains(s.secretFields[kindID], field) || (hasField && fd.Type == "secret_ref") || (!hasKind && slices.ContainsFunc(loadTbl().FieldConstraints, func(fc kernel.FieldConstraintSpec) bool { return fc.Field == field && fc.IsSecretRef }))

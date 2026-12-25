@@ -45,9 +45,10 @@ var allowedColumnSQLTypes = map[string]bool{
 }
 
 var reservedEntityColumns = map[string]bool{
-	"branch_id": true,
-	"entity_id": true,
-	"sys_range": true,
+	"branch_id":           true,
+	"entity_id":           true,
+	"sys_range":           true,
+	"template_origin_ref": true,
 }
 
 // ColumnDef describes one typed physical column on a Schema Kind plane table.

@@ -2,7 +2,7 @@ package schema
 
 import (
 	"fmt"
-	"math"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -328,36 +328,136 @@ func validateBlueprints(fileLabel string, p *packManifest, localKinds map[string
 	seen := make(map[string]bool, len(p.Blueprints))
 	for i, bp := range p.Blueprints {
 		path := fmt.Sprintf("%s:blueprints[%d]", fileLabel, i)
-		if bp.ID == "" || seen[bp.ID] {
+		if strings.TrimSpace(bp.ID) == "" || seen[bp.ID] {
 			d = append(d, newError("INVALID_BLUEPRINT_ID", path, "blueprint", fmt.Sprintf("Blueprint id %q is empty or duplicated.", bp.ID), "Set a unique blueprint id.", nil))
 		}
 		seen[bp.ID] = true
-		if !kindExists(bp.RootKind, p.ID, localKinds, depPacks) {
-			d = append(d, newError("UNKNOWN_REFERENCE_TARGET", path+".root_kind", "blueprint", fmt.Sprintf("root_kind %q is not declared.", bp.RootKind), "Declare the Kind or add its pack to dependencies.", nil))
+		d = append(d, validateSingleBlueprint(path, p.ID, bp, localKinds, depPacks)...)
+	}
+	return d
+}
+
+func validateSingleBlueprint(path, packID string, bp blueprintSpec, localKinds map[string]schemaKindSpec, depPacks map[string]bool) []Diagnostic {
+	var d []Diagnostic
+	if !kindExists(bp.RootKind, packID, localKinds, depPacks) {
+		d = append(d, newError("UNKNOWN_REFERENCE_TARGET", path+".root_kind", "blueprint", fmt.Sprintf("root_kind %q is not declared.", bp.RootKind), "Declare the Kind or add its pack to dependencies.", nil))
+	}
+	for _, paramName := range slices.Sorted(maps.Keys(bp.Params)) {
+		paramType := bp.Params[paramName]
+		pp := fmt.Sprintf("%s.params.%s", path, paramName)
+		if len(paramName) == 0 || len(paramName) > 63 || !fieldIdentRe.MatchString(paramName) {
+			d = append(d, newError("INVALID_FIELD_NAME", pp, "blueprint", fmt.Sprintf("Parameter name %q is invalid.", paramName), "Use lowercase letters, digits, or underscores within 63 bytes.", nil))
 		}
-		total := 0
-		for j, em := range bp.Emit {
-			if !kindExists(em.Kind, p.ID, localKinds, depPacks) {
-				d = append(d, newError("UNKNOWN_REFERENCE_TARGET", fmt.Sprintf("%s.emit[%d].kind", path, j), "blueprint", fmt.Sprintf("Emit kind %q is not declared.", em.Kind), "Declare the Kind or add its pack to dependencies.", nil))
-			}
-			count := 1
+		if !validFieldTypes[paramType] {
+			d = append(d, newError("INVALID_FIELD_TYPE", pp, "blueprint", fmt.Sprintf("Parameter type %q is not supported.", paramType), "Use a ratified marrow.pack/v1 field type.", nil))
+		}
+	}
+	if len(bp.Emit) == 0 {
+		d = append(d, newError("EMPTY_BLUEPRINT_EMIT", path+".emit", "blueprint", fmt.Sprintf("Blueprint %q must emit at least one entity.", bp.ID), "Add one or more emit entries.", nil))
+		return d
+	}
+
+	seenAliases := make(map[string]bool, len(bp.Emit))
+	priorAliases := make(map[string]bool, len(bp.Emit))
+	total := 0
+	fanoutExceeded := false
+
+	for j, em := range bp.Emit {
+		ep := fmt.Sprintf("%s.emit[%d]", path, j)
+		if !kindExists(em.Kind, packID, localKinds, depPacks) {
+			d = append(d, newError("UNKNOWN_REFERENCE_TARGET", ep+".kind", "blueprint", fmt.Sprintf("Emit kind %q is not declared.", em.Kind), "Declare the Kind or add its pack to dependencies.", nil))
+		}
+		aliasValid := false
+		if em.Alias != "" {
+			ap := ep + ".alias"
 			if em.Repeat != nil {
-				if em.Repeat.From > em.Repeat.To {
-					d = append(d, newError("INVALID_BLUEPRINT_REPEAT", fmt.Sprintf("%s.emit[%d].repeat", path, j), "blueprint", "repeat requires from <= to.", "Fix repeat bounds.", nil))
-					continue
-				}
-				if span := int64(em.Repeat.To) - int64(em.Repeat.From) + 1; span > math.MaxInt32 {
-					count = maxBlueprintEntities + 1
-				} else {
-					count = int(span)
+				d = append(d, newError("INVALID_BLUEPRINT_ALIAS", ap, "blueprint", fmt.Sprintf("Alias %q is forbidden on a repeated emit rule.", em.Alias), "Remove alias from repeat emit entries.", nil))
+			} else if len(em.Alias) > 63 || !fieldIdentRe.MatchString(em.Alias) {
+				d = append(d, newError("INVALID_BLUEPRINT_ALIAS", ap, "blueprint", fmt.Sprintf("Alias %q is not a valid identifier.", em.Alias), "Use lowercase letters, digits, or underscores.", nil))
+			} else if seenAliases[em.Alias] {
+				d = append(d, newError("DUPLICATE_BLUEPRINT_ALIAS", ap, "blueprint", fmt.Sprintf("Alias %q is duplicated in blueprint %q.", em.Alias, bp.ID), "Use distinct alias names per emit entry.", nil))
+			} else {
+				seenAliases[em.Alias] = true
+				aliasValid = true
+			}
+		}
+
+		count := 1
+		if em.Repeat != nil {
+			rp := ep + ".repeat"
+			if len(em.Repeat.Var) == 0 || len(em.Repeat.Var) > 63 || !fieldIdentRe.MatchString(em.Repeat.Var) || em.Repeat.Var == "params" || em.Repeat.Var == "ref" {
+				d = append(d, newError("INVALID_BLUEPRINT_REPEAT", rp, "blueprint", fmt.Sprintf("Repeat variable %q is invalid.", em.Repeat.Var), "Use a lowercase identifier other than params or ref.", nil))
+			}
+			if em.Repeat.From > em.Repeat.To {
+				d = append(d, newError("INVALID_BLUEPRINT_REPEAT", rp, "blueprint", "repeat requires from <= to.", "Fix repeat bounds.", nil))
+				count = 0
+			} else if diff := uint64(em.Repeat.To) - uint64(em.Repeat.From); diff >= uint64(maxBlueprintEntities) {
+				count = maxBlueprintEntities + 1
+			} else {
+				count = int(diff) + 1
+			}
+		}
+		if total += count; !fanoutExceeded && total > maxBlueprintEntities {
+			fanoutExceeded = true
+			d = append(d, newError("BLUEPRINT_FANOUT_EXCEEDED", path, "blueprint",
+				fmt.Sprintf("Blueprint %q emits more than %d entities.", bp.ID, maxBlueprintEntities),
+				"Split into blueprints of at most 256 entities.", map[string]any{"blueprint_id": bp.ID, "max_entities": maxBlueprintEntities}))
+		}
+
+		shortKind, isLocal := localName(em.Kind, packID, localKinds)
+		for _, fk := range slices.Sorted(maps.Keys(em.Intended)) {
+			fp := fmt.Sprintf("%s.intended.%s", ep, fk)
+			if isLocal {
+				f, ok := localKinds[shortKind].Fields[fk]
+				if !ok {
+					d = append(d, newError("UNKNOWN_FIELD", fp, "blueprint", fmt.Sprintf("Field %q does not exist on %s.", fk, em.Kind), "Reference an existing Intended or Paired field.", nil))
+				} else if f.Plane != "intended" && f.Plane != "paired" {
+					d = append(d, newError("INVALID_PLANE", fp, "blueprint", fmt.Sprintf("Field %q on %s has plane %q and cannot be set by a blueprint.", fk, em.Kind, f.Plane), "Set only intended or paired fields in blueprints.", nil))
 				}
 			}
-			if total += count; total > maxBlueprintEntities {
-				d = append(d, newError("BLUEPRINT_FANOUT_EXCEEDED", path, "blueprint",
-					fmt.Sprintf("Blueprint %q emits more than %d entities.", bp.ID, maxBlueprintEntities),
-					"Split into blueprints of at most 256 entities.", map[string]any{"blueprint_id": bp.ID, "max_entities": maxBlueprintEntities}))
-				break
+			d = append(d, validateBlueprintIntendedValue(fp, em.Intended[fk], bp.Params, priorAliases, em.Repeat)...)
+		}
+
+		if aliasValid {
+			priorAliases[em.Alias] = true
+		}
+	}
+	return d
+}
+
+func validateBlueprintIntendedValue(fp string, val any, params map[string]string, priorAliases map[string]bool, rep *blueprintRepeatSpec) []Diagnostic {
+	var d []Diagnostic
+	switch v := val.(type) {
+	case string:
+		for _, tok := range scanBlueprintTokens(v) {
+			switch tok.kind {
+			case bpTokenParam:
+				if tok.ident == "" {
+					d = append(d, newError("UNKNOWN_BLUEPRINT_PARAM", fp, "blueprint", "Empty parameter reference in blueprint template.", "Reference a declared parameter via $params.<name>.", nil))
+				} else if _, ok := params[tok.ident]; !ok {
+					d = append(d, newError("UNKNOWN_BLUEPRINT_PARAM", fp, "blueprint", fmt.Sprintf("Parameter %q is not declared in params.", tok.ident), "Declare the parameter in params or fix the reference.", map[string]any{"param": tok.ident}))
+				}
+			case bpTokenRef:
+				if tok.ident == "" || !priorAliases[tok.ident] {
+					d = append(d, newError("UNKNOWN_BLUEPRINT_REF", fp, "blueprint", fmt.Sprintf("Alias reference %q does not match a prior emit alias.", tok.ident), "Reference an alias declared on an earlier emit rule.", map[string]any{"alias": tok.ident}))
+				}
+			case bpTokenVar:
+				if rep == nil || tok.ident == "" || tok.ident != rep.Var {
+					d = append(d, newError("UNKNOWN_BLUEPRINT_VAR", fp, "blueprint", fmt.Sprintf("Template variable %q does not match repeat.var.", tok.ident), "Use the active repeat.var or $params.<name> / $ref.<alias>.", map[string]any{"var": tok.ident}))
+				}
 			}
+		}
+	case []any:
+		for _, item := range v {
+			d = append(d, validateBlueprintIntendedValue(fp, item, params, priorAliases, rep)...)
+		}
+	case []string:
+		for _, item := range v {
+			d = append(d, validateBlueprintIntendedValue(fp, item, params, priorAliases, rep)...)
+		}
+	case map[string]any:
+		for _, k := range slices.Sorted(maps.Keys(v)) {
+			d = append(d, validateBlueprintIntendedValue(fp+"."+k, v[k], params, priorAliases, rep)...)
 		}
 	}
 	return d

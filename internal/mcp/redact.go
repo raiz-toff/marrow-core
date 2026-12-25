@@ -148,6 +148,9 @@ func redactEntityView(ev kernel.EntityView, c auth.Capability, inc bool, secrets
 	i, _ := redactMap(ev.Intended, ev.KindID, false, secrets, maxF, trunc)
 	o, r := redactMap(ev.Observed, ev.KindID, shouldStripUntrusted(c, inc), secrets, maxF, trunc)
 	out := map[string]any{"branch_id": ev.BranchID, "snapshot_id": fmt.Sprintf("%d@%d", ev.BranchID, ev.SnapshotSeq), "namespace_id": ev.NamespaceID, "kind_id": ev.KindID, "entity_id": ev.EntityID, "intended": i, "observed": o}
+	if ev.TemplateOriginRef != "" {
+		out["template_origin_ref"] = ev.TemplateOriginRef
+	}
 	if ev.Observed != nil {
 		markUntrusted(out, r)
 	}

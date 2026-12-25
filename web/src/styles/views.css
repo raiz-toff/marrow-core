@@ -492,6 +492,36 @@
     list-style: none;
   }
 
+  .marrow-origin-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin: 0;
+    padding: 0;
+  }
+
+  .marrow-blueprint-summary {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 0;
+    padding: 8px 12px;
+    background-color: var(--marrow-bg-surface);
+    color: var(--marrow-fg-primary);
+    border: 1px solid var(--marrow-border-default);
+    border-radius: var(--marrow-radius-sm);
+    box-shadow: none;
+  }
+
+  .marrow-blueprint-emit-list {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin: 0;
+    padding: 0;
+  }
+
   @container (max-width: 560px) {
     .marrow-split-planes {
       grid-template-columns: minmax(0, 1fr);

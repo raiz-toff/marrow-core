@@ -17,7 +17,7 @@ import (
 
 var (
 	fieldIdentRe  = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
-	reservedNames = map[string]bool{"branch_id": true, "entity_id": true, "sys_range": true}
+	reservedNames = map[string]bool{"branch_id": true, "entity_id": true, "sys_range": true, "template_origin_ref": true}
 	fieldTypeToPG = map[string]string{
 		"string": "text", "enum": "text", "secret_ref": "text", "int32": "integer", "int64": "bigint",
 		"float64": "double precision", "bool": "boolean", "timestamp": "timestamptz", "uuid": "uuid",
