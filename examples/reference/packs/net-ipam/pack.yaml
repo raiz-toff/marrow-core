@@ -1,0 +1,174 @@
+api_version: marrow.pack/v1
+id: net.ipam
+version: 1.0.0
+kernel_api_range: ">=1.0.0 <2.0.0"
+dependencies:
+  - { id: net.dcim, version_range: "^1.0.0" }
+
+schema_kinds:
+  - name: VRF
+    fields:
+      name:
+        type: string
+        max_len: 64
+        plane: intended
+        field_owner: intended
+        required: true
+      rd:
+        type: string
+        max_len: 32
+        plane: intended
+        field_owner: intended
+        required: true
+      enforce_unique:
+        type: bool
+        plane: intended
+        field_owner: intended
+        required: true
+        default: true
+      description:
+        type: string
+        max_len: 256
+        plane: intended
+        field_owner: intended
+    constraints:
+      - id: vrf_name_unique
+        primitive: unique_tuple
+        enforcement: write_time_invariant
+        scope: []
+        fields: [name]
+        null_semantics: nulls_not_distinct
+      - id: vrf_rd_unique
+        primitive: unique_tuple
+        enforcement: write_time_invariant
+        scope: []
+        fields: [rd]
+        null_semantics: nulls_not_distinct
+    ui_hints:
+      display_field: name
+      list_columns: [name, rd, enforce_unique, description]
+      field_sections:
+        - label: "Routing"
+          fields: [name, rd, enforce_unique]
+        - label: "Notes"
+          fields: [description]
+      default_sort:
+        field: name
+        dir: asc
+
+  - name: Prefix
+    fields:
+      vrf_id:
+        type: entity_ref
+        target_kind: "net.ipam.VRF"
+        plane: intended
+        field_owner: intended
+        required: true
+      site_id:
+        type: entity_ref
+        target_kind: "net.dcim.Site"
+        plane: intended
+        field_owner: intended
+      cidr:
+        type: cidr
+        family: any
+        plane: intended
+        field_owner: intended
+        required: true
+      role:
+        type: enum
+        values: [aggregate, container, leaf]
+        plane: intended
+        field_owner: intended
+        required: true
+      status:
+        type: enum
+        values: [active, reserved, deprecated]
+        plane: intended
+        field_owner: intended
+        required: true
+        default: "active"
+      description:
+        type: string
+        max_len: 256
+        plane: intended
+        field_owner: intended
+    constraints:
+      - id: prefix_laminar_hierarchy
+        primitive: prefix_containment_or_disjoint
+        enforcement: write_time_invariant
+        scope: [vrf_id]
+        field: cidr
+        mode: hierarchy_disjoint_peers
+        role_field: role
+        container_roles: [aggregate, container]
+        leaf_roles: [leaf]
+    ui_hints:
+      display_field: cidr
+      list_columns: [cidr, role, status, description]
+      field_sections:
+        - label: "Allocation"
+          fields: [vrf_id, site_id, cidr, role, status]
+        - label: "Notes"
+          fields: [description]
+      status_mapping:
+        active: ok
+        reserved: warn
+        deprecated: muted
+      default_sort:
+        field: cidr
+        dir: asc
+
+  - name: IPAddress
+    fields:
+      vrf_id:
+        type: entity_ref
+        target_kind: "net.ipam.VRF"
+        plane: intended
+        field_owner: intended
+        required: true
+      interface_id:
+        type: entity_ref
+        target_kind: "net.dcim.Interface"
+        plane: intended
+        field_owner: intended
+      address:
+        type: cidr
+        family: any
+        plane: intended
+        field_owner: intended
+        required: true
+      status:
+        type: enum
+        values: [active, reserved, dhcp]
+        plane: intended
+        field_owner: intended
+        required: true
+        default: "active"
+      arp_mac:
+        type: string
+        max_len: 32
+        plane: observed
+        field_owner: observed
+    constraints:
+      - id: ip_unique_per_vrf
+        primitive: unique_tuple
+        enforcement: write_time_invariant
+        scope: [vrf_id]
+        fields: [address]
+        null_semantics: nulls_not_distinct
+    ui_hints:
+      display_field: address
+      list_columns: [address, status, interface_id, arp_mac]
+      field_sections:
+        - label: "Intended"
+          fields: [vrf_id, interface_id, address, status]
+        - label: "Observed"
+          fields: [arp_mac]
+      status_mapping:
+        active: ok
+        reserved: warn
+        dhcp: ok
+      default_sort:
+        field: address
+        dir: asc

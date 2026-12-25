@@ -1,0 +1,28 @@
+api_version: marrow.lock/v1
+bundle_id: bndl_8f172b206a64a661
+extensions:
+    - id: dcim.poe
+      kind: pack
+      version: 1.0.0
+      execution_tier: declarative
+      bundle_digest: sha256:81ef015ab853e53c3fbd5d51ec1c5b18c8b404adb13a46a5a54767580be0bc00
+    - id: net.bgp
+      kind: pack
+      version: 1.0.0
+      execution_tier: declarative
+      bundle_digest: sha256:bc10024094ec10a7de341187a6422b4545a5c4130543a9dbc1513e9ebdf56c8b
+    - id: net.dcim
+      kind: pack
+      version: 1.0.0
+      execution_tier: declarative
+      bundle_digest: sha256:f8452757a2391cf1276fc16ca19f43ce41bd2e9f1cc8c46c9084069189a51649
+    - id: net.ipam
+      kind: pack
+      version: 1.0.0
+      execution_tier: declarative
+      bundle_digest: sha256:54772267300be9012108095fbfc077a0e3e2d58bbfce2b6084649aedf1542794
+    - id: net.topology
+      kind: pack
+      version: 1.0.0
+      execution_tier: declarative
+      bundle_digest: sha256:3b4e2a0428a0aff21a96afd7b8d2e9ac00b786db55915f9862c8b04f26def888

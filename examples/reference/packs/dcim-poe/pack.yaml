@@ -1,0 +1,69 @@
+api_version: marrow.pack/v1
+id: dcim.poe
+version: 1.0.0
+kernel_api_range: ">=1.0.0 <2.0.0"
+dependencies:
+  - { id: net.dcim, version_range: "^1.0.0" }
+
+schema_kinds:
+  - name: PortAspect
+    fields:
+      interface_ref:
+        type: entity_ref
+        target_kind: "net.dcim.Interface"
+        plane: intended
+        field_owner: intended
+        required: true
+      poe_class:
+        type: enum
+        values: [off, poe_af, poe_at, poe_bt]
+        plane: intended
+        field_owner: intended
+        required: true
+        default: "poe_at"
+      max_milliwatts:
+        type: int32
+        plane: intended
+        field_owner: intended
+        intended_constraints:
+          required: true
+          range: [0, 90000]
+        default: 30000
+      priority:
+        type: enum
+        values: [critical, high, low]
+        plane: intended
+        field_owner: intended
+        required: true
+        default: "high"
+      draw_milliwatts:
+        type: int32
+        plane: observed
+        field_owner: observed
+      fault_code:
+        type: enum
+        values: [none, overload, short_circuit]
+        plane: observed
+        field_owner: observed
+    constraints:
+      - id: poe_aspect_per_interface
+        primitive: unique_tuple
+        enforcement: write_time_invariant
+        scope: []
+        fields: [interface_ref]
+        null_semantics: nulls_not_distinct
+    ui_hints:
+      display_field: poe_class
+      list_columns: [poe_class, priority, max_milliwatts, draw_milliwatts, fault_code]
+      field_sections:
+        - { label: "Power Budget", fields: [interface_ref, poe_class, max_milliwatts, priority] }
+        - { label: "Telemetry", fields: [draw_milliwatts, fault_code] }
+      status_mapping:
+        none: ok
+        overload: warn
+        short_circuit: error
+        off: muted
+      unit_suffix:
+        max_milliwatts: "mW"
+        draw_milliwatts: "mW"
+      default_sort: { field: priority, dir: asc }

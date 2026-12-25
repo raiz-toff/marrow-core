@@ -1,0 +1,169 @@
+valid_entities:
+  - kind: Site
+    entity_id: "01950000-0000-7000-8000-000000000001"
+    plane: intended
+    fields:
+      slug: "iad-dc1"
+      region: "us-east"
+      facility_code: "IAD1"
+      status: "active"
+
+  - kind: Rack
+    entity_id: "01950000-0000-7000-8000-000000000010"
+    plane: intended
+    fields:
+      site_id: "01950000-0000-7000-8000-000000000001"
+      name: "R01"
+      u_height: 42
+      power_budget_watts: 12000
+
+  - kind: Rack
+    entity_id: "01950000-0000-7000-8000-000000000010"
+    plane: observed
+    fields:
+      measured_watts: 3400
+
+  - kind: Device
+    entity_id: "01950000-0000-7000-8000-000000000020"
+    plane: intended
+    fields:
+      rack_id: "01950000-0000-7000-8000-000000000010"
+      hostname: "spine-01"
+      role: "spine"
+      admin_state: "active"
+      allocated_watts: 800
+      bmc_secret_ref: "vault://dcim/spine-01/bmc"
+
+  - kind: Device
+    entity_id: "01950000-0000-7000-8000-000000000020"
+    plane: observed
+    fields:
+      oper_status: "up"
+      serial_number: "SN-SPINE01-9901"
+
+  - kind: Device
+    entity_id: "01950000-0000-7000-8000-000000000021"
+    plane: intended
+    fields:
+      rack_id: "01950000-0000-7000-8000-000000000010"
+      hostname: "border-01"
+      role: "border"
+      admin_state: "active"
+      allocated_watts: 600
+      bmc_secret_ref: "vault://dcim/border-01/bmc"
+
+  - kind: Interface
+    entity_id: "01950000-0000-7000-8000-000000000030"
+    plane: intended
+    fields:
+      device_id: "01950000-0000-7000-8000-000000000020"
+      name: "et-0/0/1"
+      speed_mbps: 100000
+      mtu: 9000
+      admin_enabled: true
+
+  - kind: Interface
+    entity_id: "01950000-0000-7000-8000-000000000030"
+    plane: observed
+    fields:
+      mtu: 1500
+      oper_up: true
+
+  - kind: RackUnitAllocation
+    entity_id: "01950000-0000-7000-8000-000000000040"
+    plane: intended
+    fields:
+      rack_id: "01950000-0000-7000-8000-000000000010"
+      device_id: "01950000-0000-7000-8000-000000000020"
+      face: "front"
+      u_span: "[1,3)"
+
+invalid_entities:
+  - kind: Site
+    entity_id: "01950000-0000-7000-8000-000000000101"
+    plane: intended
+    expected_error_code: unique_tuple
+    fields:
+      slug: "iad-dc1"
+      region: "us-east"
+      facility_code: "IAD2"
+      status: "planned"
+
+  - kind: RackUnitAllocation
+    entity_id: "01950000-0000-7000-8000-000000000102"
+    plane: intended
+    expected_error_code: range_non_overlap
+    fields:
+      rack_id: "01950000-0000-7000-8000-000000000010"
+      device_id: "01950000-0000-7000-8000-000000000021"
+      face: "front"
+      u_span: "[2,4)"
+
+  - kind: Device
+    entity_id: "01950000-0000-7000-8000-000000000103"
+    plane: intended
+    expected_error_code: domain_range
+    fields:
+      rack_id: "01950000-0000-7000-8000-000000000010"
+      hostname: "leaf-plaintext-bmc"
+      role: "leaf"
+      admin_state: "active"
+      allocated_watts: 450
+      bmc_secret_ref: "plaintext-bmc-credential"
+
+  - kind: Interface
+    entity_id: "01950000-0000-7000-8000-000000000104"
+    plane: intended
+    expected_error_code: RANGE_VIOLATION
+    fields:
+      device_id: "01950000-0000-7000-8000-000000000020"
+      name: "et-0/0/99"
+      speed_mbps: 25000
+      mtu: 500
+      admin_enabled: true
+
+  - kind: Device
+    entity_id: "01950000-0000-7000-8000-000000000105"
+    plane: intended
+    expected_error_code: missing_entity_ref
+    fields:
+      rack_id: "01950000-0000-7000-8000-000000009999"
+      hostname: "orphan-leaf-01"
+      role: "leaf"
+      admin_state: "active"
+      allocated_watts: 450
+
+valid_relations:
+  - relation_kind: rack_device
+    relation_id: "01950000-0000-7000-8000-000000000201"
+    src_id: "01950000-0000-7000-8000-000000000020"
+    dst_id: "01950000-0000-7000-8000-000000000010"
+    plane: intended
+
+valid_blueprints:
+  - blueprint_id: switch-48p-sfp28
+    params:
+      rack_id: "01950000-0000-7000-8000-000000000010"
+      hostname: "leaf-sw48-01"
+      u_span: "[10,12)"
+
+  - blueprint_id: tor-leaf-8p
+    params:
+      rack_id: "01950000-0000-7000-8000-000000000010"
+      hostname: "tor-leaf8-01"
+      u_span: "[20,21)"
+
+invalid_blueprints:
+  - blueprint_id: tor-leaf-8p
+    expected_error_code: range_non_overlap
+    params:
+      rack_id: "01950000-0000-7000-8000-000000000010"
+      hostname: "tor-leaf8-overlap"
+      u_span: "[10,12)"
+
+  - blueprint_id: tor-leaf-8p
+    expected_error_code: unique_tuple
+    params:
+      rack_id: "01950000-0000-7000-8000-000000000010"
+      hostname: "leaf-sw48-01"
+      u_span: "[30,31)"

@@ -1,0 +1,178 @@
+valid_entities:
+  - kind: net.dcim.Site
+    entity_id: "01950000-0000-7000-8000-000000003001"
+    plane: intended
+    fields:
+      slug: "nyc-01"
+      region: "us-east"
+      facility_code: "NYC1"
+      status: "active"
+  - kind: net.dcim.Rack
+    entity_id: "01950000-0000-7000-8000-000000003002"
+    plane: intended
+    fields:
+      site_id: "01950000-0000-7000-8000-000000003001"
+      name: "R01"
+      u_height: 42
+      power_budget_watts: 10000
+  - kind: net.dcim.Device
+    entity_id: "01950000-0000-7000-8000-000000003003"
+    plane: intended
+    fields:
+      rack_id: "01950000-0000-7000-8000-000000003002"
+      hostname: "sw-nyc01-r01"
+      role: "leaf"
+      admin_state: "active"
+      allocated_watts: 450
+  - kind: net.dcim.Interface
+    entity_id: "01950000-0000-7000-8000-000000003101"
+    plane: intended
+    fields:
+      device_id: "01950000-0000-7000-8000-000000003003"
+      name: "et-0/0/1"
+      speed_mbps: 10000
+      mtu: 9000
+      admin_enabled: true
+  - kind: net.dcim.Interface
+    entity_id: "01950000-0000-7000-8000-000000003102"
+    plane: intended
+    fields:
+      device_id: "01950000-0000-7000-8000-000000003003"
+      name: "et-0/0/2"
+      speed_mbps: 25000
+      mtu: 9000
+      admin_enabled: true
+  - kind: net.dcim.Interface
+    entity_id: "01950000-0000-7000-8000-000000003103"
+    plane: intended
+    fields:
+      device_id: "01950000-0000-7000-8000-000000003003"
+      name: "et-0/0/3"
+      speed_mbps: 100000
+      mtu: 9000
+      admin_enabled: true
+  - kind: net.dcim.Interface
+    entity_id: "01950000-0000-7000-8000-000000003104"
+    plane: intended
+    fields:
+      device_id: "01950000-0000-7000-8000-000000003003"
+      name: "et-0/0/4"
+      speed_mbps: 100000
+      mtu: 9000
+      admin_enabled: true
+
+  - kind: Endpoint
+    entity_id: "01950000-0000-7000-8000-000000003201"
+    plane: intended
+    fields:
+      interface_id: "01950000-0000-7000-8000-000000003101"
+      name: "access-01"
+      tier: "access"
+      admin_state: "active"
+  - kind: Endpoint
+    entity_id: "01950000-0000-7000-8000-000000003201"
+    plane: observed
+    fields:
+      oper_status: "up"
+      lldp_remote_hint: "leaf-01:et-0/0/2"
+
+  - kind: Endpoint
+    entity_id: "01950000-0000-7000-8000-000000003202"
+    plane: intended
+    fields:
+      interface_id: "01950000-0000-7000-8000-000000003102"
+      name: "leaf-01"
+      tier: "leaf"
+      admin_state: "active"
+  - kind: Endpoint
+    entity_id: "01950000-0000-7000-8000-000000003202"
+    plane: observed
+    fields:
+      oper_status: "up"
+      lldp_remote_hint: "spine-01:et-0/0/3"
+
+  - kind: Endpoint
+    entity_id: "01950000-0000-7000-8000-000000003203"
+    plane: intended
+    fields:
+      interface_id: "01950000-0000-7000-8000-000000003103"
+      name: "spine-01"
+      tier: "spine"
+      admin_state: "active"
+  - kind: Endpoint
+    entity_id: "01950000-0000-7000-8000-000000003203"
+    plane: observed
+    fields:
+      oper_status: "up"
+      lldp_remote_hint: "core-01:et-0/0/4"
+
+  - kind: Endpoint
+    entity_id: "01950000-0000-7000-8000-000000003204"
+    plane: intended
+    fields:
+      interface_id: "01950000-0000-7000-8000-000000003104"
+      name: "core-01"
+      tier: "core"
+      admin_state: "active"
+  - kind: Endpoint
+    entity_id: "01950000-0000-7000-8000-000000003204"
+    plane: observed
+    fields:
+      oper_status: "up"
+      lldp_remote_hint: "wan-edge-01:et-0/0/0"
+
+invalid_entities:
+  - kind: Endpoint
+    entity_id: "01950000-0000-7000-8000-000000003291"
+    plane: intended
+    expected_error_code: unique_tuple
+    fields:
+      interface_id: "01950000-0000-7000-8000-000000003101"
+      name: "access-01-dup-interface"
+      tier: "access"
+      admin_state: "active"
+  - kind: Endpoint
+    entity_id: "01950000-0000-7000-8000-000000003292"
+    plane: intended
+    expected_error_code: INVALID_ENUM_VALUE
+    fields:
+      interface_id: "01950000-0000-7000-8000-000000003104"
+      name: "invalid-tier-endpoint"
+      tier: "super_spine"
+      admin_state: "active"
+
+valid_relations:
+  - relation_kind: net.topology.uplink
+    relation_id: "01950000-0000-7000-8000-000000003301"
+    src_id: "01950000-0000-7000-8000-000000003201"
+    dst_id: "01950000-0000-7000-8000-000000003202"
+    plane: intended
+  - relation_kind: net.topology.uplink
+    relation_id: "01950000-0000-7000-8000-000000003302"
+    src_id: "01950000-0000-7000-8000-000000003202"
+    dst_id: "01950000-0000-7000-8000-000000003203"
+    plane: intended
+  - relation_kind: net.topology.uplink
+    relation_id: "01950000-0000-7000-8000-000000003303"
+    src_id: "01950000-0000-7000-8000-000000003203"
+    dst_id: "01950000-0000-7000-8000-000000003204"
+    plane: intended
+  - relation_kind: net.topology.uplink
+    relation_id: "01950000-0000-7000-8000-000000003304"
+    src_id: "01950000-0000-7000-8000-000000003201"
+    dst_id: "01950000-0000-7000-8000-000000003203"
+    plane: intended
+
+invalid_relations:
+  - relation_kind: net.topology.uplink
+    relation_id: "01950000-0000-7000-8000-000000003391"
+    src_id: "01950000-0000-7000-8000-000000003204"
+    dst_id: "01950000-0000-7000-8000-000000003201"
+    plane: intended
+    expected_error_code: dag_acyclic
+  - relation_kind: net.topology.uplink
+    relation_id: "01950000-0000-7000-8000-000000003392"
+    src_id: "01950000-0000-7000-8000-000000003202"
+    dst_id: "01950000-0000-7000-8000-000000003202"
+    plane: intended
+    expected_error_code: dag_acyclic

@@ -1,0 +1,237 @@
+api_version: marrow.pack/v1
+id: net.dcim
+version: 1.0.0
+kernel_api_range: ">=1.0.0 <2.0.0"
+
+schema_kinds:
+  - name: Site
+    fields:
+      slug: { type: string, max_len: 64, plane: intended, field_owner: intended, required: true }
+      region: { type: string, max_len: 64, plane: intended, field_owner: intended, required: true }
+      facility_code: { type: string, max_len: 32, plane: intended, field_owner: intended, required: true }
+      status: { type: enum, values: [active, planned, retired], plane: intended, field_owner: intended, required: true, default: "active" }
+    constraints:
+      - id: site_slug_unique
+        primitive: unique_tuple
+        enforcement: write_time_invariant
+        scope: []
+        fields: [slug]
+        null_semantics: nulls_not_distinct
+    ui_hints:
+      display_field: slug
+      list_columns: [slug, region, facility_code, status]
+      field_sections:
+        - { label: "Facility", fields: [slug, region, facility_code, status] }
+      status_mapping: { active: ok, planned: warn, retired: muted }
+      default_sort: { field: slug, dir: asc }
+
+  - name: Rack
+    fields:
+      site_id: { type: entity_ref, target_kind: "net.dcim.Site", plane: intended, field_owner: intended, required: true }
+      name: { type: string, max_len: 64, plane: intended, field_owner: intended, required: true }
+      u_height:
+        type: int32
+        plane: intended
+        field_owner: intended
+        intended_constraints: { required: true, range: [1, 60] }
+        default: 42
+      power_budget_watts:
+        type: int32
+        plane: intended
+        field_owner: intended
+        intended_constraints: { required: true, range: [100, 100000] }
+        default: 12000
+      measured_watts: { type: int32, plane: observed, field_owner: observed }
+    constraints:
+      - id: rack_name_per_site
+        primitive: unique_tuple
+        enforcement: write_time_invariant
+        scope: [site_id]
+        fields: [name]
+        null_semantics: nulls_not_distinct
+    ui_hints:
+      display_field: name
+      list_columns: [name, u_height, power_budget_watts, measured_watts]
+      field_sections:
+        - { label: "Placement", fields: [site_id, name, u_height] }
+        - { label: "Power", fields: [power_budget_watts, measured_watts] }
+      unit_suffix: { u_height: "U", power_budget_watts: "W", measured_watts: "W" }
+      default_sort: { field: name, dir: asc }
+
+  - name: Device
+    fields:
+      rack_id: { type: entity_ref, target_kind: "net.dcim.Rack", plane: intended, field_owner: intended, required: true }
+      hostname: { type: string, max_len: 128, plane: intended, field_owner: intended, required: true }
+      role: { type: enum, values: [spine, leaf, border, server], plane: intended, field_owner: intended, required: true, default: "leaf" }
+      admin_state: { type: enum, values: [active, maintenance, drained], plane: intended, field_owner: intended, required: true, default: "active" }
+      oper_status: { type: enum, values: [up, down, degraded], plane: observed, field_owner: observed }
+      allocated_watts:
+        type: int32
+        plane: intended
+        field_owner: intended
+        intended_constraints: { required: true, range: [0, 20000] }
+        default: 450
+      serial_number: { type: string, max_len: 64, plane: observed, field_owner: observed }
+      bmc_secret_ref: { type: secret_ref, schemes: [vault, env, sops, k8s-secret], plane: intended, field_owner: intended }
+    constraints:
+      - id: device_hostname_unique
+        primitive: unique_tuple
+        enforcement: write_time_invariant
+        scope: []
+        fields: [hostname]
+        null_semantics: nulls_not_distinct
+    ui_hints:
+      display_field: hostname
+      list_columns: [hostname, role, admin_state, oper_status, allocated_watts]
+      field_sections:
+        - { label: "Intended", fields: [rack_id, hostname, role, admin_state, allocated_watts, bmc_secret_ref] }
+        - { label: "Observed", fields: [oper_status, serial_number] }
+      status_mapping: { active: ok, maintenance: warn, drained: muted, up: ok, degraded: warn, down: error }
+      unit_suffix: { allocated_watts: "W" }
+      default_sort: { field: hostname, dir: asc }
+
+  - name: Interface
+    fields:
+      device_id: { type: entity_ref, target_kind: "net.dcim.Device", plane: intended, field_owner: intended, required: true }
+      name: { type: string, max_len: 64, plane: intended, field_owner: intended, required: true }
+      speed_mbps:
+        type: int32
+        plane: intended
+        field_owner: intended
+        intended_constraints: { required: true, range: [100, 800000] }
+        default: 25000
+      mtu:
+        type: int32
+        plane: paired
+        owners: { intended: intended, observed: observed }
+        intended_constraints: { required: true, range: [1280, 9216] }
+        observed_constraint: warn_and_drift
+        drift_policy: { mode: exact_equality, severity: warning }
+        default: 9000
+      admin_enabled: { type: bool, plane: intended, field_owner: intended, required: true, default: true }
+      oper_up: { type: bool, plane: observed, field_owner: observed }
+    constraints:
+      - id: interface_name_per_device
+        primitive: unique_tuple
+        enforcement: write_time_invariant
+        scope: [device_id]
+        fields: [name]
+        null_semantics: nulls_not_distinct
+    ui_hints:
+      display_field: name
+      list_columns: [name, speed_mbps, mtu, admin_enabled, oper_up]
+      field_sections:
+        - { label: "Link", fields: [device_id, name, speed_mbps, mtu, admin_enabled] }
+        - { label: "Telemetry", fields: [oper_up] }
+      unit_suffix: { speed_mbps: "Mbps", mtu: "B" }
+      default_sort: { field: name, dir: asc }
+
+  - name: RackUnitAllocation
+    fields:
+      rack_id: { type: entity_ref, target_kind: "net.dcim.Rack", plane: intended, field_owner: intended, required: true }
+      device_id: { type: entity_ref, target_kind: "net.dcim.Device", plane: intended, field_owner: intended, required: true }
+      face: { type: enum, values: [front, rear], plane: intended, field_owner: intended, required: true, default: "front" }
+      u_span: { type: int4range, bounds: "[)", plane: intended, field_owner: intended, required: true }
+    constraints:
+      - id: rack_u_no_overlap
+        primitive: range_non_overlap
+        enforcement: write_time_invariant
+        scope: [rack_id, face]
+        field: u_span
+        operator: "&&"
+      - id: device_single_ru_slot
+        primitive: unique_tuple
+        enforcement: write_time_invariant
+        scope: []
+        fields: [device_id]
+        null_semantics: nulls_not_distinct
+    ui_hints:
+      display_field: u_span
+      list_columns: [rack_id, device_id, face, u_span]
+      field_sections:
+        - { label: "Slot", fields: [rack_id, device_id, face, u_span] }
+
+relation_kinds:
+  - name: rack_device
+    from_kinds: ["net.dcim.Device"]
+    to_kinds: ["net.dcim.Rack"]
+    cardinality: many_to_one
+    cascade_delete: restrict
+    plane: intended
+
+blueprints:
+  - id: switch-48p-sfp28
+    root_kind: net.dcim.Device
+    params: { rack_id: entity_ref, hostname: string, u_span: int4range }
+    emit:
+      - alias: dev
+        kind: net.dcim.Device
+        intended:
+          rack_id: "$params.rack_id"
+          hostname: "$params.hostname"
+          role: "leaf"
+          admin_state: "active"
+          allocated_watts: 550
+      - alias: u_alloc
+        kind: net.dcim.RackUnitAllocation
+        intended:
+          rack_id: "$params.rack_id"
+          device_id: "$ref.dev"
+          face: "front"
+          u_span: "$params.u_span"
+      - repeat: { var: i, from: 1, to: 48 }
+        kind: net.dcim.Interface
+        intended:
+          device_id: "$ref.dev"
+          name: "et-0/0/$i"
+          speed_mbps: 25000
+          mtu: 9000
+          admin_enabled: true
+
+  - id: tor-leaf-8p
+    root_kind: net.dcim.Device
+    params: { rack_id: entity_ref, hostname: string, u_span: int4range }
+    emit:
+      - alias: dev
+        kind: net.dcim.Device
+        intended:
+          rack_id: "$params.rack_id"
+          hostname: "$params.hostname"
+          role: "leaf"
+          admin_state: "active"
+          allocated_watts: 550
+      - alias: u_alloc
+        kind: net.dcim.RackUnitAllocation
+        intended:
+          rack_id: "$params.rack_id"
+          device_id: "$ref.dev"
+          face: "front"
+          u_span: "$params.u_span"
+      - repeat: { var: i, from: 1, to: 8 }
+        kind: net.dcim.Interface
+        intended:
+          device_id: "$ref.dev"
+          name: "et-0/0/$i"
+          speed_mbps: 25000
+          mtu: 9000
+          admin_enabled: true
+
+extensions:
+  cel_gates:
+    - id: u_span_within_rack_height
+      enforcement: pre_merge_gate
+      verdict: ALLOW
+      applies_to_kinds: ["net.dcim.RackUnitAllocation"]
+      reverse_dependencies:
+        - { kind: "net.dcim.Rack", field: "u_height", join_via: "field:rack_id", max_affected_rows: 256 }
+      max_cost_units: 2000
+      expression: "self.intended.u_span.lower >= 1 && self.intended.u_span.upper <= ref(self.intended.rack_id).intended.u_height + 1"
+
+    - id: rack_power_budget
+      enforcement: pre_merge_gate
+      verdict: ALLOW
+      applies_to_kinds: ["net.dcim.Rack"]
+      reverse_dependencies:
+        - { kind: "net.dcim.Device", field: "allocated_watts", join_via: "relation:rack_device", max_affected_rows: 256 }
+      max_cost_units: 3000
+      expression: "sum(incoming(string(self.entity_id), \"rack_device\", 64).map(d, int(d.intended.allocated_watts))) <= self.intended.power_budget_watts"

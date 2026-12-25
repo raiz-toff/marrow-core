@@ -1,0 +1,54 @@
+api_version: marrow.pack/v1
+id: net.topology
+version: 1.0.0
+kernel_api_range: ">=1.0.0 <2.0.0"
+dependencies:
+  - id: net.dcim
+    version_range: "^1.0.0"
+
+schema_kinds:
+  - name: Endpoint
+    fields:
+      interface_id: { type: entity_ref, target_kind: "net.dcim.Interface", plane: intended, field_owner: intended, required: true }
+      name: { type: string, max_len: 128, plane: intended, field_owner: intended, required: true }
+      tier: { type: enum, values: [core, spine, leaf, access], plane: intended, field_owner: intended, required: true, default: "leaf" }
+      admin_state: { type: enum, values: [active, drained], plane: intended, field_owner: intended, required: true, default: "active" }
+      oper_status: { type: enum, values: [up, down], plane: observed, field_owner: observed }
+      lldp_remote_hint: { type: string, max_len: 128, plane: observed, field_owner: observed }
+    constraints:
+      - id: endpoint_interface_unique
+        primitive: unique_tuple
+        enforcement: write_time_invariant
+        scope: []
+        fields: [interface_id]
+        null_semantics: nulls_not_distinct
+      - id: endpoint_name_unique
+        primitive: unique_tuple
+        enforcement: write_time_invariant
+        scope: []
+        fields: [name]
+        null_semantics: nulls_not_distinct
+    ui_hints:
+      display_field: name
+      list_columns: [name, tier, admin_state, oper_status, lldp_remote_hint]
+      field_sections:
+        - { label: "Topology Endpoint", fields: [name, interface_id, tier, admin_state] }
+        - { label: "Observed Telemetry", fields: [oper_status, lldp_remote_hint] }
+      status_mapping: { active: ok, drained: muted, up: ok, down: error }
+      default_sort: { field: name, dir: asc }
+
+relation_kinds:
+  - name: uplink
+    from_kinds: ["net.topology.Endpoint"]
+    to_kinds: ["net.topology.Endpoint"]
+    cardinality: many_to_many
+    cascade_delete: restrict
+    plane: intended
+    constraints:
+      - id: uplink_dag_acyclic
+        primitive: dag_acyclic
+        enforcement: write_time_invariant
+        scope: []
+        mode: indexed_walk
+        max_traversal_nodes: 10000
+        max_witness_hops: 64

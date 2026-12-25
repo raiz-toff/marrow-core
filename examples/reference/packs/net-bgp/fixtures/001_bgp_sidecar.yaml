@@ -1,0 +1,111 @@
+valid_entities:
+  - kind: net.dcim.Site
+    entity_id: "01950000-0000-7000-8000-000000004001"
+    plane: intended
+    fields:
+      slug: "nyc-01"
+      region: "us-east"
+      facility_code: "NYC1"
+      status: "active"
+
+  - kind: net.dcim.Rack
+    entity_id: "01950000-0000-7000-8000-000000004002"
+    plane: intended
+    fields:
+      site_id: "01950000-0000-7000-8000-000000004001"
+      name: "R01"
+      u_height: 42
+      power_budget_watts: 12000
+
+  - kind: net.dcim.Device
+    entity_id: "01950000-0000-7000-8000-000000004003"
+    plane: intended
+    fields:
+      rack_id: "01950000-0000-7000-8000-000000004002"
+      hostname: "spine-01"
+      role: "spine"
+      admin_state: "active"
+      allocated_watts: 650
+
+  - kind: net.dcim.Device
+    entity_id: "01950000-0000-7000-8000-000000004004"
+    plane: intended
+    fields:
+      rack_id: "01950000-0000-7000-8000-000000004002"
+      hostname: "spine-02"
+      role: "spine"
+      admin_state: "active"
+      allocated_watts: 650
+
+  - kind: net.ipam.VRF
+    entity_id: "01950000-0000-7000-8000-000000004005"
+    plane: intended
+    fields:
+      name: "core-routing"
+      rd: "65001:100"
+      enforce_unique: true
+
+  - kind: RouterAspect
+    entity_id: "01950000-0000-7000-8000-000000004101"
+    plane: intended
+    fields:
+      device_ref: "01950000-0000-7000-8000-000000004003"
+      vrf_id: "01950000-0000-7000-8000-000000004005"
+      local_asn: 65001
+      router_id: "10.255.0.1"
+      admin_state: "enabled"
+      md5_secret_ref: "vault://bgp/spine-01/md5"
+
+  - kind: RouterAspect
+    entity_id: "01950000-0000-7000-8000-000000004101"
+    plane: observed
+    fields:
+      established_peers: 16
+      oper_state: "established"
+
+invalid_entities:
+  - kind: RouterAspect
+    entity_id: "01950000-0000-7000-8000-000000004191"
+    plane: intended
+    expected_error_code: unique_tuple
+    fields:
+      device_ref: "01950000-0000-7000-8000-000000004003"
+      vrf_id: "01950000-0000-7000-8000-000000004005"
+      local_asn: 65002
+      router_id: "10.255.0.2"
+      admin_state: "enabled"
+      md5_secret_ref: "vault://bgp/spine-01/md5-dup"
+
+  - kind: RouterAspect
+    entity_id: "01950000-0000-7000-8000-000000004192"
+    plane: intended
+    expected_error_code: RANGE_VIOLATION
+    fields:
+      device_ref: "01950000-0000-7000-8000-000000004004"
+      vrf_id: "01950000-0000-7000-8000-000000004005"
+      local_asn: 0
+      router_id: "10.255.0.2"
+      admin_state: "enabled"
+
+  - kind: RouterAspect
+    entity_id: "01950000-0000-7000-8000-000000004193"
+    plane: intended
+    expected_error_code: domain_range
+    fields:
+      device_ref: "01950000-0000-7000-8000-000000004004"
+      vrf_id: "01950000-0000-7000-8000-000000004005"
+      local_asn: 65002
+      router_id: "10.255.0.2"
+      admin_state: "enabled"
+      md5_secret_ref: "plaintext-bgp-md5-password"
+
+  - kind: RouterAspect
+    entity_id: "01950000-0000-7000-8000-000000004194"
+    plane: intended
+    expected_error_code: missing_entity_ref
+    fields:
+      device_ref: "01950000-0000-7000-8000-000000009999"
+      vrf_id: "01950000-0000-7000-8000-000000004005"
+      local_asn: 65003
+      router_id: "10.255.0.3"
+      admin_state: "enabled"

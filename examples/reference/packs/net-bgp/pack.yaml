@@ -1,0 +1,81 @@
+api_version: marrow.pack/v1
+id: net.bgp
+version: 1.0.0
+kernel_api_range: ">=1.0.0 <2.0.0"
+dependencies:
+  - { id: net.dcim, version_range: "^1.0.0" }
+  - { id: net.ipam, version_range: "^1.0.0" }
+
+schema_kinds:
+  - name: RouterAspect
+    fields:
+      device_ref:
+        type: entity_ref
+        target_kind: "net.dcim.Device"
+        plane: intended
+        field_owner: intended
+        required: true
+      vrf_id:
+        type: entity_ref
+        target_kind: "net.ipam.VRF"
+        plane: intended
+        field_owner: intended
+      local_asn:
+        type: int64
+        plane: intended
+        field_owner: intended
+        intended_constraints:
+          required: true
+          range: [1, 4294967294]
+      router_id:
+        type: string
+        max_len: 64
+        plane: intended
+        field_owner: intended
+        required: true
+      admin_state:
+        type: enum
+        values: [enabled, graceful_shutdown, disabled]
+        plane: intended
+        field_owner: intended
+        required: true
+        default: "enabled"
+      md5_secret_ref:
+        type: secret_ref
+        schemes: [vault, env, sops, k8s-secret]
+        plane: intended
+        field_owner: intended
+      established_peers:
+        type: int32
+        plane: observed
+        field_owner: observed
+      oper_state:
+        type: enum
+        values: [established, active, idle]
+        plane: observed
+        field_owner: observed
+    constraints:
+      - id: bgp_router_per_device
+        primitive: unique_tuple
+        enforcement: write_time_invariant
+        scope: []
+        fields: [device_ref]
+        null_semantics: nulls_not_distinct
+    ui_hints:
+      display_field: router_id
+      list_columns: [router_id, local_asn, admin_state, oper_state, established_peers]
+      field_sections:
+        - label: "Intended"
+          fields: [device_ref, vrf_id, router_id, local_asn, admin_state, md5_secret_ref]
+        - label: "Observed"
+          fields: [oper_state, established_peers]
+      status_mapping:
+        enabled: ok
+        graceful_shutdown: warn
+        disabled: muted
+        established: ok
+        active: warn
+        idle: error
+      default_sort:
+        field: router_id
+        dir: asc

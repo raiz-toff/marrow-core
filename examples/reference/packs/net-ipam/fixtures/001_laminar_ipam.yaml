@@ -1,0 +1,173 @@
+valid_entities:
+  - kind: net.dcim.Site
+    entity_id: "01950000-0000-7000-8000-000000002001"
+    plane: intended
+    fields:
+      slug: "iad-01"
+      region: "us-east"
+      facility_code: "IAD1"
+      status: "active"
+  - kind: net.dcim.Rack
+    entity_id: "01950000-0000-7000-8000-000000002002"
+    plane: intended
+    fields:
+      site_id: "01950000-0000-7000-8000-000000002001"
+      name: "R01"
+      u_height: 42
+      power_budget_watts: 10000
+  - kind: net.dcim.Device
+    entity_id: "01950000-0000-7000-8000-000000002003"
+    plane: intended
+    fields:
+      rack_id: "01950000-0000-7000-8000-000000002002"
+      hostname: "sw-iad01-r01"
+      role: "leaf"
+      admin_state: "active"
+      allocated_watts: 450
+  - kind: net.dcim.Interface
+    entity_id: "01950000-0000-7000-8000-000000002004"
+    plane: intended
+    fields:
+      device_id: "01950000-0000-7000-8000-000000002003"
+      name: "et-0/0/1"
+      speed_mbps: 25000
+      mtu: 9000
+      admin_enabled: true
+
+  - kind: VRF
+    entity_id: "01950000-0000-7000-8000-000000002101"
+    plane: intended
+    fields:
+      name: "prod"
+      rd: "65001:100"
+      enforce_unique: true
+      description: "Production routing table"
+  - kind: VRF
+    entity_id: "01950000-0000-7000-8000-000000002102"
+    plane: intended
+    fields:
+      name: "mgmt"
+      rd: "65001:200"
+      enforce_unique: true
+      description: "Out-of-band control routing table"
+
+  - kind: Prefix
+    entity_id: "01950000-0000-7000-8000-000000002201"
+    plane: intended
+    fields:
+      vrf_id: "01950000-0000-7000-8000-000000002101"
+      cidr: "10.0.0.0/8"
+      role: "aggregate"
+      status: "active"
+      description: "Production IPv4 root block"
+  - kind: Prefix
+    entity_id: "01950000-0000-7000-8000-000000002202"
+    plane: intended
+    fields:
+      vrf_id: "01950000-0000-7000-8000-000000002101"
+      site_id: "01950000-0000-7000-8000-000000002001"
+      cidr: "10.10.0.0/16"
+      role: "container"
+      status: "active"
+      description: "IAD-01 regional summary pool"
+  - kind: Prefix
+    entity_id: "01950000-0000-7000-8000-000000002203"
+    plane: intended
+    fields:
+      vrf_id: "01950000-0000-7000-8000-000000002101"
+      site_id: "01950000-0000-7000-8000-000000002001"
+      cidr: "10.10.1.0/24"
+      role: "leaf"
+      status: "active"
+      description: "Rack R01 server subnet A"
+  - kind: Prefix
+    entity_id: "01950000-0000-7000-8000-000000002204"
+    plane: intended
+    fields:
+      vrf_id: "01950000-0000-7000-8000-000000002101"
+      site_id: "01950000-0000-7000-8000-000000002001"
+      cidr: "10.10.2.0/24"
+      role: "leaf"
+      status: "reserved"
+      description: "Rack R01 server subnet B"
+  - kind: Prefix
+    entity_id: "01950000-0000-7000-8000-000000002205"
+    plane: intended
+    fields:
+      vrf_id: "01950000-0000-7000-8000-000000002101"
+      cidr: "2001:db8::/32"
+      role: "aggregate"
+      status: "active"
+      description: "Production IPv6 root block"
+  - kind: Prefix
+    entity_id: "01950000-0000-7000-8000-000000002206"
+    plane: intended
+    fields:
+      vrf_id: "01950000-0000-7000-8000-000000002101"
+      site_id: "01950000-0000-7000-8000-000000002001"
+      cidr: "2001:db8:1::/64"
+      role: "leaf"
+      status: "active"
+      description: "Rack R01 IPv6 server subnet"
+  - kind: Prefix
+    entity_id: "01950000-0000-7000-8000-000000002207"
+    plane: intended
+    fields:
+      vrf_id: "01950000-0000-7000-8000-000000002102"
+      site_id: "01950000-0000-7000-8000-000000002001"
+      cidr: "10.10.1.0/24"
+      role: "leaf"
+      status: "active"
+      description: "Isolated mgmt VRF overlapping subnet"
+
+  - kind: IPAddress
+    entity_id: "01950000-0000-7000-8000-000000002301"
+    plane: intended
+    fields:
+      vrf_id: "01950000-0000-7000-8000-000000002101"
+      interface_id: "01950000-0000-7000-8000-000000002004"
+      address: "10.10.1.1/32"
+      status: "active"
+  - kind: IPAddress
+    entity_id: "01950000-0000-7000-8000-000000002301"
+    plane: observed
+    fields:
+      arp_mac: "00:1a:2b:3c:4d:5e"
+
+invalid_entities:
+  - kind: Prefix
+    entity_id: "01950000-0000-7000-8000-000000002291"
+    plane: intended
+    expected_error_code: prefix_containment_or_disjoint
+    fields:
+      vrf_id: "01950000-0000-7000-8000-000000002101"
+      cidr: "10.10.1.128/25"
+      role: "leaf"
+      status: "active"
+  - kind: Prefix
+    entity_id: "01950000-0000-7000-8000-000000002292"
+    plane: intended
+    expected_error_code: prefix_containment_or_disjoint
+    fields:
+      vrf_id: "01950000-0000-7000-8000-000000002101"
+      cidr: "10.10.1.0/24"
+      role: "leaf"
+      status: "active"
+  - kind: IPAddress
+    entity_id: "01950000-0000-7000-8000-000000002391"
+    plane: intended
+    expected_error_code: unique_tuple
+    fields:
+      vrf_id: "01950000-0000-7000-8000-000000002101"
+      interface_id: "01950000-0000-7000-8000-000000002004"
+      address: "10.10.1.1/32"
+      status: "active"
+  - kind: IPAddress
+    entity_id: "01950000-0000-7000-8000-000000002392"
+    plane: intended
+    expected_error_code: missing_entity_ref
+    fields:
+      vrf_id: "01950000-0000-7000-8000-000000002101"
+      interface_id: "01950000-0000-7000-8000-000000009999"
+      address: "10.10.1.99/32"
+      status: "active"

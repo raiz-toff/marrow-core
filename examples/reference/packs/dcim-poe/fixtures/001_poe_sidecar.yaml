@@ -1,0 +1,97 @@
+valid_entities:
+  - kind: net.dcim.Site
+    entity_id: "01950000-0000-7000-8000-000000005001"
+    plane: intended
+    fields:
+      slug: "iad-01"
+      region: "us-east"
+      facility_code: "IAD1"
+      status: "active"
+  - kind: net.dcim.Rack
+    entity_id: "01950000-0000-7000-8000-000000005002"
+    plane: intended
+    fields:
+      site_id: "01950000-0000-7000-8000-000000005001"
+      name: "R05"
+      u_height: 42
+      power_budget_watts: 12000
+  - kind: net.dcim.Device
+    entity_id: "01950000-0000-7000-8000-000000005003"
+    plane: intended
+    fields:
+      rack_id: "01950000-0000-7000-8000-000000005002"
+      hostname: "acc-iad01-r05-01"
+      role: "leaf"
+      admin_state: "active"
+      allocated_watts: 800
+  - kind: net.dcim.Interface
+    entity_id: "01950000-0000-7000-8000-000000005004"
+    plane: intended
+    fields:
+      device_id: "01950000-0000-7000-8000-000000005003"
+      name: "ge-0/0/1"
+      speed_mbps: 2500
+      mtu: 1500
+      admin_enabled: true
+  - kind: net.dcim.Interface
+    entity_id: "01950000-0000-7000-8000-000000005005"
+    plane: intended
+    fields:
+      device_id: "01950000-0000-7000-8000-000000005003"
+      name: "ge-0/0/2"
+      speed_mbps: 1000
+      mtu: 1500
+      admin_enabled: true
+
+  - kind: PortAspect
+    entity_id: "01950000-0000-7000-8000-000000005010"
+    plane: intended
+    fields:
+      interface_ref: "01950000-0000-7000-8000-000000005004"
+      poe_class: "poe_bt"
+      max_milliwatts: 60000
+      priority: "critical"
+  - kind: PortAspect
+    entity_id: "01950000-0000-7000-8000-000000005010"
+    plane: observed
+    fields:
+      draw_milliwatts: 42500
+      fault_code: "none"
+
+invalid_entities:
+  - kind: PortAspect
+    entity_id: "01950000-0000-7000-8000-000000005091"
+    plane: intended
+    expected_error_code: unique_tuple
+    fields:
+      interface_ref: "01950000-0000-7000-8000-000000005004"
+      poe_class: "poe_at"
+      max_milliwatts: 30000
+      priority: "high"
+  - kind: PortAspect
+    entity_id: "01950000-0000-7000-8000-000000005092"
+    plane: intended
+    expected_error_code: RANGE_VIOLATION
+    fields:
+      interface_ref: "01950000-0000-7000-8000-000000005005"
+      poe_class: "poe_bt"
+      max_milliwatts: 120000
+      priority: "high"
+  - kind: PortAspect
+    entity_id: "01950000-0000-7000-8000-000000005093"
+    plane: intended
+    expected_error_code: INVALID_ENUM_VALUE
+    fields:
+      interface_ref: "01950000-0000-7000-8000-000000005005"
+      poe_class: "poe_ultra"
+      max_milliwatts: 30000
+      priority: "low"
+  - kind: PortAspect
+    entity_id: "01950000-0000-7000-8000-000000005094"
+    plane: intended
+    expected_error_code: missing_entity_ref
+    fields:
+      interface_ref: "01950000-0000-7000-8000-000000005999"
+      poe_class: "poe_af"
+      max_milliwatts: 15400
+      priority: "low"
