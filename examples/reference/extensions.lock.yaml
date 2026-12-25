@@ -26,3 +26,58 @@ extensions:
       version: 1.0.0
       execution_tier: declarative
       bundle_digest: sha256:3b4e2a0428a0aff21a96afd7b8d2e9ac00b786db55915f9862c8b04f26def888
+    - id: marrow/dcim-rack-elevation
+      kind: plugin
+      version: 1.0.0
+      execution_tier: webview_iframe
+      profile: profile_2
+      bundle_digest: sha256:a70f17e2bfaff8cefcc07d42552ad92ba6a61005b0bc38729ad1ab99a0883074
+      requested_capabilities:
+        operations:
+            - propose_mutation
+            - read_drift
+            - read_entities
+        schema_kinds:
+            - net.dcim.Device
+            - net.dcim.Rack
+            - net.dcim.RackUnitAllocation
+        planes:
+            - intended
+            - observed
+        clipboard_write: false
+    - id: marrow/ipam-prefix-inspector
+      kind: plugin
+      version: 1.0.0
+      execution_tier: declarative_worker
+      bundle_digest: sha256:c1e9f29cc1c1b6ec9b02fb137afeb6ce054607bc08a9a06c3dcd73b640c92396
+      requested_capabilities:
+        operations:
+            - propose_mutation
+            - read_entities
+        schema_kinds:
+            - net.ipam.IPAddress
+            - net.ipam.Prefix
+        planes:
+            - intended
+            - observed
+        clipboard_write: false
+    - id: marrow/topology-canvas-lens
+      kind: plugin
+      version: 1.0.0
+      execution_tier: webview_iframe
+      profile: profile_2
+      bundle_digest: sha256:54e886e6226a8eb0e355401078db029a6d94f06164c9098a673ee4130710ca29
+      requested_capabilities:
+        operations:
+            - propose_mutation
+            - read_drift
+            - read_entities
+            - read_relations
+        schema_kinds:
+            - net.dcim.Device
+            - net.dcim.Interface
+            - net.topology.Endpoint
+        planes:
+            - intended
+            - observed
+        clipboard_write: false

@@ -1,0 +1,1879 @@
+<!doctype html>
+<html lang="en" data-theme="light" data-density="default">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-__MARROW_CSP_NONCE__' blob:; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'">
+  <title>Rack Elevation — marrow/dcim-rack-elevation</title>
+  <style id="__host_tokens"></style>
+  <style>
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--wb-bg-canvas, var(--marrow-bg-canvas));
+      color: var(--wb-fg-primary, var(--marrow-fg-primary));
+      font-family: var(--wb-font-sans, var(--marrow-font-sans));
+      font-size: 12px;
+      line-height: 1.4;
+    }
+
+    .elev-root {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 10px 12px;
+      min-height: 100vh;
+    }
+
+    html[data-density="compact"] .elev-root {
+      gap: 6px;
+      padding: 8px 10px;
+    }
+
+    .surface-card {
+      background: var(--wb-bg-surface, var(--marrow-bg-surface));
+      border: 1px solid var(--wb-border-subtle, var(--marrow-border-default));
+      border-radius: var(--wb-radius-md, var(--marrow-radius-md));
+      padding: 8px 10px;
+    }
+
+    .elev-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .title-group,
+    .meta-group,
+    .inspector-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .rack-title {
+      font-size: 13px;
+      font-weight: 600;
+      margin: 0;
+      color: var(--wb-fg-primary, var(--marrow-fg-primary));
+    }
+
+    .mono {
+      font-family: var(--wb-font-mono, var(--marrow-font-mono));
+      font-variant-numeric: tabular-nums;
+    }
+
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 6px;
+      font-size: 11px;
+      border-radius: var(--wb-radius-sm, var(--marrow-radius-sm));
+      border: 1px solid var(--wb-border-subtle, var(--marrow-border-default));
+      color: var(--wb-fg-primary, var(--marrow-fg-primary));
+      background: var(--wb-bg-canvas, var(--marrow-bg-canvas));
+    }
+
+    .chip-intended {
+      border-style: solid;
+      border-color: var(--wb-fg-primary, var(--marrow-fg-primary));
+    }
+
+    .chip-observed {
+      border-style: dashed;
+      color: var(--wb-fg-muted, var(--marrow-fg-muted));
+    }
+
+    .muted {
+      color: var(--wb-fg-muted, var(--marrow-fg-muted));
+    }
+
+    .status-dot {
+      display: inline-block;
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--wb-fg-muted, var(--marrow-fg-muted));
+      flex-shrink: 0;
+    }
+
+    .status-dot[data-tone="ok"] {
+      background: var(--wb-status-ok, var(--marrow-status-ok));
+    }
+
+    .status-dot[data-tone="drift"] {
+      background: var(--wb-status-warn, var(--marrow-status-drift));
+    }
+
+    .status-dot[data-tone="error"] {
+      background: var(--wb-status-crit, var(--marrow-status-error));
+      border-radius: 1px;
+      transform: rotate(45deg);
+    }
+
+    .power-bar {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .power-stats {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .power-metrics {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .meter-track {
+      position: relative;
+      width: 100%;
+      height: 6px;
+      background: var(--wb-bg-canvas, var(--marrow-bg-canvas));
+      border: 1px solid var(--wb-border-subtle, var(--marrow-border-default));
+      border-radius: var(--wb-radius-sm, var(--marrow-radius-sm));
+      overflow: hidden;
+    }
+
+    .meter-fill-allocated {
+      height: 100%;
+      background: var(--wb-status-ok, var(--marrow-status-ok));
+      transition: width 100ms linear;
+    }
+
+    .meter-fill-allocated[data-tone="drift"] {
+      background: var(--wb-status-warn, var(--marrow-status-drift));
+    }
+
+    .meter-fill-allocated[data-tone="error"] {
+      background: var(--wb-status-crit, var(--marrow-status-error));
+    }
+
+    .meter-marker-measured {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 2px;
+      background: var(--wb-fg-primary, var(--marrow-fg-primary));
+    }
+
+    .inspector-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .inspector-summary {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .btn,
+    .select-input {
+      font-family: var(--wb-font-sans, var(--marrow-font-sans));
+      font-size: 11px;
+      line-height: 1.2;
+      padding: 4px 8px;
+      border-radius: var(--wb-radius-sm, var(--marrow-radius-sm));
+      border: 1px solid var(--wb-border-subtle, var(--marrow-border-default));
+      background: var(--wb-bg-surface, var(--marrow-bg-surface));
+      color: var(--wb-fg-primary, var(--marrow-fg-primary));
+      cursor: pointer;
+    }
+
+    .btn:hover:not(:disabled) {
+      border-color: var(--wb-fg-muted, var(--marrow-fg-muted));
+      background: var(--wb-bg-canvas, var(--marrow-bg-canvas));
+    }
+
+    .btn-primary {
+      background: var(--wb-accent, var(--marrow-accent));
+      border-color: var(--wb-accent, var(--marrow-accent));
+      color: var(--wb-bg-surface, var(--marrow-bg-surface));
+      font-weight: 500;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: var(--wb-accent, var(--marrow-accent));
+      border-color: var(--wb-fg-primary, var(--marrow-fg-primary));
+    }
+
+    .btn:disabled,
+    .select-input:disabled {
+      cursor: not-allowed;
+      color: var(--wb-fg-muted, var(--marrow-fg-muted));
+      background: var(--wb-bg-canvas, var(--marrow-bg-canvas));
+      border-color: var(--wb-border-subtle, var(--marrow-border-default));
+    }
+
+    .btn:focus-visible,
+    .select-input:focus-visible {
+      outline: 2px solid var(--wb-accent, var(--marrow-accent));
+      outline-offset: 1px;
+    }
+
+    .status-banner {
+      font-size: 11px;
+      padding: 4px 8px;
+      border-radius: var(--wb-radius-sm, var(--marrow-radius-sm));
+      border: 1px solid var(--wb-border-subtle, var(--marrow-border-default));
+      background: var(--wb-bg-surface, var(--marrow-bg-surface));
+      color: var(--wb-fg-muted, var(--marrow-fg-muted));
+    }
+
+    .status-banner[data-tone="drift"] {
+      border-color: var(--wb-status-warn, var(--marrow-status-drift));
+      color: var(--wb-fg-primary, var(--marrow-fg-primary));
+    }
+
+    .status-banner[data-tone="error"] {
+      border-color: var(--wb-status-crit, var(--marrow-status-error));
+      color: var(--wb-fg-primary, var(--marrow-fg-primary));
+    }
+
+    .status-banner[data-tone="ok"] {
+      border-color: var(--wb-status-ok, var(--marrow-status-ok));
+      color: var(--wb-fg-primary, var(--marrow-fg-primary));
+    }
+
+    .schematic-wrap {
+      padding: 8px;
+      overflow-x: auto;
+    }
+
+    .rack-svg {
+      display: block;
+      width: 100%;
+      max-width: 760px;
+      height: auto;
+      margin: 0 auto;
+      font-family: var(--wb-font-mono, var(--marrow-font-mono));
+      font-variant-numeric: tabular-nums;
+    }
+
+    .svg-col-header {
+      fill: var(--wb-fg-muted, var(--marrow-fg-muted));
+      font-family: var(--wb-font-sans, var(--marrow-font-sans));
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+    }
+
+    .svg-rail-frame {
+      fill: var(--wb-bg-canvas, var(--marrow-bg-canvas));
+      stroke: var(--wb-border-subtle, var(--marrow-border-default));
+      stroke-width: 1;
+    }
+
+    .svg-grid-lines {
+      fill: none;
+      stroke: var(--wb-border-subtle, var(--marrow-border-default));
+      stroke-width: 0.75;
+      stroke-dasharray: 2 2;
+    }
+
+    .svg-accent-ok {
+      fill: var(--wb-status-ok, var(--marrow-status-ok));
+    }
+
+    .svg-accent-drift {
+      fill: var(--wb-status-warn, var(--marrow-status-drift));
+    }
+
+    .svg-accent-error {
+      fill: var(--wb-status-crit, var(--marrow-status-error));
+    }
+
+    .ru-slot {
+      cursor: pointer;
+      outline: none;
+    }
+
+    .ru-slot.is-free rect {
+      fill: var(--wb-bg-canvas, var(--marrow-bg-canvas));
+      stroke: var(--wb-border-subtle, var(--marrow-border-default));
+      stroke-width: 0.75;
+    }
+
+    .ru-slot.is-free:hover rect {
+      fill: var(--wb-bg-surface, var(--marrow-bg-surface));
+      stroke: var(--wb-fg-muted, var(--marrow-fg-muted));
+    }
+
+    .ru-slot.is-free text {
+      fill: var(--wb-fg-muted, var(--marrow-fg-muted));
+      font-size: 10px;
+    }
+
+    .ru-slot.is-occupied rect {
+      fill: var(--wb-bg-surface, var(--marrow-bg-surface));
+      stroke: var(--wb-status-ok, var(--marrow-status-ok));
+      stroke-width: 1;
+    }
+
+    .ru-slot.is-occupied.is-muted rect {
+      stroke: var(--wb-border-subtle, var(--marrow-border-default));
+    }
+
+    .ru-slot.is-occupied.is-drift rect {
+      fill: color-mix(in srgb, var(--wb-status-warn, var(--marrow-status-drift)) 12%, var(--wb-bg-surface, var(--marrow-bg-surface)));
+      stroke: var(--wb-status-warn, var(--marrow-status-drift));
+      stroke-width: 1.5;
+    }
+
+    .ru-slot.is-occupied.is-down rect {
+      fill: color-mix(in srgb, var(--wb-status-crit, var(--marrow-status-error)) 12%, var(--wb-bg-surface, var(--marrow-bg-surface)));
+      stroke: var(--wb-status-crit, var(--marrow-status-error));
+      stroke-width: 1.5;
+    }
+
+    .ru-slot.is-occupied text {
+      fill: var(--wb-fg-primary, var(--marrow-fg-primary));
+      font-size: 10.5px;
+      font-weight: 500;
+    }
+
+    .ru-slot.is-selected rect,
+    .ru-slot:focus rect,
+    .ru-slot:focus-visible rect {
+      stroke: var(--wb-accent, var(--marrow-accent));
+      stroke-width: 2;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .meter-fill-allocated {
+        transition: none;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="elev-root">
+    <header class="surface-card elev-header">
+      <div class="title-group">
+        <h1 id="rack-heading" class="rack-title">Rack Elevation</h1>
+        <span id="rack-u-chip" class="chip mono">42U</span>
+        <span class="chip chip-intended">Intended</span>
+        <span class="chip chip-observed">Observed</span>
+      </div>
+      <div class="meta-group">
+        <span id="branch-chip" class="chip mono">Branch: main</span>
+        <span id="svg-budget-chip" class="chip mono muted" title="Bounded SVG element count">SVG 0/400</span>
+        <button id="btn-refresh" type="button" class="btn">Refresh</button>
+      </div>
+    </header>
+
+    <section class="surface-card power-bar" aria-label="Rack Power Budget">
+      <div class="power-stats">
+        <div class="power-metrics">
+          <span>Allocated: <strong id="power-allocated-label" class="mono">0 W / 12000 W (0%)</strong></span>
+          <span class="muted">Observed: <strong id="power-measured-label" class="mono">unreported</strong></span>
+          <span class="muted">Devices: <strong id="device-count-label" class="mono">0</strong></span>
+        </div>
+        <span id="drift-summary-chip" class="chip">
+          <span id="drift-summary-dot" class="status-dot" data-tone="ok"></span>
+          <span id="drift-summary-text" class="mono">In sync</span>
+        </span>
+      </div>
+      <div class="meter-track" role="meter" id="power-meter" aria-label="Allocated rack power" aria-valuemin="0" aria-valuemax="12000" aria-valuenow="0">
+        <div id="power-meter-fill" class="meter-fill-allocated" data-tone="ok"></div>
+        <div id="power-meter-measured" class="meter-marker-measured" hidden title="Observed measured watts"></div>
+      </div>
+    </section>
+
+    <section id="inspector-card" class="surface-card inspector-bar" aria-label="Selected Rack Unit Inspector">
+      <div id="inspector-summary" class="inspector-summary">
+        <span class="muted">Select an occupied or free RU slot in the schematic. Use ArrowUp and ArrowDown to move focus.</span>
+      </div>
+      <div class="inspector-actions">
+        <button id="btn-inspect-modal" type="button" class="btn" hidden>Inspect Device Modal</button>
+        <button id="btn-navigate-device" type="button" class="btn btn-primary" hidden>Navigate to Device</button>
+        <select id="alloc-device-select" class="select-input mono" aria-label="Target Device for 1U allocation" hidden></select>
+        <button id="btn-stage-alloc" type="button" class="btn btn-primary" hidden>Stage 1U Allocation</button>
+      </div>
+    </section>
+
+    <div id="status-line" class="status-banner mono" role="status" aria-live="polite" data-tone="muted">
+      Waiting for Marrow Host handshake.
+    </div>
+
+    <div class="surface-card schematic-wrap">
+      <svg id="rack-svg" class="rack-svg" role="graphics-document" aria-label="Rack RU Elevation" viewBox="0 0 708 920" xmlns="http://www.w3.org/2000/svg"></svg>
+    </div>
+  </main>
+
+  <script nonce="__MARROW_CSP_NONCE__">
+    (function () {
+      "use strict";
+
+      const SVG_NS = "http://www.w3.org/2000/svg";
+      const MAX_CLIENT_IN_FLIGHT = 3;
+      const RU_ROW_HEIGHT = 20;
+      const HEADER_HEIGHT = 26;
+      const COL_WIDTH = 332;
+      const FRONT_X = 12;
+      const REAR_X = 364;
+
+      const ALLOWED_TOKENS = [
+        "--marrow-bg-canvas",
+        "--marrow-bg-surface",
+        "--marrow-fg-primary",
+        "--marrow-fg-muted",
+        "--marrow-border-default",
+        "--marrow-accent",
+        "--marrow-status-ok",
+        "--marrow-status-drift",
+        "--marrow-status-error",
+        "--marrow-font-sans",
+        "--marrow-font-mono",
+        "--marrow-radius-sm",
+        "--marrow-radius-md"
+      ];
+
+      const WB_ALIASES = [
+        ["--wb-bg-canvas", "--marrow-bg-canvas"],
+        ["--wb-bg-surface", "--marrow-bg-surface"],
+        ["--wb-fg-primary", "--marrow-fg-primary"],
+        ["--wb-fg-muted", "--marrow-fg-muted"],
+        ["--wb-border-subtle", "--marrow-border-default"],
+        ["--wb-accent", "--marrow-accent"],
+        ["--wb-status-ok", "--marrow-status-ok"],
+        ["--wb-status-warn", "--marrow-status-drift"],
+        ["--wb-status-crit", "--marrow-status-error"],
+        ["--wb-font-sans", "--marrow-font-sans"],
+        ["--wb-font-mono", "--marrow-font-mono"],
+        ["--wb-radius-sm", "--marrow-radius-sm"],
+        ["--wb-radius-md", "--marrow-radius-md"]
+      ];
+
+      const SAFE_TOKEN_VALUE_RE = /^[\x23A-Za-z0-9 ,.'"_-]{1,160}$/;
+
+      let port = null;
+      let rpcSeq = 0;
+      let proposalSeq = 0;
+      let inFlightCount = 0;
+      const rpcQueue = [];
+      const pendingRpc = new Map();
+      let refreshInProgress = false;
+      let refreshQueued = false;
+      let lastResizedHeight = 0;
+      let lastModalAtMs = 0;
+
+      const state = {
+        connected: false,
+        contextEpoch: 1,
+        branch: {
+          branch_id: 0,
+          branch_name: "main",
+          snapshot_id: "",
+          snapshot_seq: 0,
+          mode: "read_only"
+        },
+        targetEntity: null,
+        capabilities: new Set(),
+        tokens: {},
+        colorScheme: "light",
+        density: "default",
+        rack: null,
+        rackId: "",
+        rackName: "Rack",
+        namespaceId: "",
+        uHeight: 42,
+        powerBudgetWatts: 12000,
+        measuredWatts: null,
+        devicesById: new Map(),
+        devicesList: [],
+        allocations: [],
+        allocatedDeviceIds: new Set(),
+        allocByDeviceId: new Map(),
+        driftByEntityId: new Map(),
+        slotsByFace: { front: [], rear: [] },
+        selected: null
+      };
+
+      const dom = {
+        hostTokens: document.getElementById("__host_tokens"),
+        rackHeading: document.getElementById("rack-heading"),
+        rackUChip: document.getElementById("rack-u-chip"),
+        branchChip: document.getElementById("branch-chip"),
+        svgBudgetChip: document.getElementById("svg-budget-chip"),
+        btnRefresh: document.getElementById("btn-refresh"),
+        powerAllocatedLabel: document.getElementById("power-allocated-label"),
+        powerMeasuredLabel: document.getElementById("power-measured-label"),
+        deviceCountLabel: document.getElementById("device-count-label"),
+        driftSummaryDot: document.getElementById("drift-summary-dot"),
+        driftSummaryText: document.getElementById("drift-summary-text"),
+        powerMeter: document.getElementById("power-meter"),
+        powerMeterFill: document.getElementById("power-meter-fill"),
+        powerMeterMeasured: document.getElementById("power-meter-measured"),
+        inspectorSummary: document.getElementById("inspector-summary"),
+        btnInspectModal: document.getElementById("btn-inspect-modal"),
+        btnNavigateDevice: document.getElementById("btn-navigate-device"),
+        allocDeviceSelect: document.getElementById("alloc-device-select"),
+        btnStageAlloc: document.getElementById("btn-stage-alloc"),
+        statusLine: document.getElementById("status-line"),
+        rackSvg: document.getElementById("rack-svg")
+      };
+
+      function isRecord(val) {
+        return typeof val === "object" && val !== null && !Array.isArray(val);
+      }
+
+      function stripAngleBrackets(text) {
+        return String(text || "").replace(/[<>]/g, "");
+      }
+
+      function parseHandshakeNonce(rawHash) {
+        const clean = typeof rawHash === "string" && rawHash.startsWith("#") ? rawHash.slice(1) : String(rawHash || "");
+        const candidate = (new URLSearchParams(clean).get("nonce") || "").trim().toLowerCase();
+        return /^[0-9a-f]{16,64}$/.test(candidate) ? candidate : "";
+      }
+
+      function constantTimeEquals(a, b) {
+        if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) {
+          return false;
+        }
+        const left = a.toLowerCase();
+        const right = b.toLowerCase();
+        let diff = 0;
+        for (let i = 0; i < left.length; i += 1) {
+          diff |= left.charCodeAt(i) ^ right.charCodeAt(i);
+        }
+        return diff === 0;
+      }
+
+      function setStatus(message, tone) {
+        dom.statusLine.textContent = message;
+        dom.statusLine.dataset.tone = tone || "muted";
+      }
+
+      function applyHostTokens(payload) {
+        if (!isRecord(payload)) {
+          return;
+        }
+        if (payload.color_scheme === "dark" || payload.color_scheme === "light") {
+          state.colorScheme = payload.color_scheme;
+          document.documentElement.dataset.theme = state.colorScheme;
+        }
+        if (payload.density === "compact" || payload.density === "default") {
+          state.density = payload.density;
+          document.documentElement.dataset.density = state.density;
+        }
+        if (isRecord(payload.design_tokens)) {
+          for (const key of ALLOWED_TOKENS) {
+            const candidate = payload.design_tokens[key];
+            if (typeof candidate === "string" && SAFE_TOKEN_VALUE_RE.test(candidate)) {
+              state.tokens[key] = candidate;
+            }
+          }
+        }
+        if (typeof payload.host_tokens_css === "string" && payload.host_tokens_css.trim().length > 0) {
+          dom.hostTokens.textContent = payload.host_tokens_css;
+          return;
+        }
+        const rules = ["color-scheme: " + state.colorScheme + ";"];
+        for (const key of ALLOWED_TOKENS) {
+          if (typeof state.tokens[key] === "string") {
+            rules.push(key + ": " + state.tokens[key] + ";");
+          }
+        }
+        for (const pair of WB_ALIASES) {
+          const wbKey = pair[0];
+          const srcKey = pair[1];
+          if (typeof state.tokens[srcKey] === "string") {
+            rules.push(wbKey + ": " + state.tokens[srcKey] + ";");
+          }
+        }
+        dom.hostTokens.textContent = ":root { " + rules.join(" ") + " }";
+      }
+
+      function ingestContext(ctx) {
+        if (!isRecord(ctx)) {
+          return;
+        }
+        if (typeof ctx.context_epoch === "number" && Number.isFinite(ctx.context_epoch)) {
+          state.contextEpoch = ctx.context_epoch;
+        }
+        if (isRecord(ctx.active_branch_context)) {
+          state.branch = {
+            branch_id: typeof ctx.active_branch_context.branch_id === "number" ? ctx.active_branch_context.branch_id : 0,
+            branch_name: typeof ctx.active_branch_context.branch_name === "string" ? ctx.active_branch_context.branch_name : "main",
+            snapshot_id: typeof ctx.active_branch_context.snapshot_id === "string" ? ctx.active_branch_context.snapshot_id : "",
+            snapshot_seq: typeof ctx.active_branch_context.snapshot_seq === "number" ? ctx.active_branch_context.snapshot_seq : 0,
+            mode: typeof ctx.active_branch_context.mode === "string" ? ctx.active_branch_context.mode : "read_only"
+          };
+        }
+        if (isRecord(ctx.target_entity)) {
+          state.targetEntity = ctx.target_entity;
+        }
+        const rawCaps = Array.isArray(ctx.granted_capabilities)
+          ? ctx.granted_capabilities
+          : isRecord(ctx.capabilities) && Array.isArray(ctx.capabilities.granted)
+            ? ctx.capabilities.granted
+            : null;
+        if (rawCaps !== null) {
+          state.capabilities = new Set(rawCaps.filter(function (c) { return typeof c === "string"; }));
+        }
+        applyHostTokens(ctx);
+      }
+
+      function pumpRpcQueue() {
+        while (port !== null && inFlightCount < MAX_CLIENT_IN_FLIGHT && rpcQueue.length > 0) {
+          const next = rpcQueue.shift();
+          inFlightCount += 1;
+          const timer = setTimeout(function () {
+            if (!pendingRpc.has(next.id)) {
+              return;
+            }
+            pendingRpc.delete(next.id);
+            inFlightCount = Math.max(0, inFlightCount - 1);
+            pumpRpcQueue();
+            next.reject(new Error("RPC_TIMEOUT: Host did not respond to " + next.method + "."));
+          }, 15000);
+          pendingRpc.set(next.id, {
+            resolve: next.resolve,
+            reject: next.reject,
+            timer: timer
+          });
+          try {
+            port.postMessage({
+              jsonrpc: "2.0",
+              id: next.id,
+              method: next.method,
+              params: next.params
+            });
+          } catch (err) {
+            clearTimeout(timer);
+            pendingRpc.delete(next.id);
+            inFlightCount = Math.max(0, inFlightCount - 1);
+            pumpRpcQueue();
+            next.reject(err instanceof Error ? err : new Error("PORT_SEND_FAILED"));
+          }
+        }
+      }
+
+      function callRpc(method, params) {
+        if (port === null) {
+          return Promise.reject(new Error("BRIDGE_NOT_CONNECTED: MessagePort is not ready."));
+        }
+        const id = "rack-rpc-" + (++rpcSeq);
+        return new Promise(function (resolve, reject) {
+          rpcQueue.push({ id: id, method: method, params: params, resolve: resolve, reject: reject });
+          pumpRpcQueue();
+        });
+      }
+
+      function onPortMessage(event) {
+        const msg = event.data;
+        if (!isRecord(msg)) {
+          return;
+        }
+        if (msg.id !== undefined && !("method" in msg) && ("result" in msg || "error" in msg)) {
+          const key = String(msg.id);
+          const entry = pendingRpc.get(key);
+          if (!entry) {
+            return;
+          }
+          clearTimeout(entry.timer);
+          pendingRpc.delete(key);
+          inFlightCount = Math.max(0, inFlightCount - 1);
+          pumpRpcQueue();
+          if (msg.error !== undefined) {
+            const errObj = isRecord(msg.error) ? msg.error : {};
+            const errData = isRecord(errObj.data) ? errObj.data : {};
+            const err = new Error(typeof errObj.message === "string" ? errObj.message : "RPC request failed.");
+            err.code = typeof errData.code === "string" ? errData.code : "RPC_ERROR";
+            entry.reject(err);
+          } else {
+            entry.resolve(msg.result);
+          }
+          return;
+        }
+
+        if (msg.method === "theme.sync" && isRecord(msg.params)) {
+          applyHostTokens(msg.params);
+          return;
+        }
+
+        if (msg.method === "ui/notifications/host-context-changed" && isRecord(msg.params)) {
+          ingestContext(msg.params);
+          void triggerRefresh();
+          return;
+        }
+
+        if (msg.method === "events.notify" && isRecord(msg.params)) {
+          const topic = msg.params.topic;
+          const data = msg.params.data;
+          if (topic === "context.themeChanged" && isRecord(data)) {
+            applyHostTokens(data);
+          } else if (topic === "context.branchChanged" || topic === "data.snapshotAdvanced") {
+            if (isRecord(data)) {
+              ingestContext(data);
+            }
+            void triggerRefresh();
+          }
+        }
+      }
+
+      function parseInt4Range(raw) {
+        if (typeof raw === "string") {
+          const match = /^\s*([\[(])\s*(-?\d+)\s*,\s*(-?\d+)\s*([\])])\s*$/.exec(raw);
+          if (!match) {
+            return null;
+          }
+          const low = Number.parseInt(match[2], 10);
+          const high = Number.parseInt(match[3], 10);
+          const startRu = match[1] === "[" ? low : low + 1;
+          const endRu = match[4] === "]" ? high : high - 1;
+          if (!Number.isFinite(startRu) || !Number.isFinite(endRu) || endRu < startRu) {
+            return null;
+          }
+          return {
+            startRu: startRu,
+            endRu: endRu,
+            uSpan: "[" + startRu + "," + (endRu + 1) + ")"
+          };
+        }
+        if (isRecord(raw) && Number.isInteger(raw.lower) && Number.isInteger(raw.upper)) {
+          const bounds = typeof raw.bounds === "string" ? raw.bounds : "[)";
+          const startRu = bounds.startsWith("(") ? raw.lower + 1 : raw.lower;
+          const endRu = bounds.endsWith("]") ? raw.upper : raw.upper - 1;
+          if (endRu < startRu) {
+            return null;
+          }
+          return {
+            startRu: startRu,
+            endRu: endRu,
+            uSpan: "[" + startRu + "," + (endRu + 1) + ")"
+          };
+        }
+        return null;
+      }
+
+      function clampUHeight(val) {
+        const num = Number(val);
+        if (!Number.isFinite(num)) {
+          return 42;
+        }
+        return Math.min(60, Math.max(1, Math.trunc(num)));
+      }
+
+      function buildFaceSlots(face, uHeight, allocations, devicesById, driftByEntityId) {
+        const occupiedAtRu = new Map();
+        for (const alloc of allocations) {
+          const intended = isRecord(alloc.intended) ? alloc.intended : {};
+          const allocFace = intended.face === "rear" ? "rear" : "front";
+          if (allocFace !== face) {
+            continue;
+          }
+          const parsed = parseInt4Range(intended.u_span);
+          if (!parsed) {
+            continue;
+          }
+          const startRu = Math.max(1, parsed.startRu);
+          const endRu = Math.min(uHeight, parsed.endRu);
+          if (startRu > uHeight || endRu < 1 || endRu < startRu) {
+            continue;
+          }
+          let overlaps = false;
+          for (let r = startRu; r <= endRu; r += 1) {
+            if (occupiedAtRu.has(r)) {
+              overlaps = true;
+              break;
+            }
+          }
+          if (overlaps) {
+            continue;
+          }
+          const devId = typeof intended.device_id === "string" ? intended.device_id : "";
+          const dev = devicesById.get(devId) || null;
+          const devIntended = dev && isRecord(dev.intended) ? dev.intended : {};
+          const devObserved = dev && isRecord(dev.observed) ? dev.observed : {};
+          const hostname = typeof devIntended.hostname === "string" && devIntended.hostname.length > 0
+            ? devIntended.hostname
+            : (devId || alloc.entity_id || "device");
+          const role = typeof devIntended.role === "string" ? devIntended.role : "device";
+          const adminState = typeof devIntended.admin_state === "string" ? devIntended.admin_state : "active";
+          const operStatus = typeof devObserved.oper_status === "string" ? devObserved.oper_status : "";
+          const watts = Number.isFinite(Number(devIntended.allocated_watts)) ? Number(devIntended.allocated_watts) : 0;
+          const drifts = driftByEntityId.get(devId) || [];
+          const hasDrift = drifts.length > 0;
+          const isDown = operStatus === "down";
+          const tone = isDown ? "error" : hasDrift ? "drift" : (adminState === "active" ? "ok" : "muted");
+
+          const block = {
+            kind: "occupied",
+            face: face,
+            startRu: startRu,
+            endRu: endRu,
+            uSpan: parsed.uSpan,
+            allocationId: String(alloc.entity_id || ""),
+            deviceId: devId,
+            hostname: hostname,
+            role: role,
+            adminState: adminState,
+            operStatus: operStatus,
+            allocatedWatts: watts,
+            driftCount: drifts.length,
+            drifts: drifts,
+            tone: tone
+          };
+          for (let r = startRu; r <= endRu; r += 1) {
+            occupiedAtRu.set(r, block);
+          }
+        }
+
+        const slots = [];
+        let ru = uHeight;
+        while (ru >= 1) {
+          const block = occupiedAtRu.get(ru);
+          if (block) {
+            slots.push(block);
+            ru = block.startRu - 1;
+          } else {
+            slots.push({
+              kind: "free",
+              face: face,
+              startRu: ru,
+              endRu: ru,
+              uSpan: "[" + ru + "," + (ru + 1) + ")"
+            });
+            ru -= 1;
+          }
+        }
+        return slots;
+      }
+
+      function createSvgEl(tag, attrs) {
+        const el = document.createElementNS(SVG_NS, tag);
+        if (attrs) {
+          for (const key of Object.keys(attrs)) {
+            el.setAttribute(key, String(attrs[key]));
+          }
+        }
+        return el;
+      }
+
+      function formatRuRangeLabel(startRu, endRu) {
+        return startRu === endRu ? ("U" + startRu) : ("U" + startRu + "-U" + endRu);
+      }
+
+      function isSlotSelected(slot) {
+        return Boolean(
+          state.selected &&
+          state.selected.face === slot.face &&
+          state.selected.startRu === slot.startRu
+        );
+      }
+
+      function renderRackSvg() {
+        const uHeight = state.uHeight;
+        const bodyHeight = uHeight * RU_ROW_HEIGHT;
+        const totalHeight = HEADER_HEIGHT + bodyHeight + 12;
+        const svg = dom.rackSvg;
+
+        while (svg.firstChild) {
+          svg.removeChild(svg.firstChild);
+        }
+        svg.setAttribute("viewBox", "0 0 708 " + totalHeight);
+
+        const frontHeader = createSvgEl("text", {
+          x: FRONT_X + 4,
+          y: 17,
+          class: "svg-col-header"
+        });
+        frontHeader.textContent = "FRONT (" + uHeight + "U)";
+        svg.appendChild(frontHeader);
+
+        const rearHeader = createSvgEl("text", {
+          x: REAR_X + 4,
+          y: 17,
+          class: "svg-col-header"
+        });
+        rearHeader.textContent = "REAR (" + uHeight + "U)";
+        svg.appendChild(rearHeader);
+
+        svg.appendChild(createSvgEl("rect", {
+          x: FRONT_X,
+          y: HEADER_HEIGHT,
+          width: COL_WIDTH,
+          height: bodyHeight,
+          rx: 3,
+          class: "svg-rail-frame"
+        }));
+
+        svg.appendChild(createSvgEl("rect", {
+          x: REAR_X,
+          y: HEADER_HEIGHT,
+          width: COL_WIDTH,
+          height: bodyHeight,
+          rx: 3,
+          class: "svg-rail-frame"
+        }));
+
+        const gridSegments = [];
+        for (let idx = 1; idx < uHeight; idx += 1) {
+          const y = HEADER_HEIGHT + idx * RU_ROW_HEIGHT;
+          gridSegments.push("M" + FRONT_X + " " + y + "H" + (FRONT_X + COL_WIDTH));
+          gridSegments.push("M" + REAR_X + " " + y + "H" + (REAR_X + COL_WIDTH));
+        }
+        if (gridSegments.length > 0) {
+          svg.appendChild(createSvgEl("path", {
+            d: gridSegments.join(" "),
+            class: "svg-grid-lines"
+          }));
+        }
+
+        const accentPaths = { ok: [], drift: [], error: [] };
+
+        function appendFaceSlots(face, colX, slots) {
+          for (const slot of slots) {
+            const topRow = uHeight - slot.endRu;
+            const spanUnits = slot.endRu - slot.startRu + 1;
+            const y = HEADER_HEIGHT + topRow * RU_ROW_HEIGHT + 1;
+            const h = spanUnits * RU_ROW_HEIGHT - 2;
+            const selected = isSlotSelected(slot);
+            const ruLabel = formatRuRangeLabel(slot.startRu, slot.endRu);
+
+            if (slot.kind === "occupied") {
+              const stateSummary = slot.operStatus === "down"
+                ? "down"
+                : slot.driftCount > 0
+                  ? (slot.adminState + ", drift")
+                  : slot.adminState;
+              const classes = ["ru-slot", "is-occupied"];
+              if (slot.tone === "error") {
+                classes.push("is-down");
+              } else if (slot.tone === "drift") {
+                classes.push("is-drift");
+              } else if (slot.tone === "muted") {
+                classes.push("is-muted");
+              }
+              if (selected) {
+                classes.push("is-selected");
+              }
+
+              const g = createSvgEl("g", {
+                class: classes.join(" "),
+                role: "graphics-symbol",
+                tabindex: "0",
+                "data-face": face,
+                "data-ru": slot.startRu,
+                "data-end-ru": slot.endRu,
+                "data-device-id": slot.deviceId,
+                "aria-label": ruLabel + " " + slot.hostname + " (" + stateSummary + ")"
+              });
+
+              g.appendChild(createSvgEl("rect", {
+                x: colX + 2,
+                y: y,
+                width: COL_WIDTH - 4,
+                height: h,
+                rx: 2
+              }));
+
+              const badgeText = slot.operStatus === "down"
+                ? " [DOWN]"
+                : slot.driftCount > 0
+                  ? " [DRIFT]"
+                  : "";
+              const label = createSvgEl("text", {
+                x: colX + 12,
+                y: y + Math.min(h / 2 + 3.5, 13.5)
+              });
+              const rawLine = ruLabel + "  " + slot.hostname + " · " + slot.role + " · " + slot.allocatedWatts + "W" + badgeText;
+              label.textContent = rawLine.length > 44 ? rawLine.slice(0, 43) + "…" : rawLine;
+              g.appendChild(label);
+
+              if (slot.tone === "ok" || slot.tone === "drift" || slot.tone === "error") {
+                const bx = colX + 3;
+                const by = y + 1;
+                const bh = Math.max(2, h - 2);
+                accentPaths[slot.tone].push("M" + bx + " " + by + "h4v" + bh + "h-4Z");
+              }
+
+              svg.appendChild(g);
+            } else {
+              const classes = ["ru-slot", "is-free"];
+              if (selected) {
+                classes.push("is-selected");
+              }
+              const g = createSvgEl("g", {
+                class: classes.join(" "),
+                role: "graphics-symbol",
+                tabindex: "-1",
+                "data-face": face,
+                "data-ru": slot.startRu,
+                "data-free-ru": slot.startRu,
+                "aria-label": "U" + slot.startRu + " Free"
+              });
+              g.appendChild(createSvgEl("rect", {
+                x: colX + 2,
+                y: y,
+                width: COL_WIDTH - 4,
+                height: h,
+                rx: 2
+              }));
+              const label = createSvgEl("text", {
+                x: colX + 10,
+                y: y + 12.5
+              });
+              label.textContent = "U" + String(slot.startRu).padStart(2, "0") + "  Free";
+              g.appendChild(label);
+              svg.appendChild(g);
+            }
+          }
+        }
+
+        appendFaceSlots("front", FRONT_X, state.slotsByFace.front);
+        appendFaceSlots("rear", REAR_X, state.slotsByFace.rear);
+
+        for (const tone of ["ok", "drift", "error"]) {
+          if (accentPaths[tone].length > 0) {
+            svg.appendChild(createSvgEl("path", {
+              d: accentPaths[tone].join(" "),
+              class: "svg-accent-" + tone
+            }));
+          }
+        }
+
+        const totalNodes = 1 + svg.querySelectorAll("*").length;
+        dom.svgBudgetChip.textContent = "SVG " + totalNodes + "/400";
+        svg.setAttribute("data-svg-elements", String(totalNodes));
+      }
+
+      function renderHeaderAndPower() {
+        dom.rackHeading.textContent = state.rackName;
+        dom.rackUChip.textContent = state.uHeight + "U";
+        const modeTag = state.branch.mode === "branch_write" ? "writable" : "read-only";
+        dom.branchChip.textContent = "Branch: " + state.branch.branch_name + " (" + modeTag + ")";
+
+        let allocatedSum = 0;
+        for (const dev of state.devicesList) {
+          const intended = isRecord(dev.intended) ? dev.intended : {};
+          const w = Number(intended.allocated_watts);
+          if (Number.isFinite(w) && w > 0) {
+            allocatedSum += w;
+          }
+        }
+
+        const budget = Math.max(1, state.powerBudgetWatts);
+        const pct = Math.round((allocatedSum / budget) * 100);
+        dom.powerAllocatedLabel.textContent = allocatedSum + " W / " + budget + " W (" + pct + "%)";
+        dom.powerMeasuredLabel.textContent = state.measuredWatts !== null
+          ? (state.measuredWatts + " W")
+          : "unreported";
+        dom.deviceCountLabel.textContent = String(state.devicesList.length);
+
+        const overBudget = allocatedSum > budget || (state.measuredWatts !== null && state.measuredWatts > budget);
+        const nearBudget = !overBudget && (pct >= 85 || (state.measuredWatts !== null && state.measuredWatts > allocatedSum));
+        const meterTone = overBudget ? "error" : nearBudget ? "drift" : "ok";
+
+        dom.powerMeter.setAttribute("aria-valuemax", String(budget));
+        dom.powerMeter.setAttribute("aria-valuenow", String(allocatedSum));
+        dom.powerMeterFill.dataset.tone = meterTone;
+        dom.powerMeterFill.style.width = Math.min(100, Math.max(0, (allocatedSum / budget) * 100)).toFixed(1) + "%";
+
+        if (state.measuredWatts !== null && state.measuredWatts >= 0) {
+          const markerPct = Math.min(99.5, Math.max(0, (state.measuredWatts / budget) * 100));
+          dom.powerMeterMeasured.style.left = markerPct.toFixed(1) + "%";
+          dom.powerMeterMeasured.hidden = false;
+        } else {
+          dom.powerMeterMeasured.hidden = true;
+        }
+
+        let openDriftTotal = 0;
+        for (const list of state.driftByEntityId.values()) {
+          openDriftTotal += list.length;
+        }
+        if (openDriftTotal > 0) {
+          dom.driftSummaryDot.dataset.tone = "drift";
+          dom.driftSummaryText.textContent = openDriftTotal + " Drift";
+        } else {
+          dom.driftSummaryDot.dataset.tone = "ok";
+          dom.driftSummaryText.textContent = "In sync";
+        }
+      }
+
+      function canStageProposal() {
+        return (
+          state.branch.branch_id > 0 &&
+          state.branch.mode === "branch_write" &&
+          state.capabilities.has("propose_mutation") &&
+          state.rackId.length > 0
+        );
+      }
+
+      function populateDeviceCandidates(selectedFreeSlot) {
+        const select = dom.allocDeviceSelect;
+        while (select.firstChild) {
+          select.removeChild(select.firstChild);
+        }
+
+        const unallocated = [];
+        const movable = [];
+        for (const dev of state.devicesList) {
+          const intended = isRecord(dev.intended) ? dev.intended : {};
+          const hostname = typeof intended.hostname === "string" && intended.hostname.length > 0
+            ? intended.hostname
+            : dev.entity_id;
+          if (state.allocatedDeviceIds.has(dev.entity_id)) {
+            movable.push({ id: dev.entity_id, hostname: hostname, mode: "move" });
+          } else {
+            unallocated.push({ id: dev.entity_id, hostname: hostname, mode: "allocate" });
+          }
+        }
+
+        for (const item of unallocated) {
+          const opt = document.createElement("option");
+          opt.value = "allocate:" + item.id;
+          opt.textContent = "Allocate: " + item.hostname;
+          select.appendChild(opt);
+        }
+        for (const item of movable) {
+          const opt = document.createElement("option");
+          opt.value = "move:" + item.id;
+          opt.textContent = "Move 1U: " + item.hostname;
+          select.appendChild(opt);
+        }
+        if (select.options.length === 0) {
+          const opt = document.createElement("option");
+          const slugBase = (state.rackName || "rack").toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "") || "rack";
+          opt.value = "new:" + slugBase + "-" + selectedFreeSlot.face + "-u" + selectedFreeSlot.startRu;
+          opt.textContent = "New Device + 1U: " + slugBase + "-u" + selectedFreeSlot.startRu;
+          select.appendChild(opt);
+        }
+      }
+
+      function renderInspector() {
+        const summary = dom.inspectorSummary;
+        while (summary.firstChild) {
+          summary.removeChild(summary.firstChild);
+        }
+
+        const sel = state.selected;
+        if (!sel) {
+          const hint = document.createElement("span");
+          hint.className = "muted";
+          hint.textContent = "Select an occupied or free RU slot in the schematic. Use ArrowUp and ArrowDown to move focus.";
+          summary.appendChild(hint);
+          dom.btnInspectModal.hidden = true;
+          dom.btnNavigateDevice.hidden = true;
+          dom.allocDeviceSelect.hidden = true;
+          dom.btnStageAlloc.hidden = true;
+          return;
+        }
+
+        if (sel.kind === "occupied") {
+          const dot = document.createElement("span");
+          dot.className = "status-dot";
+          dot.dataset.tone = sel.tone === "muted" ? "ok" : sel.tone;
+          summary.appendChild(dot);
+
+          const title = document.createElement("strong");
+          title.className = "mono";
+          title.textContent = formatRuRangeLabel(sel.startRu, sel.endRu) + " (" + sel.face + ") · " + sel.hostname;
+          summary.appendChild(title);
+
+          const meta = document.createElement("span");
+          meta.className = "muted mono";
+          const statusWord = sel.operStatus === "down"
+            ? "Down"
+            : sel.driftCount > 0
+              ? (sel.driftCount + " Drift")
+              : "In sync";
+          meta.textContent = sel.role + " · " + sel.adminState + " · " + sel.allocatedWatts + " W · " + statusWord;
+          summary.appendChild(meta);
+
+          dom.btnInspectModal.hidden = false;
+          dom.btnNavigateDevice.hidden = !sel.deviceId;
+          dom.allocDeviceSelect.hidden = true;
+          dom.btnStageAlloc.hidden = true;
+        } else {
+          const title = document.createElement("strong");
+          title.className = "mono";
+          title.textContent = "U" + sel.startRu + " (" + sel.face + ") · Free 1U Slot " + sel.uSpan;
+          summary.appendChild(title);
+
+          const writable = canStageProposal();
+          const note = document.createElement("span");
+          note.className = "muted";
+          note.textContent = writable
+            ? "Stage a 1U proposal for confirmation in the Host sheet."
+            : "Open a writable Branch to stage 1U slot proposals.";
+          summary.appendChild(note);
+
+          populateDeviceCandidates(sel);
+          dom.btnInspectModal.hidden = true;
+          dom.btnNavigateDevice.hidden = true;
+          dom.allocDeviceSelect.hidden = false;
+          dom.allocDeviceSelect.disabled = !writable;
+          dom.btnStageAlloc.hidden = false;
+          dom.btnStageAlloc.disabled = !writable;
+        }
+      }
+
+      function findSlotAt(face, targetRu) {
+        const list = state.slotsByFace[face] || [];
+        for (const slot of list) {
+          if (targetRu >= slot.startRu && targetRu <= slot.endRu) {
+            return slot;
+          }
+        }
+        return null;
+      }
+
+      function focusSlotDom(face, startRu) {
+        const selector = 'g[data-face="' + face + '"][data-ru="' + startRu + '"]';
+        const el = dom.rackSvg.querySelector(selector);
+        if (el && typeof el.focus === "function") {
+          el.focus();
+        }
+      }
+
+      function selectSlot(slot, moveFocus) {
+        if (!slot) {
+          return;
+        }
+        state.selected = slot;
+        renderRackSvg();
+        renderInspector();
+        if (moveFocus) {
+          focusSlotDom(slot.face, slot.startRu);
+        }
+
+        if (!state.connected) {
+          return;
+        }
+        const modelCtx = slot.kind === "occupied"
+          ? {
+              view: "rack-elevation",
+              rack_id: state.rackId,
+              face: slot.face,
+              selected_ru: slot.startRu,
+              u_span: slot.uSpan,
+              device_id: slot.deviceId,
+              hostname: slot.hostname
+            }
+          : {
+              view: "rack-elevation",
+              rack_id: state.rackId,
+              face: slot.face,
+              selected_ru: slot.startRu,
+              u_span: slot.uSpan,
+              free: true
+            };
+        void callRpc("ui/update-model-context", modelCtx).catch(function () {
+          // Model context updates are advisory; keep UI responsive on transient epoch shifts.
+        });
+      }
+
+      async function handleOpenInspectModal() {
+        const sel = state.selected;
+        if (!sel || sel.kind !== "occupied") {
+          return;
+        }
+        const now = Date.now();
+        if (now - lastModalAtMs < 2050) {
+          setStatus("Wait 2 seconds before opening another Host modal.", "muted");
+          return;
+        }
+        lastModalAtMs = now;
+
+        const ruLabel = formatRuRangeLabel(sel.startRu, sel.endRu);
+        const statusTone = sel.tone === "error" ? "error" : sel.tone === "drift" ? "drift" : "ok";
+        const statusLabel = sel.operStatus === "down"
+          ? "Down"
+          : sel.driftCount > 0
+            ? (sel.driftCount + " Open Drift")
+            : "In sync";
+        const driftDetail = sel.drifts.length === 0
+          ? "None"
+          : sel.drifts.map(function (d) {
+              return stripAngleBrackets(d.field_name) + " (" + stripAngleBrackets(d.severity || "drift") + ")";
+            }).join(", ");
+
+        const descriptor = {
+          title: stripAngleBrackets("Device " + sel.hostname + " (" + ruLabel + " " + sel.face + ")").slice(0, 120),
+          confirm_label: "Close",
+          body: {
+            kind: "stack",
+            gap: "md",
+            children: [
+              {
+                kind: "row",
+                gap: "sm",
+                align: "center",
+                children: [
+                  { kind: "status_dot", status: statusTone, label: stripAngleBrackets(statusLabel) },
+                  { kind: "badge", label: stripAngleBrackets(sel.role), mono: true },
+                  { kind: "plane_chip", plane: "intended" }
+                ]
+              },
+              {
+                kind: "kv_list",
+                label: "Rack Placement and Telemetry",
+                children: [
+                  { kind: "kv_item", label: "Device ID", value: stripAngleBrackets(sel.deviceId || "unassigned"), mono: true },
+                  { kind: "kv_item", label: "Hostname", value: stripAngleBrackets(sel.hostname), mono: true },
+                  { kind: "kv_item", label: "Rack Face", value: stripAngleBrackets(sel.face), mono: true },
+                  { kind: "kv_item", label: "RU Span", value: stripAngleBrackets(sel.uSpan), mono: true },
+                  { kind: "kv_item", label: "Admin State", value: stripAngleBrackets(sel.adminState), mono: true },
+                  { kind: "kv_item", label: "Oper Status", value: stripAngleBrackets(sel.operStatus || "unreported"), mono: true },
+                  { kind: "kv_item", label: "Allocated Power", value: sel.allocatedWatts + " W", mono: true },
+                  { kind: "kv_item", label: "Open Drift", value: driftDetail.slice(0, 512), mono: false }
+                ]
+              }
+            ]
+          }
+        };
+
+        try {
+          await callRpc("ui.openHostModal", descriptor);
+        } catch (err) {
+          setStatus(err instanceof Error ? err.message : "Host modal request failed.", "error");
+        }
+      }
+
+      async function handleNavigateDevice() {
+        const sel = state.selected;
+        if (!sel || sel.kind !== "occupied" || !sel.deviceId) {
+          return;
+        }
+        try {
+          await callRpc("ui.navigate", {
+            route: "entity",
+            kind_id: "net.dcim.Device",
+            id: sel.deviceId
+          });
+        } catch (err) {
+          setStatus(err instanceof Error ? err.message : "Navigation request failed.", "error");
+        }
+      }
+
+      async function handleStageAllocation() {
+        const sel = state.selected;
+        if (!sel || sel.kind !== "free" || !canStageProposal()) {
+          return;
+        }
+        const choice = dom.allocDeviceSelect.value || "";
+        const sepIdx = choice.indexOf(":");
+        if (sepIdx <= 0) {
+          return;
+        }
+        const actionMode = choice.slice(0, sepIdx);
+        const targetId = choice.slice(sepIdx + 1);
+        const uSpan = "[" + sel.startRu + "," + (sel.startRu + 1) + ")";
+        const nsFields = state.namespaceId ? { namespace_id: state.namespaceId } : {};
+
+        let ops = [];
+        let rationale = "";
+
+        if (actionMode === "move") {
+          const existingAlloc = state.allocByDeviceId.get(targetId);
+          if (!existingAlloc) {
+            return;
+          }
+          const dev = state.devicesById.get(targetId);
+          const hostLabel = dev && isRecord(dev.intended) && typeof dev.intended.hostname === "string"
+            ? dev.intended.hostname
+            : targetId;
+          ops = [
+            Object.assign({
+              op: "update",
+              kind_id: "net.dcim.RackUnitAllocation",
+              entity_id: String(existingAlloc.entity_id),
+              plane: "intended",
+              fields: {
+                rack_id: state.rackId,
+                device_id: targetId,
+                face: sel.face,
+                u_span: uSpan
+              }
+            }, nsFields)
+          ];
+          rationale = "Move " + hostLabel + " to " + sel.face + " U" + sel.startRu + " " + uSpan + " in " + state.rackName + ".";
+        } else if (actionMode === "allocate") {
+          const dev = state.devicesById.get(targetId);
+          const hostLabel = dev && isRecord(dev.intended) && typeof dev.intended.hostname === "string"
+            ? dev.intended.hostname
+            : targetId;
+          const allocEntityId = ("rua-" + state.rackId + "-" + sel.face + "-u" + sel.startRu).slice(0, 96);
+          ops = [
+            Object.assign({
+              op: "create",
+              kind_id: "net.dcim.RackUnitAllocation",
+              entity_id: allocEntityId,
+              plane: "intended",
+              fields: {
+                rack_id: state.rackId,
+                device_id: targetId,
+                face: sel.face,
+                u_span: uSpan
+              }
+            }, nsFields)
+          ];
+          rationale = "Allocate " + hostLabel + " at " + sel.face + " U" + sel.startRu + " " + uSpan + " in " + state.rackName + ".";
+        } else {
+          const newDevId = ("dev-" + targetId).slice(0, 96);
+          const allocEntityId = ("rua-" + targetId).slice(0, 96);
+          ops = [
+            Object.assign({
+              op: "create",
+              kind_id: "net.dcim.Device",
+              entity_id: newDevId,
+              plane: "intended",
+              fields: {
+                rack_id: state.rackId,
+                hostname: targetId,
+                role: "leaf",
+                admin_state: "active",
+                allocated_watts: 450
+              }
+            }, nsFields),
+            Object.assign({
+              op: "create",
+              kind_id: "net.dcim.RackUnitAllocation",
+              entity_id: allocEntityId,
+              plane: "intended",
+              fields: {
+                rack_id: state.rackId,
+                device_id: newDevId,
+                face: sel.face,
+                u_span: uSpan
+              }
+            }, nsFields)
+          ];
+          rationale = "Provision 1U leaf device " + targetId + " at " + sel.face + " U" + sel.startRu + " " + uSpan + ".";
+        }
+
+        const idempotencyKey = (
+          "rack-elev-b" + state.branch.branch_id +
+          "-e" + state.contextEpoch +
+          "-" + sel.face +
+          "-u" + sel.startRu +
+          "-" + (++proposalSeq)
+        ).slice(0, 120);
+
+        dom.btnStageAlloc.disabled = true;
+        setStatus("Awaiting operator confirmation in Host MutationProposalSheet.", "muted");
+
+        try {
+          const receipt = await callRpc("workbench/proposeDiff", {
+            expected_context_epoch: state.contextEpoch,
+            expected_branch_id: state.branch.branch_id,
+            idempotency_key: idempotencyKey,
+            rationale: rationale,
+            ops: ops
+          });
+          if (isRecord(receipt) && receipt.committed) {
+            setStatus("Committed 1U allocation on Branch " + state.branch.branch_name + " (snapshot " + (receipt.snapshot_id || "updated") + ").", "ok");
+            await triggerRefresh();
+          }
+        } catch (err) {
+          const code = err && typeof err.code === "string" ? err.code : "";
+          if (code === "OPERATOR_REJECTED") {
+            setStatus("Operator cancelled the staged 1U proposal.", "muted");
+          } else {
+            setStatus(err instanceof Error ? err.message : "Proposal failed.", "error");
+          }
+        } finally {
+          dom.btnStageAlloc.disabled = !canStageProposal();
+        }
+      }
+
+      async function refreshRackState() {
+        if (!state.connected) {
+          return;
+        }
+        setStatus("Querying net.dcim.Rack state on Branch " + state.branch.branch_name + ".", "muted");
+
+        const targetId = state.targetEntity && typeof state.targetEntity.entity_id === "string"
+          ? state.targetEntity.entity_id
+          : "";
+        const targetSlug = state.targetEntity && typeof state.targetEntity.slug === "string"
+          ? state.targetEntity.slug
+          : "";
+
+        const rackPage = await callRpc("workbench/queryState", {
+          resource: "entities",
+          kind: "net.dcim.Rack",
+          limit: 50
+        });
+        const rackItems = isRecord(rackPage) && Array.isArray(rackPage.items) ? rackPage.items : [];
+
+        let activeRack = null;
+        if (targetId) {
+          activeRack = rackItems.find(function (r) { return isRecord(r) && r.entity_id === targetId; }) || null;
+        }
+        if (!activeRack && targetSlug) {
+          activeRack = rackItems.find(function (r) {
+            return isRecord(r) && isRecord(r.intended) && r.intended.name === targetSlug;
+          }) || null;
+        }
+        if (!activeRack && rackItems.length > 0) {
+          activeRack = rackItems[0];
+        }
+
+        state.rack = activeRack;
+        const rackIntended = activeRack && isRecord(activeRack.intended) ? activeRack.intended : {};
+        const rackObserved = activeRack && isRecord(activeRack.observed) ? activeRack.observed : {};
+
+        state.rackId = activeRack && typeof activeRack.entity_id === "string"
+          ? activeRack.entity_id
+          : targetId;
+        state.namespaceId = activeRack && typeof activeRack.namespace_id === "string"
+          ? activeRack.namespace_id
+          : (state.targetEntity && typeof state.targetEntity.namespace_id === "string" ? state.targetEntity.namespace_id : "");
+        state.rackName = typeof rackIntended.name === "string" && rackIntended.name.length > 0
+          ? rackIntended.name
+          : (targetSlug || state.rackId || "Rack");
+        state.uHeight = clampUHeight(rackIntended.u_height);
+        state.powerBudgetWatts = Number.isFinite(Number(rackIntended.power_budget_watts)) && Number(rackIntended.power_budget_watts) > 0
+          ? Number(rackIntended.power_budget_watts)
+          : 12000;
+        state.measuredWatts = rackObserved.measured_watts !== null &&
+          rackObserved.measured_watts !== undefined &&
+          Number.isFinite(Number(rackObserved.measured_watts))
+          ? Number(rackObserved.measured_watts)
+          : null;
+
+        let allocItems = [];
+        let deviceItems = [];
+        let driftItems = [];
+
+        if (state.rackId) {
+          const queries = [
+            callRpc("workbench/queryState", {
+              resource: "entities",
+              kind: "net.dcim.RackUnitAllocation",
+              equals: { rack_id: state.rackId },
+              limit: 200
+            }),
+            callRpc("workbench/queryState", {
+              resource: "entities",
+              kind: "net.dcim.Device",
+              equals: { rack_id: state.rackId },
+              limit: 200
+            })
+          ];
+          if (state.capabilities.has("read_drift")) {
+            queries.push(
+              callRpc("workbench/queryState", {
+                resource: "drift",
+                kind: "net.dcim.Device",
+                limit: 200
+              }).catch(function () { return { items: [] }; })
+            );
+          }
+
+          const results = await Promise.all(queries);
+          if (isRecord(results[0]) && Array.isArray(results[0].items)) {
+            allocItems = results[0].items;
+          }
+          if (isRecord(results[1]) && Array.isArray(results[1].items)) {
+            deviceItems = results[1].items;
+          }
+          if (results[2] && isRecord(results[2]) && Array.isArray(results[2].items)) {
+            driftItems = results[2].items;
+          }
+        }
+
+        state.devicesById = new Map();
+        state.devicesList = [];
+        for (const dev of deviceItems) {
+          if (isRecord(dev) && typeof dev.entity_id === "string") {
+            state.devicesById.set(dev.entity_id, dev);
+            state.devicesList.push(dev);
+          }
+        }
+
+        state.driftByEntityId = new Map();
+        for (const d of driftItems) {
+          if (!isRecord(d) || d.status !== "open" || typeof d.entity_id !== "string") {
+            continue;
+          }
+          if (!state.devicesById.has(d.entity_id)) {
+            continue;
+          }
+          const list = state.driftByEntityId.get(d.entity_id) || [];
+          list.push(d);
+          state.driftByEntityId.set(d.entity_id, list);
+        }
+
+        state.allocations = allocItems.filter(isRecord);
+        state.allocatedDeviceIds = new Set();
+        state.allocByDeviceId = new Map();
+        for (const alloc of state.allocations) {
+          const intended = isRecord(alloc.intended) ? alloc.intended : {};
+          if (typeof intended.device_id === "string" && intended.device_id.length > 0) {
+            state.allocatedDeviceIds.add(intended.device_id);
+            state.allocByDeviceId.set(intended.device_id, alloc);
+          }
+        }
+
+        state.slotsByFace.front = buildFaceSlots("front", state.uHeight, state.allocations, state.devicesById, state.driftByEntityId);
+        state.slotsByFace.rear = buildFaceSlots("rear", state.uHeight, state.allocations, state.devicesById, state.driftByEntityId);
+
+        if (state.selected) {
+          state.selected = findSlotAt(state.selected.face, state.selected.startRu);
+        }
+
+        renderHeaderAndPower();
+        renderRackSvg();
+        renderInspector();
+
+        if (!state.rackId) {
+          setStatus("No net.dcim.Rack Entities exist on " + (state.branch.snapshot_id || state.branch.branch_name) + ". Open a Branch to add one.", "muted");
+        } else {
+          const snapTag = state.branch.snapshot_id ? (" on " + state.branch.snapshot_id) : "";
+          setStatus("Loaded " + state.rackName + " (" + state.uHeight + "U, " + state.allocations.length + " RU allocations)" + snapTag + ".", "ok");
+        }
+
+        const desiredHeight = Math.min(960, Math.max(420, state.uHeight * 18 + 200));
+        if (desiredHeight !== lastResizedHeight) {
+          lastResizedHeight = desiredHeight;
+          void callRpc("ui.resize", { height_px: desiredHeight }).catch(function () {
+            // Host clamps or ignores resize outside layout limits.
+          });
+        }
+      }
+
+      async function triggerRefresh() {
+        if (refreshInProgress) {
+          refreshQueued = true;
+          return;
+        }
+        refreshInProgress = true;
+        try {
+          do {
+            refreshQueued = false;
+            await refreshRackState();
+          } while (refreshQueued);
+        } catch (err) {
+          setStatus(err instanceof Error ? err.message : "Failed to query rack state.", "error");
+        } finally {
+          refreshInProgress = false;
+        }
+      }
+
+      function matchForwardableShortcut(event) {
+        if (event.defaultPrevented || event.isComposing || event.altKey) {
+          return null;
+        }
+        const hasMod = Boolean(event.metaKey || event.ctrlKey);
+        const key = typeof event.key === "string" ? event.key : "";
+        if (hasMod) {
+          const lower = key.toLowerCase();
+          if (!event.shiftKey && lower === "k") {
+            return "Mod+K";
+          }
+          if (!event.shiftKey && lower === "p") {
+            return "Mod+P";
+          }
+          if (event.shiftKey && lower === "d") {
+            return "Mod+Shift+D";
+          }
+          return null;
+        }
+        if (key === "F6") {
+          return event.shiftKey ? "Shift+F6" : "F6";
+        }
+        if (!event.shiftKey && key === "Escape") {
+          return "Escape";
+        }
+        return null;
+      }
+
+      dom.btnRefresh.addEventListener("click", function () {
+        void triggerRefresh();
+      });
+      dom.btnInspectModal.addEventListener("click", function () {
+        void handleOpenInspectModal();
+      });
+      dom.btnNavigateDevice.addEventListener("click", function () {
+        void handleNavigateDevice();
+      });
+      dom.btnStageAlloc.addEventListener("click", function () {
+        void handleStageAllocation();
+      });
+
+      dom.rackSvg.addEventListener("click", function (event) {
+        const target = event.target instanceof Element ? event.target.closest("g.ru-slot") : null;
+        if (!target) {
+          return;
+        }
+        const face = target.getAttribute("data-face") === "rear" ? "rear" : "front";
+        const ru = Number.parseInt(target.getAttribute("data-ru") || "0", 10);
+        const slot = findSlotAt(face, ru);
+        if (slot) {
+          selectSlot(slot, true);
+        }
+      });
+
+      dom.rackSvg.addEventListener("keydown", function (event) {
+        const target = event.target instanceof Element ? event.target.closest("g.ru-slot") : null;
+        if (!target) {
+          return;
+        }
+        const face = target.getAttribute("data-face") === "rear" ? "rear" : "front";
+        const ru = Number.parseInt(target.getAttribute("data-ru") || "1", 10);
+        const current = findSlotAt(face, ru);
+        if (!current) {
+          return;
+        }
+
+        if (event.key === "ArrowUp") {
+          event.preventDefault();
+          const nextRu = Math.min(state.uHeight, current.endRu + 1);
+          const nextSlot = findSlotAt(face, nextRu);
+          if (nextSlot) {
+            selectSlot(nextSlot, true);
+          }
+          return;
+        }
+        if (event.key === "ArrowDown") {
+          event.preventDefault();
+          const prevRu = Math.max(1, current.startRu - 1);
+          const prevSlot = findSlotAt(face, prevRu);
+          if (prevSlot) {
+            selectSlot(prevSlot, true);
+          }
+          return;
+        }
+        if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+          event.preventDefault();
+          const otherFace = face === "front" ? "rear" : "front";
+          const crossSlot = findSlotAt(otherFace, current.startRu);
+          if (crossSlot) {
+            selectSlot(crossSlot, true);
+          }
+          return;
+        }
+        if (event.key === "Home") {
+          event.preventDefault();
+          const topSlot = findSlotAt(face, state.uHeight);
+          if (topSlot) {
+            selectSlot(topSlot, true);
+          }
+          return;
+        }
+        if (event.key === "End") {
+          event.preventDefault();
+          const bottomSlot = findSlotAt(face, 1);
+          if (bottomSlot) {
+            selectSlot(bottomSlot, true);
+          }
+          return;
+        }
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          selectSlot(current, false);
+        }
+      });
+
+      window.addEventListener("keydown", function (event) {
+        const shortcut = matchForwardableShortcut(event);
+        if (!shortcut || !state.connected) {
+          return;
+        }
+        event.preventDefault();
+        void callRpc("ui/forwardShortcut", { shortcut: shortcut }).catch(function () {
+          // Ignore shortcut forwarding errors when channel is closing.
+        });
+      });
+
+      const nonce = parseHandshakeNonce(window.location.hash);
+
+      async function bootstrapMcpApp(initContext) {
+        ingestContext(initContext);
+        try {
+          const initRes = await callRpc("ui/initialize", {
+            protocolVersion: "2026-01-26",
+            profile: "mcp-app",
+            mimeType: "text/html;profile=mcp-app",
+            appInfo: {
+              name: "dcim-rack-elevation",
+              version: "1.0.0"
+            }
+          });
+          if (isRecord(initRes)) {
+            ingestContext(initRes);
+          }
+          await callRpc("events.subscribe", {
+            topics: [
+              "context.branchChanged",
+              "context.themeChanged",
+              "data.snapshotAdvanced"
+            ]
+          });
+          await triggerRefresh();
+        } catch (err) {
+          setStatus(err instanceof Error ? err.message : "MCP Apps initialization failed.", "error");
+        }
+      }
+
+      window.addEventListener("message", function onInitMessage(event) {
+        if (state.connected || !isRecord(event.data)) {
+          return;
+        }
+        const data = event.data;
+        if (data.type !== "marrow:init" || !constantTimeEquals(nonce, data.nonce)) {
+          return;
+        }
+        const transferredPort = event.ports && event.ports[0]
+          ? event.ports[0]
+          : (data.port && typeof data.port.postMessage === "function" ? data.port : null);
+        if (!transferredPort) {
+          return;
+        }
+        window.removeEventListener("message", onInitMessage);
+        port = transferredPort;
+        state.connected = true;
+        if (typeof port.addEventListener === "function") {
+          port.addEventListener("message", onPortMessage);
+          if (typeof port.start === "function") {
+            port.start();
+          }
+        } else {
+          port.onmessage = onPortMessage;
+          if (typeof port.start === "function") {
+            port.start();
+          }
+        }
+        void bootstrapMcpApp(data.context);
+      });
+
+      state.slotsByFace.front = buildFaceSlots("front", state.uHeight, [], new Map(), new Map());
+      state.slotsByFace.rear = buildFaceSlots("rear", state.uHeight, [], new Map(), new Map());
+      renderHeaderAndPower();
+      renderRackSvg();
+
+      if (nonce.length >= 16 && window.parent) {
+        window.parent.postMessage({ type: "marrow:ready", nonce: nonce }, "*");
+      } else {
+        setStatus("Missing 32-hex handshake nonce in frame URL hash.", "error");
+      }
+    })();
+  </script>
+</body>
+</html>

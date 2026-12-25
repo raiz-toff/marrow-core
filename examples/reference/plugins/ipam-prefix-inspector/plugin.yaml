@@ -1,0 +1,27 @@
+api_version: marrow.plugin/v1
+id: marrow/ipam-prefix-inspector
+version: 1.0.0
+sdk_protocol_range: "^1.0"
+entrypoint:
+  tier: declarative_worker
+  asset_bundle: ui
+  index: index.js
+  bundle_digest: "sha256:c1e9f29cc1c1b6ec9b02fb137afeb6ce054607bc08a9a06c3dcd73b640c92396"
+slots:
+  - slot_id: entity.summary_card
+    target_kinds: ["net.ipam.Prefix"]
+    label: "CIDR Capacity & Hierarchy"
+  - slot_id: entity.badge
+    target_kinds: ["net.ipam.Prefix"]
+    label: "Prefix Family"
+  - slot_id: table.column_cell
+    target_kinds: ["net.ipam.Prefix"]
+    label: "CIDR Cell"
+requested_capabilities:
+  operations: ["read_entities", "propose_mutation"]
+  schema_kinds: ["net.ipam.Prefix", "net.ipam.IPAddress"]
+  planes: ["intended", "observed"]
+  clipboard_write: false
+  wasm: false
+network_policy:
+  connect_allowlist: []

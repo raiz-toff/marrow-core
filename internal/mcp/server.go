@@ -172,7 +172,7 @@ func buildPolicyEvaluator(store kernel.KernelStore, policySpecs []schema.CELPoli
 				expr = fmt.Sprintf(`has(self.kind_id) && self.kind_id == %s && (%s)`, string(tk), expr)
 			}
 		}
-		rules = append(rules, PolicyRule{ID: sp.ID, Expression: expr, Verdict: verdict})
+		rules = append(rules, PolicyRule{ID: sp.ID, TargetKind: sp.TargetKind, Expression: expr, Verdict: verdict})
 	}
 	return NewCELPolicyEvaluator(eval, store, rules, 0)
 }

@@ -1,0 +1,27 @@
+api_version: marrow.plugin/v1
+id: marrow/dcim-rack-elevation
+version: 1.0.0
+sdk_protocol_range: "^1.0"
+entrypoint:
+  tier: webview_iframe
+  profile: profile_2
+  asset_bundle: ui
+  index: index.html
+  sandbox: "allow-scripts"
+  bundle_digest: "sha256:a70f17e2bfaff8cefcc07d42552ad92ba6a61005b0bc38729ad1ab99a0883074"
+slots:
+  - slot_id: entity.tab
+    target_kinds: ["net.dcim.Rack"]
+    label: "Rack Elevation"
+    layout:
+      min_height_px: 420
+      max_height_px: 960
+      resizable: true
+requested_capabilities:
+  operations: ["read_entities", "read_drift", "propose_mutation"]
+  schema_kinds: ["net.dcim.Rack", "net.dcim.RackUnitAllocation", "net.dcim.Device"]
+  planes: ["intended", "observed"]
+  clipboard_write: false
+  wasm: false
+network_policy:
+  connect_allowlist: []

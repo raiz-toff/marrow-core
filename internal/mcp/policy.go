@@ -55,8 +55,8 @@ type PolicyEvaluatorSeam interface {
 
 // PolicyRule defines one CEL predicate and its verdict action ("ALLOW", "REQUIRE_HUMAN", "DENY").
 type PolicyRule struct {
-	ID, Expression, Verdict string
-	MaxCost                 uint64
+	ID, TargetKind, Expression, Verdict string
+	MaxCost                             uint64
 }
 
 // CELPolicyEvaluator evaluates PolicyRule lists using the bounded embedded CEL engine.
@@ -89,7 +89,7 @@ func NewCELPolicyEvaluator(eval *cel.Evaluator, store kernel.KernelStore, rules 
 		if _, iss := eval.CheckGate(r.Expression, mc); len(iss) > 0 {
 			return nil, fmt.Errorf("policy rule %q invalid: %s: %s", r.ID, iss[0].Code, iss[0].Message)
 		}
-		copied[i] = PolicyRule{ID: r.ID, Expression: r.Expression, Verdict: r.Verdict, MaxCost: mc}
+		copied[i] = PolicyRule{ID: r.ID, TargetKind: strings.TrimSpace(r.TargetKind), Expression: r.Expression, Verdict: r.Verdict, MaxCost: mc}
 	}
 	sort.Slice(copied, func(i, j int) bool { return copied[i].ID < copied[j].ID })
 	return &CELPolicyEvaluator{eval: eval, store: store, rules: copied, timeout: timeout}, nil
@@ -130,6 +130,11 @@ func (e *CELPolicyEvaluator) EvaluatePolicy(ctx context.Context, in PolicyInput)
 	reqHuman := ""
 	for _, r := range e.rules {
 		for _, self := range entities {
+			if r.TargetKind != "" {
+				if kindID, _ := self["kind_id"].(string); kindID != r.TargetKind {
+					continue
+				}
+			}
 			if evalCtx.Err() != nil {
 				return denyDecision(in, e.rules, r.ID, "POLICY_EVAL_TIMEOUT", "Policy evaluation timed out; denied by default."), nil
 			}
@@ -212,7 +217,7 @@ func (e *CELPolicyEvaluator) buildHostBindings(branchID, snapSeq int64, muts []k
 		},
 		ResolveNeighbors: func(ctx context.Context, id, dir, relKind string, limit int) ([]map[string]any, error) {
 			var rk []string
-			if relKind != "" {
+			if relKind != "" && strings.Contains(relKind, ".") {
 				rk = []string{relKind}
 			}
 			pg, err := e.store.QueryNeighborhood(ctx, kernel.NeighborhoodQuery{BranchID: branchID, SnapshotSeq: snapSeq, SeedIDs: []string{id}, RelationKinds: rk, MaxHops: 1, MaxEntities: 200, MaxRelations: 500})
@@ -221,6 +226,9 @@ func (e *CELPolicyEvaluator) buildHostBindings(branchID, snapSeq int64, muts []k
 				byID[ent.EntityID] = ent
 			}
 			for _, rel := range pg.Relations {
+				if relKind != "" && rel.RelationKind != relKind && (strings.Contains(relKind, ".") || !strings.HasSuffix(rel.RelationKind, "."+relKind)) {
+					continue
+				}
 				t := ""
 				if dir == "outgoing" && rel.SrcID == id {
 					t = rel.DstID

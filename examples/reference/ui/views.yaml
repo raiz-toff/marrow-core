@@ -1,0 +1,7 @@
+kinds:
+  net.dcim.Rack:
+    default_plugin: marrow/dcim-rack-elevation
+  net.topology.Endpoint:
+    default_plugin: marrow/topology-canvas-lens
+  net.ipam.Prefix:
+    default_plugin: marrow/ipam-prefix-inspector

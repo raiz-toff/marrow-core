@@ -1,0 +1,2034 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-__MARROW_CSP_NONCE__' blob:; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'">
+  <title>Marrow Canvas Topology Lens</title>
+  <style id="__host_tokens"></style>
+  <style>
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    :root {
+      --topo-control-h: 32px;
+      --topo-pad-x: 10px;
+      --topo-gap: 8px;
+    }
+
+    :root[data-density="compact"] {
+      --topo-control-h: 26px;
+      --topo-pad-x: 8px;
+      --topo-gap: 6px;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--marrow-bg-canvas, var(--wb-bg-canvas, Canvas));
+      color: var(--marrow-fg-primary, var(--wb-fg-primary, CanvasText));
+      font-family: var(--marrow-font-sans, var(--wb-font-sans, system-ui, sans-serif));
+      font-size: 13px;
+      line-height: 1.4;
+    }
+
+    .topo-app {
+      display: grid;
+      grid-template-rows: auto auto 1fr;
+      width: 100%;
+      height: 100%;
+      min-height: 440px;
+      background: var(--marrow-bg-canvas, var(--wb-bg-canvas, Canvas));
+    }
+
+    .topo-mono {
+      font-family: var(--marrow-font-mono, var(--wb-font-mono, ui-monospace, monospace));
+      font-variant-numeric: tabular-nums;
+    }
+
+    .topo-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--topo-gap);
+      padding: 6px 10px;
+      background: var(--marrow-bg-surface, var(--wb-bg-surface, Canvas));
+      border-bottom: 1px solid var(--marrow-border-default, var(--wb-border-subtle, GrayText));
+    }
+
+    .topo-toolbar-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .topo-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: calc(var(--topo-control-h) - 4px);
+      padding: 0 8px;
+      border: 1px solid var(--marrow-border-default, var(--wb-border-subtle, GrayText));
+      border-radius: var(--marrow-radius-sm, var(--wb-radius-sm, 3px));
+      background: var(--marrow-bg-canvas, var(--wb-bg-canvas, Canvas));
+      color: var(--marrow-fg-primary, var(--wb-fg-primary, CanvasText));
+      font-size: 12px;
+      white-space: nowrap;
+    }
+
+    .topo-meta {
+      color: var(--marrow-fg-muted, var(--wb-fg-muted, GrayText));
+      font-size: 12px;
+      white-space: nowrap;
+    }
+
+    .topo-zoom-readout {
+      min-width: 46px;
+      text-align: center;
+      color: var(--marrow-fg-muted, var(--wb-fg-muted, GrayText));
+      font-size: 12px;
+    }
+
+    .topo-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      height: var(--topo-control-h);
+      padding: 0 var(--topo-pad-x);
+      border: 1px solid var(--marrow-border-default, var(--wb-border-subtle, GrayText));
+      border-radius: var(--marrow-radius-sm, var(--wb-radius-sm, 3px));
+      background: var(--marrow-bg-surface, var(--wb-bg-surface, Canvas));
+      color: var(--marrow-fg-primary, var(--wb-fg-primary, CanvasText));
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .topo-btn:hover:not(:disabled) {
+      border-color: var(--marrow-accent, var(--wb-accent, Highlight));
+    }
+
+    .topo-btn:focus-visible {
+      outline: 2px solid var(--marrow-accent, var(--wb-accent, Highlight));
+      outline-offset: 1px;
+    }
+
+    .topo-btn:disabled {
+      color: var(--marrow-fg-muted, var(--wb-fg-muted, GrayText));
+      cursor: not-allowed;
+      opacity: 0.6;
+    }
+
+    .topo-btn-primary:not(:disabled) {
+      border-color: var(--marrow-accent, var(--wb-accent, Highlight));
+      background: var(--marrow-accent, var(--wb-accent, Highlight));
+      color: var(--marrow-bg-surface, var(--wb-bg-surface, Canvas));
+    }
+
+    .topo-status-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--topo-gap);
+      padding: 4px 10px;
+      background: var(--marrow-bg-canvas, var(--wb-bg-canvas, Canvas));
+      border-bottom: 1px solid var(--marrow-border-default, var(--wb-border-subtle, GrayText));
+      font-size: 12px;
+    }
+
+    .topo-status-lead {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .topo-dot {
+      display: inline-block;
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      background: var(--marrow-fg-muted, var(--wb-fg-muted, GrayText));
+    }
+
+    .topo-dot[data-tone="ok"] {
+      background: var(--marrow-status-ok, var(--wb-status-ok, CanvasText));
+    }
+
+    .topo-dot[data-tone="drift"] {
+      background: var(--marrow-status-drift, var(--wb-status-warn, CanvasText));
+    }
+
+    .topo-dot[data-tone="error"] {
+      border-radius: 0;
+      transform: rotate(45deg);
+      background: var(--marrow-status-error, var(--wb-status-crit, CanvasText));
+    }
+
+    .topo-workspace {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 240px;
+      min-height: 0;
+      width: 100%;
+      height: 100%;
+    }
+
+    @media (max-width: 640px) {
+      .topo-workspace {
+        grid-template-columns: 1fr;
+        grid-template-rows: minmax(240px, 1fr) 160px;
+      }
+    }
+
+    .topo-stage {
+      position: relative;
+      min-width: 0;
+      min-height: 280px;
+      overflow: hidden;
+      background: var(--marrow-bg-canvas, var(--wb-bg-canvas, Canvas));
+    }
+
+    .topo-canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+      cursor: grab;
+    }
+
+    .topo-canvas:focus-visible {
+      outline: 2px solid var(--marrow-accent, var(--wb-accent, Highlight));
+      outline-offset: -2px;
+    }
+
+    .topo-nav-pane {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      background: var(--marrow-bg-surface, var(--wb-bg-surface, Canvas));
+      border-left: 1px solid var(--marrow-border-default, var(--wb-border-subtle, GrayText));
+    }
+
+    .topo-nav-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 10px;
+      border-bottom: 1px solid var(--marrow-border-default, var(--wb-border-subtle, GrayText));
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .topo-node-list {
+      list-style: none;
+      margin: 0;
+      padding: 4px;
+      overflow-y: auto;
+      flex: 1;
+    }
+
+    .topo-node-option {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      padding: 6px 8px;
+      margin-bottom: 2px;
+      border: 1px solid transparent;
+      border-radius: var(--marrow-radius-sm, var(--wb-radius-sm, 3px));
+      cursor: pointer;
+    }
+
+    .topo-node-option:hover {
+      border-color: var(--marrow-border-default, var(--wb-border-subtle, GrayText));
+    }
+
+    .topo-node-option[aria-selected="true"] {
+      border-color: var(--marrow-accent, var(--wb-accent, Highlight));
+      background: var(--marrow-bg-canvas, var(--wb-bg-canvas, Canvas));
+    }
+
+    .topo-node-option:focus-visible {
+      outline: 2px solid var(--marrow-accent, var(--wb-accent, Highlight));
+      outline-offset: -1px;
+    }
+
+    .topo-node-option-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 500;
+    }
+
+    .topo-node-option-sub {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--marrow-fg-muted, var(--wb-fg-muted, GrayText));
+      font-size: 11px;
+    }
+  </style>
+</head>
+<body>
+  <div class="topo-app">
+    <header class="topo-toolbar" role="toolbar" aria-label="Topology Canvas Controls">
+      <div class="topo-toolbar-group">
+        <span id="branch-pill" class="topo-chip topo-mono">Branch: main</span>
+        <span id="graph-stats" class="topo-meta topo-mono">0 nodes · 0 uplinks</span>
+      </div>
+      <div class="topo-toolbar-group">
+        <button type="button" id="btn-zoom-out" class="topo-btn topo-mono" aria-label="Zoom Out" title="Zoom Out">-</button>
+        <span id="zoom-readout" class="topo-zoom-readout topo-mono" aria-live="polite">100%</span>
+        <button type="button" id="btn-zoom-in" class="topo-btn topo-mono" aria-label="Zoom In" title="Zoom In">+</button>
+        <button type="button" id="btn-reset-view" class="topo-btn">Reset View</button>
+        <button type="button" id="btn-inspect-node" class="topo-btn" disabled>Inspect Node</button>
+        <button type="button" id="btn-propose-drain" class="topo-btn topo-btn-primary" disabled>Propose Drain / Activate</button>
+      </div>
+    </header>
+
+    <div id="status-bar" class="topo-status-bar" role="status" aria-live="polite">
+      <div class="topo-status-lead">
+        <span id="status-dot" class="topo-dot" data-tone="muted"></span>
+        <span id="status-text">Waiting for host MessageChannel handshake.</span>
+      </div>
+      <span id="selection-summary" class="topo-meta topo-mono">Selected: none</span>
+    </div>
+
+    <div class="topo-workspace">
+      <div class="topo-stage">
+        <canvas id="topo-canvas" class="topo-canvas" tabindex="0" aria-label="Switching Network Topology Canvas"></canvas>
+      </div>
+      <aside class="topo-nav-pane" aria-label="Visible Topology Nodes">
+        <div class="topo-nav-header">
+          <span>Visible Nodes</span>
+          <span id="visible-count" class="topo-meta topo-mono">0</span>
+        </div>
+        <ul id="aria-node-list" class="topo-node-list" role="listbox" aria-label="Topology Nodes"></ul>
+      </aside>
+    </div>
+  </div>
+
+  <script nonce="__MARROW_CSP_NONCE__">
+    (function () {
+      "use strict";
+
+      const TIER_ORDER = ["core", "spine", "leaf", "access"];
+      const TIER_RANK = { core: 0, spine: 1, leaf: 2, access: 3 };
+      const NODE_W = 192;
+      const NODE_H = 68;
+      const NODE_GAP_X = 36;
+      const NODE_GAP_Y = 68;
+      const MIN_ZOOM = 0.25;
+      const MAX_ZOOM = 3.0;
+
+      const CANONICAL_TOKEN_MAP = {
+        bgCanvas: ["--marrow-bg-canvas", "--wb-bg-canvas", "Canvas"],
+        bgSurface: ["--marrow-bg-surface", "--wb-bg-surface", "Canvas"],
+        fgPrimary: ["--marrow-fg-primary", "--wb-fg-primary", "CanvasText"],
+        fgMuted: ["--marrow-fg-muted", "--wb-fg-muted", "GrayText"],
+        borderDefault: ["--marrow-border-default", "--wb-border-subtle", "GrayText"],
+        accent: ["--marrow-accent", "--wb-accent", "Highlight"],
+        statusOk: ["--marrow-status-ok", "--wb-status-ok", "CanvasText"],
+        statusDrift: ["--marrow-status-drift", "--wb-status-warn", "CanvasText"],
+        statusError: ["--marrow-status-error", "--wb-status-crit", "CanvasText"],
+        fontSans: ["--marrow-font-sans", "--wb-font-sans", "system-ui, sans-serif"],
+        fontMono: ["--marrow-font-mono", "--wb-font-mono", "ui-monospace, monospace"]
+      };
+
+      const WB_ALIAS_PAIRS = [
+        ["--wb-bg-canvas", "--marrow-bg-canvas"],
+        ["--wb-bg-surface", "--marrow-bg-surface"],
+        ["--wb-fg-primary", "--marrow-fg-primary"],
+        ["--wb-fg-muted", "--marrow-fg-muted"],
+        ["--wb-border-subtle", "--marrow-border-default"],
+        ["--wb-accent", "--marrow-accent"],
+        ["--wb-status-ok", "--marrow-status-ok"],
+        ["--wb-status-warn", "--marrow-status-drift"],
+        ["--wb-status-crit", "--marrow-status-error"],
+        ["--wb-font-sans", "--marrow-font-sans"],
+        ["--wb-font-mono", "--marrow-font-mono"],
+        ["--wb-radius-sm", "--marrow-radius-sm"],
+        ["--wb-radius-md", "--marrow-radius-md"]
+      ];
+
+      class SpatialBoxIndex {
+        constructor(cellSize) {
+          this.cellSize = cellSize || 220;
+          this.cells = new Map();
+          this.items = [];
+        }
+
+        clear() {
+          this.cells.clear();
+          this.items = [];
+        }
+
+        cellKey(cx, cy) {
+          return String(cx) + ":" + String(cy);
+        }
+
+        insert(node) {
+          const order = this.items.length;
+          this.items.push(node);
+          const minCx = Math.floor(node.minX / this.cellSize);
+          const maxCx = Math.floor(node.maxX / this.cellSize);
+          const minCy = Math.floor(node.minY / this.cellSize);
+          const maxCy = Math.floor(node.maxY / this.cellSize);
+          for (let cy = minCy; cy <= maxCy; cy += 1) {
+            for (let cx = minCx; cx <= maxCx; cx += 1) {
+              const key = this.cellKey(cx, cy);
+              let bucket = this.cells.get(key);
+              if (!bucket) {
+                bucket = [];
+                this.cells.set(key, bucket);
+              }
+              bucket.push({ node: node, order: order });
+            }
+          }
+        }
+
+        hitTest(worldX, worldY) {
+          if (!Number.isFinite(worldX) || !Number.isFinite(worldY)) {
+            return null;
+          }
+          const cx = Math.floor(worldX / this.cellSize);
+          const cy = Math.floor(worldY / this.cellSize);
+          const bucket = this.cells.get(this.cellKey(cx, cy));
+          if (!bucket) {
+            return null;
+          }
+          for (let i = bucket.length - 1; i >= 0; i -= 1) {
+            const candidate = bucket[i].node;
+            if (
+              worldX >= candidate.minX &&
+              worldX <= candidate.maxX &&
+              worldY >= candidate.minY &&
+              worldY <= candidate.maxY
+            ) {
+              return candidate;
+            }
+          }
+          return null;
+        }
+
+        queryRange(minX, minY, maxX, maxY) {
+          if (this.items.length === 0) {
+            return [];
+          }
+          const minCx = Math.floor(minX / this.cellSize);
+          const maxCx = Math.floor(maxX / this.cellSize);
+          const minCy = Math.floor(minY / this.cellSize);
+          const maxCy = Math.floor(maxY / this.cellSize);
+          const seen = new Set();
+          const matched = [];
+          for (let cy = minCy; cy <= maxCy; cy += 1) {
+            for (let cx = minCx; cx <= maxCx; cx += 1) {
+              const bucket = this.cells.get(this.cellKey(cx, cy));
+              if (!bucket) {
+                continue;
+              }
+              for (let i = 0; i < bucket.length; i += 1) {
+                const entry = bucket[i];
+                if (seen.has(entry.order)) {
+                  continue;
+                }
+                const n = entry.node;
+                if (
+                  n.maxX >= minX &&
+                  n.minX <= maxX &&
+                  n.maxY >= minY &&
+                  n.minY <= maxY
+                ) {
+                  seen.add(entry.order);
+                  matched.push(entry);
+                }
+              }
+            }
+          }
+          matched.sort(function (a, b) {
+            return a.order - b.order;
+          });
+          return matched.map(function (entry) {
+            return entry.node;
+          });
+        }
+      }
+
+      const hostTokensStyleEl = document.getElementById("__host_tokens");
+      const branchPillEl = document.getElementById("branch-pill");
+      const graphStatsEl = document.getElementById("graph-stats");
+      const zoomReadoutEl = document.getElementById("zoom-readout");
+      const btnZoomIn = document.getElementById("btn-zoom-in");
+      const btnZoomOut = document.getElementById("btn-zoom-out");
+      const btnResetView = document.getElementById("btn-reset-view");
+      const btnInspectNode = document.getElementById("btn-inspect-node");
+      const btnProposeDrain = document.getElementById("btn-propose-drain");
+      const statusDotEl = document.getElementById("status-dot");
+      const statusTextEl = document.getElementById("status-text");
+      const selectionSummaryEl = document.getElementById("selection-summary");
+      const visibleCountEl = document.getElementById("visible-count");
+      const ariaNodeListEl = document.getElementById("aria-node-list");
+      const canvasEl = document.getElementById("topo-canvas");
+
+      const nonce = new URLSearchParams(window.location.hash.slice(1)).get("nonce") || "";
+      const spatialIndex = new SpatialBoxIndex(220);
+
+      const themePalette = {
+        bgCanvas: "Canvas",
+        bgSurface: "Canvas",
+        fgPrimary: "CanvasText",
+        fgMuted: "GrayText",
+        borderDefault: "GrayText",
+        accent: "Highlight",
+        statusOk: "CanvasText",
+        statusDrift: "CanvasText",
+        statusError: "CanvasText",
+        fontSans: "system-ui, sans-serif",
+        fontMono: "ui-monospace, monospace"
+      };
+
+      const state = {
+        handshakeDone: false,
+        hostPort: null,
+        rpcSeq: 0,
+        proposalSeq: 0,
+        pendingRpc: new Map(),
+        contextEpoch: 1,
+        branch: {
+          branch_id: 0,
+          branch_name: "main",
+          snapshot_id: "initial",
+          snapshot_seq: 0,
+          mode: "read_only",
+          can_mutate_main: false
+        },
+        targetEntity: null,
+        grantedCapabilities: [],
+        nodes: [],
+        nodesById: new Map(),
+        edges: [],
+        visibleNodes: [],
+        selectedNodeId: null,
+        hoveredNodeId: null,
+        truncated: false,
+        cameraInitialized: false,
+        loadingGraph: false,
+        reloadQueued: false,
+        proposalInFlight: false,
+        modalInFlight: false,
+        camera: {
+          panX: 0,
+          panY: 0,
+          zoom: 1
+        },
+        drag: {
+          active: false,
+          pointerId: null,
+          startX: 0,
+          startY: 0,
+          originPanX: 0,
+          originPanY: 0,
+          moved: false
+        },
+        suppressNextClick: false
+      };
+
+      function isPlainObject(val) {
+        return typeof val === "object" && val !== null && !Array.isArray(val);
+      }
+
+      let cached2dCtx = null;
+      let lastNullGetContextFn = null;
+
+      function safeGet2dContext() {
+        if (!canvasEl || typeof canvasEl.getContext !== "function") {
+          return null;
+        }
+        if (cached2dCtx) {
+          return cached2dCtx;
+        }
+        if (canvasEl.getContext === lastNullGetContextFn) {
+          return null;
+        }
+        try {
+          const ctx = canvasEl.getContext("2d");
+          if (ctx) {
+            cached2dCtx = ctx;
+            return ctx;
+          }
+          lastNullGetContextFn = canvasEl.getContext;
+          return null;
+        } catch (_err) {
+          lastNullGetContextFn = canvasEl.getContext;
+          return null;
+        }
+      }
+
+      function getViewportSize() {
+        const w = canvasEl && canvasEl.clientWidth > 0 ? canvasEl.clientWidth : 760;
+        const h = canvasEl && canvasEl.clientHeight > 0 ? canvasEl.clientHeight : 420;
+        return { width: w, height: h };
+      }
+
+      function setStatus(tone, message) {
+        if (statusDotEl) {
+          statusDotEl.setAttribute("data-tone", tone);
+        }
+        if (statusTextEl) {
+          statusTextEl.textContent = message;
+        }
+      }
+
+      function refreshThemeCache(payload) {
+        const root = document.documentElement;
+        if (isPlainObject(payload)) {
+          if (
+            typeof payload.host_tokens_css === "string" &&
+            payload.host_tokens_css.trim().length > 0 &&
+            hostTokensStyleEl
+          ) {
+            hostTokensStyleEl.textContent = payload.host_tokens_css;
+          }
+
+          if (
+            payload.color_scheme === "light" ||
+            payload.color_scheme === "dark"
+          ) {
+            root.dataset.theme = payload.color_scheme;
+          }
+          if (payload.density === "default" || payload.density === "compact") {
+            root.dataset.density = payload.density;
+          }
+
+          const rawTokens = isPlainObject(payload.design_tokens)
+            ? payload.design_tokens
+            : null;
+          const wbAliases = isPlainObject(payload.wb_token_aliases)
+            ? payload.wb_token_aliases
+            : null;
+
+          if (rawTokens) {
+            const entries = Object.entries(rawTokens);
+            for (let i = 0; i < entries.length; i += 1) {
+              const key = entries[i][0];
+              const val = entries[i][1];
+              if (key.startsWith("--marrow-") && typeof val === "string" && val.length > 0) {
+                root.style.setProperty(key, val);
+              }
+            }
+            for (let i = 0; i < WB_ALIAS_PAIRS.length; i += 1) {
+              const wbKey = WB_ALIAS_PAIRS[i][0];
+              const marrowKey = WB_ALIAS_PAIRS[i][1];
+              const aliasVal =
+                (wbAliases && typeof wbAliases[wbKey] === "string" && wbAliases[wbKey]) ||
+                (typeof rawTokens[marrowKey] === "string" ? rawTokens[marrowKey] : "");
+              if (aliasVal) {
+                root.style.setProperty(wbKey, aliasVal);
+              }
+            }
+          }
+        }
+
+        const computed = window.getComputedStyle(root);
+        const directTokens =
+          isPlainObject(payload) && isPlainObject(payload.design_tokens)
+            ? payload.design_tokens
+            : null;
+        const directAliases =
+          isPlainObject(payload) && isPlainObject(payload.wb_token_aliases)
+            ? payload.wb_token_aliases
+            : null;
+
+        const paletteKeys = Object.keys(CANONICAL_TOKEN_MAP);
+        for (let i = 0; i < paletteKeys.length; i += 1) {
+          const slotName = paletteKeys[i];
+          const spec = CANONICAL_TOKEN_MAP[slotName];
+          const marrowName = spec[0];
+          const wbName = spec[1];
+          const fallbackKeyword = spec[2];
+          const resolved =
+            (directTokens && typeof directTokens[marrowName] === "string" && directTokens[marrowName].trim()) ||
+            (directAliases && typeof directAliases[wbName] === "string" && directAliases[wbName].trim()) ||
+            computed.getPropertyValue(marrowName).trim() ||
+            computed.getPropertyValue(wbName).trim() ||
+            themePalette[slotName] ||
+            fallbackKeyword;
+          themePalette[slotName] = resolved;
+        }
+
+        renderScene();
+      }
+
+      function applyHostContext(ctxPayload) {
+        if (!isPlainObject(ctxPayload)) {
+          return;
+        }
+        if (
+          typeof ctxPayload.context_epoch === "number" &&
+          Number.isFinite(ctxPayload.context_epoch)
+        ) {
+          state.contextEpoch = ctxPayload.context_epoch;
+        }
+        if (isPlainObject(ctxPayload.active_branch_context)) {
+          state.branch = Object.assign({}, state.branch, ctxPayload.active_branch_context);
+        }
+        if ("target_entity" in ctxPayload) {
+          state.targetEntity = isPlainObject(ctxPayload.target_entity)
+            ? ctxPayload.target_entity
+            : null;
+        }
+        if (Array.isArray(ctxPayload.granted_capabilities)) {
+          state.grantedCapabilities = ctxPayload.granted_capabilities.slice();
+        } else if (
+          isPlainObject(ctxPayload.capabilities) &&
+          Array.isArray(ctxPayload.capabilities.granted)
+        ) {
+          state.grantedCapabilities = ctxPayload.capabilities.granted.slice();
+        }
+        updateChromeControls();
+      }
+
+      function sendRpc(method, params) {
+        if (!state.hostPort) {
+          return Promise.reject(new Error("BRIDGE_NOT_READY: Host MessagePort is not connected."));
+        }
+        const id = "topo-rpc-" + String(++state.rpcSeq);
+        return new Promise(function (resolve, reject) {
+          state.pendingRpc.set(id, { resolve: resolve, reject: reject });
+          try {
+            state.hostPort.postMessage({
+              jsonrpc: "2.0",
+              id: id,
+              method: method,
+              params: params
+            });
+          } catch (err) {
+            state.pendingRpc.delete(id);
+            reject(err instanceof Error ? err : new Error("PORT_POST_FAILED"));
+          }
+        });
+      }
+
+      function screenToWorld(screenX, screenY) {
+        const vp = getViewportSize();
+        return {
+          x: (screenX - vp.width / 2 - state.camera.panX) / state.camera.zoom,
+          y: (screenY - vp.height / 2 - state.camera.panY) / state.camera.zoom
+        };
+      }
+
+      function normalizeTier(kindId, intended) {
+        const rawTier =
+          intended && typeof intended.tier === "string"
+            ? intended.tier.trim().toLowerCase()
+            : intended && typeof intended.role === "string"
+              ? intended.role.trim().toLowerCase()
+              : "";
+        if (Object.prototype.hasOwnProperty.call(TIER_RANK, rawTier)) {
+          return rawTier;
+        }
+        return kindId === "net.topology.Endpoint" ? "leaf" : "access";
+      }
+
+      function compareStringsLex(a, b) {
+        return a < b ? -1 : a > b ? 1 : 0;
+      }
+
+      function buildDeterministicLayout(rawNodes, rawEdges) {
+        const buckets = {
+          core: [],
+          spine: [],
+          leaf: [],
+          access: []
+        };
+        const seenIds = new Set();
+
+        for (let i = 0; i < rawNodes.length; i += 1) {
+          const item = rawNodes[i];
+          if (!isPlainObject(item)) {
+            continue;
+          }
+          const entityId = typeof item.entity_id === "string" ? item.entity_id.trim() : "";
+          if (!entityId || seenIds.has(entityId)) {
+            continue;
+          }
+          seenIds.add(entityId);
+
+          const kindId =
+            typeof item.kind_id === "string" && item.kind_id.trim().length > 0
+              ? item.kind_id.trim()
+              : "net.topology.Endpoint";
+          const intended = isPlainObject(item.intended) ? item.intended : {};
+          const observed = isPlainObject(item.observed) ? item.observed : {};
+          const sortKey =
+            typeof intended.name === "string" && intended.name.trim().length > 0
+              ? intended.name.trim()
+              : entityId;
+          const displayName =
+            typeof intended.name === "string" && intended.name.trim().length > 0
+              ? intended.name.trim()
+              : typeof intended.hostname === "string" && intended.hostname.trim().length > 0
+                ? intended.hostname.trim()
+                : entityId;
+          const tier = normalizeTier(kindId, intended);
+          const adminState =
+            typeof intended.admin_state === "string" && intended.admin_state.trim().length > 0
+              ? intended.admin_state.trim()
+              : intended.admin_enabled === false
+                ? "drained"
+                : "active";
+          const operStatus =
+            typeof observed.oper_status === "string" ? observed.oper_status.trim() : "";
+          const lldpHint =
+            typeof observed.lldp_remote_hint === "string"
+              ? observed.lldp_remote_hint.trim()
+              : "";
+          const interfaceId =
+            typeof intended.interface_id === "string" ? intended.interface_id.trim() : "";
+
+          buckets[tier].push({
+            entity_id: entityId,
+            kind_id: kindId,
+            name: displayName,
+            sortKey: sortKey,
+            tier: tier,
+            tierRank: TIER_RANK[tier],
+            admin_state: adminState,
+            oper_status: operStatus,
+            lldp_remote_hint: lldpHint,
+            interface_id: interfaceId,
+            has_open_drift: Boolean(item.has_open_drift),
+            intended: intended,
+            observed: observed,
+            x: 0,
+            y: 0,
+            w: NODE_W,
+            h: NODE_H,
+            minX: 0,
+            minY: 0,
+            maxX: NODE_W,
+            maxY: NODE_H
+          });
+        }
+
+        spatialIndex.clear();
+        const positioned = [];
+        const byId = new Map();
+
+        for (let t = 0; t < TIER_ORDER.length; t += 1) {
+          const tierName = TIER_ORDER[t];
+          const row = buckets[tierName];
+          row.sort(function (a, b) {
+            const cmp = compareStringsLex(a.sortKey, b.sortKey);
+            return cmp !== 0 ? cmp : compareStringsLex(a.entity_id, b.entity_id);
+          });
+
+          const count = row.length;
+          if (count === 0) {
+            continue;
+          }
+          const totalWidth = count * NODE_W + (count - 1) * NODE_GAP_X;
+          const startX = -totalWidth / 2;
+          const rowY = (t - 1.5) * (NODE_H + NODE_GAP_Y) - NODE_H / 2;
+
+          for (let col = 0; col < count; col += 1) {
+            const node = row[col];
+            node.x = Math.round(startX + col * (NODE_W + NODE_GAP_X));
+            node.y = Math.round(rowY);
+            node.minX = node.x;
+            node.minY = node.y;
+            node.maxX = node.x + node.w;
+            node.maxY = node.y + node.h;
+            positioned.push(node);
+            byId.set(node.entity_id, node);
+            spatialIndex.insert(node);
+          }
+        }
+
+        const cleanEdges = [];
+        for (let i = 0; i < rawEdges.length; i += 1) {
+          const edge = rawEdges[i];
+          if (!isPlainObject(edge)) {
+            continue;
+          }
+          const fromId =
+            typeof edge.from_id === "string"
+              ? edge.from_id
+              : typeof edge.src_id === "string"
+                ? edge.src_id
+                : "";
+          const toId =
+            typeof edge.to_id === "string"
+              ? edge.to_id
+              : typeof edge.dst_id === "string"
+                ? edge.dst_id
+                : "";
+          if (!byId.has(fromId) || !byId.has(toId)) {
+            continue;
+          }
+          const relType =
+            typeof edge.rel_type === "string"
+              ? edge.rel_type
+              : typeof edge.relation_kind === "string"
+                ? edge.relation_kind
+                : "uplink";
+          cleanEdges.push({
+            from_id: fromId,
+            to_id: toId,
+            rel_type: relType,
+            isUplink: relType === "uplink" || relType.endsWith(".uplink")
+          });
+        }
+
+        state.nodes = positioned;
+        state.nodesById = byId;
+        state.edges = cleanEdges;
+      }
+
+      function fitCameraToGraph() {
+        if (state.nodes.length === 0) {
+          state.camera.panX = 0;
+          state.camera.panY = 0;
+          state.camera.zoom = 1;
+          updateZoomReadout();
+          return;
+        }
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
+        for (let i = 0; i < state.nodes.length; i += 1) {
+          const n = state.nodes[i];
+          if (n.minX < minX) minX = n.minX;
+          if (n.minY < minY) minY = n.minY;
+          if (n.maxX > maxX) maxX = n.maxX;
+          if (n.maxY > maxY) maxY = n.maxY;
+        }
+        const vp = getViewportSize();
+        const pad = 48;
+        const graphW = Math.max(NODE_W, maxX - minX + pad * 2);
+        const graphH = Math.max(NODE_H, maxY - minY + pad * 2);
+        const scaleX = vp.width / graphW;
+        const scaleY = vp.height / graphH;
+        const fittedZoom = Math.max(0.45, Math.min(1.15, Math.min(scaleX, scaleY)));
+        const centerX = (minX + maxX) / 2;
+        const centerY = (minY + maxY) / 2;
+
+        state.camera.zoom = Number(fittedZoom.toFixed(3));
+        state.camera.panX = Math.round(-centerX * state.camera.zoom);
+        state.camera.panY = Math.round(-centerY * state.camera.zoom);
+        state.cameraInitialized = true;
+        updateZoomReadout();
+      }
+
+      function updateZoomReadout() {
+        if (zoomReadoutEl) {
+          zoomReadoutEl.textContent = String(Math.round(state.camera.zoom * 100)) + "%";
+        }
+      }
+
+      function getSelectedNode() {
+        if (!state.selectedNodeId) {
+          return null;
+        }
+        return state.nodesById.get(state.selectedNodeId) || null;
+      }
+
+      function updateChromeControls() {
+        if (branchPillEl) {
+          const bName =
+            state.branch && typeof state.branch.branch_name === "string"
+              ? state.branch.branch_name
+              : "main";
+          const bId =
+            state.branch && typeof state.branch.branch_id === "number"
+              ? state.branch.branch_id
+              : 0;
+          branchPillEl.textContent = "Branch: " + bName + " (" + String(bId) + ")";
+        }
+
+        if (graphStatsEl) {
+          const uplinkCount = state.edges.filter(function (e) {
+            return e.isUplink;
+          }).length;
+          graphStatsEl.textContent =
+            String(state.nodes.length) +
+            " nodes · " +
+            String(uplinkCount) +
+            " uplinks";
+        }
+
+        const selected = getSelectedNode();
+        if (selectionSummaryEl) {
+          if (selected) {
+            selectionSummaryEl.textContent =
+              "Selected: " +
+              selected.name +
+              " [" +
+              selected.tier +
+              " · " +
+              selected.admin_state +
+              (selected.has_open_drift ? " · Drift" : "") +
+              "]";
+          } else {
+            selectionSummaryEl.textContent = "Selected: none";
+          }
+        }
+
+        if (btnInspectNode) {
+          btnInspectNode.disabled = !selected || state.modalInFlight;
+        }
+
+        if (btnProposeDrain) {
+          const canStageOnBranch = Boolean(
+            selected &&
+              selected.kind_id === "net.topology.Endpoint" &&
+              state.branch &&
+              typeof state.branch.branch_id === "number" &&
+              state.branch.branch_id > 0 &&
+              !state.proposalInFlight
+          );
+          btnProposeDrain.disabled = !canStageOnBranch;
+        }
+      }
+
+      function syncVisibleAriaListbox(focusSelectedOption) {
+        const vp = getViewportSize();
+        const topLeft = screenToWorld(0, 0);
+        const bottomRight = screenToWorld(vp.width, vp.height);
+        const visible = spatialIndex.queryRange(
+          topLeft.x,
+          topLeft.y,
+          bottomRight.x,
+          bottomRight.y
+        );
+        state.visibleNodes = visible;
+
+        if (visibleCountEl) {
+          visibleCountEl.textContent = String(visible.length);
+        }
+        if (!ariaNodeListEl) {
+          return;
+        }
+
+        let activeIndex = visible.findIndex(function (n) {
+          return n.entity_id === state.selectedNodeId;
+        });
+        const rovingTabIdx = activeIndex >= 0 ? activeIndex : 0;
+
+        ariaNodeListEl.textContent = "";
+        const frag = document.createDocumentFragment();
+
+        for (let i = 0; i < visible.length; i += 1) {
+          const node = visible[i];
+          const isSelected = node.entity_id === state.selectedNodeId;
+          const centerScreenX = Math.round(
+            (node.x + node.w / 2) * state.camera.zoom + vp.width / 2 + state.camera.panX
+          );
+          const centerScreenY = Math.round(
+            (node.y + node.h / 2) * state.camera.zoom + vp.height / 2 + state.camera.panY
+          );
+          const li = document.createElement("li");
+          li.className = "topo-node-option";
+          li.setAttribute("role", "option");
+          li.setAttribute("id", "aria-node-opt-" + String(i));
+          li.setAttribute("data-entity-id", node.entity_id);
+          li.setAttribute("data-tier", node.tier);
+          li.setAttribute("data-screen-x", String(centerScreenX));
+          li.setAttribute("data-screen-y", String(centerScreenY));
+          li.setAttribute("aria-selected", isSelected ? "true" : "false");
+          li.tabIndex = i === rovingTabIdx ? 0 : -1;
+
+          const topRow = document.createElement("div");
+          topRow.className = "topo-node-option-top";
+
+          const nameSpan = document.createElement("span");
+          nameSpan.className = "topo-mono";
+          nameSpan.textContent = node.name;
+
+          const tierSpan = document.createElement("span");
+          tierSpan.className = "topo-meta topo-mono";
+          tierSpan.textContent = node.tier;
+
+          topRow.appendChild(nameSpan);
+          topRow.appendChild(tierSpan);
+
+          const subRow = document.createElement("div");
+          subRow.className = "topo-node-option-sub topo-mono";
+
+          const dot = document.createElement("span");
+          dot.className = "topo-dot";
+          const dotTone = node.has_open_drift
+            ? "drift"
+            : node.oper_status === "down"
+              ? "error"
+              : node.admin_state === "drained"
+                ? "muted"
+                : "ok";
+          dot.setAttribute("data-tone", dotTone);
+
+          const stateLabel = document.createElement("span");
+          stateLabel.textContent =
+            node.admin_state +
+            (node.oper_status ? " · oper:" + node.oper_status : "") +
+            (node.has_open_drift ? " · Drift" : "");
+
+          subRow.appendChild(dot);
+          subRow.appendChild(stateLabel);
+
+          li.appendChild(topRow);
+          li.appendChild(subRow);
+          frag.appendChild(li);
+        }
+
+        ariaNodeListEl.appendChild(frag);
+
+        if (activeIndex >= 0) {
+          ariaNodeListEl.setAttribute(
+            "aria-activedescendant",
+            "aria-node-opt-" + String(activeIndex)
+          );
+          if (focusSelectedOption) {
+            const targetOpt = document.getElementById(
+              "aria-node-opt-" + String(activeIndex)
+            );
+            if (targetOpt) {
+              targetOpt.focus();
+            }
+          }
+        } else {
+          ariaNodeListEl.removeAttribute("aria-activedescendant");
+        }
+      }
+
+      function drawRoundedRect(ctx, x, y, w, h, r) {
+        const radius = Math.max(0, Math.min(r, w / 2, h / 2));
+        ctx.beginPath();
+        ctx.moveTo(x + radius, y);
+        ctx.lineTo(x + w - radius, y);
+        ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+        ctx.lineTo(x + w, y + h - radius);
+        ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+        ctx.lineTo(x + radius, y + h);
+        ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+        ctx.lineTo(x, y + radius);
+        ctx.quadraticCurveTo(x, y, x + radius, y);
+        ctx.closePath();
+      }
+
+      function drawDirectedEdge(ctx, src, dst, isHighlighted, isUplink) {
+        let startX = src.x + src.w / 2;
+        let startY = src.y;
+        let endX = dst.x + dst.w / 2;
+        let endY = dst.y + dst.h;
+
+        if (dst.y > src.y + src.h / 2) {
+          startY = src.y + src.h;
+          endY = dst.y;
+        } else if (Math.abs(dst.y - src.y) <= src.h / 2) {
+          startY = src.y + src.h / 2;
+          endY = dst.y + dst.h / 2;
+          if (dst.x >= src.x) {
+            startX = src.x + src.w;
+            endX = dst.x;
+          } else {
+            startX = src.x;
+            endX = dst.x + dst.w;
+          }
+        }
+
+        const dy = endY - startY;
+        const cpOffset = Math.max(24, Math.abs(dy) * 0.45);
+        const cp1x = startX;
+        const cp1y = dy <= 0 ? startY - cpOffset : startY + cpOffset;
+        const cp2x = endX;
+        const cp2y = dy <= 0 ? endY + cpOffset : endY - cpOffset;
+
+        ctx.save();
+        ctx.strokeStyle = isHighlighted ? themePalette.accent : themePalette.borderDefault;
+        ctx.lineWidth = isHighlighted ? 1.75 : 1.15;
+        if (!isUplink) {
+          ctx.setLineDash([4, 4]);
+        }
+        ctx.beginPath();
+        ctx.moveTo(startX, startY);
+        ctx.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, endX, endY);
+        ctx.stroke();
+
+        const angle = Math.atan2(endY - cp2y, endX - cp2x);
+        const headLen = 8;
+        ctx.setLineDash([]);
+        ctx.fillStyle = isHighlighted ? themePalette.accent : themePalette.fgMuted;
+        ctx.beginPath();
+        ctx.moveTo(endX, endY);
+        ctx.lineTo(
+          endX - headLen * Math.cos(angle - Math.PI / 6),
+          endY - headLen * Math.sin(angle - Math.PI / 6)
+        );
+        ctx.lineTo(
+          endX - headLen * Math.cos(angle + Math.PI / 6),
+          endY - headLen * Math.sin(angle + Math.PI / 6)
+        );
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+
+      function drawNodeCard(ctx, node) {
+        const isSelected = node.entity_id === state.selectedNodeId;
+        const isHovered = node.entity_id === state.hoveredNodeId;
+
+        ctx.save();
+        drawRoundedRect(ctx, node.x, node.y, node.w, node.h, 6);
+        ctx.fillStyle = themePalette.bgSurface;
+        ctx.fill();
+        ctx.lineWidth = isSelected ? 2 : 1;
+        ctx.strokeStyle = isSelected || isHovered
+          ? themePalette.accent
+          : node.has_open_drift
+            ? themePalette.statusDrift
+            : themePalette.borderDefault;
+        if (node.admin_state === "drained" && !isSelected) {
+          ctx.setLineDash([4, 3]);
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        const dotX = node.x + 12;
+        const dotY = node.y + 18;
+        if (node.oper_status === "down") {
+          ctx.fillStyle = themePalette.statusError;
+          ctx.beginPath();
+          ctx.moveTo(dotX, dotY - 4);
+          ctx.lineTo(dotX + 4, dotY);
+          ctx.lineTo(dotX, dotY + 4);
+          ctx.lineTo(dotX - 4, dotY);
+          ctx.closePath();
+          ctx.fill();
+        } else {
+          ctx.fillStyle = node.has_open_drift
+            ? themePalette.statusDrift
+            : node.admin_state === "drained"
+              ? themePalette.fgMuted
+              : themePalette.statusOk;
+          ctx.beginPath();
+          ctx.arc(dotX, dotY, 3.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        ctx.fillStyle = themePalette.fgPrimary;
+        ctx.font = "600 12px " + themePalette.fontMono;
+        ctx.textBaseline = "middle";
+        const labelText =
+          node.name.length > 18 ? node.name.slice(0, 17) + "…" : node.name;
+        ctx.fillText(labelText, node.x + 22, dotY);
+
+        ctx.fillStyle = themePalette.fgMuted;
+        ctx.font = "11px " + themePalette.fontMono;
+        const metaLine =
+          node.tier.toUpperCase() +
+          " · " +
+          node.admin_state +
+          (node.has_open_drift ? " · Drift" : "");
+        ctx.fillText(metaLine, node.x + 12, node.y + 40);
+
+        const subLine = node.oper_status
+          ? "Observed: " + node.oper_status
+          : node.kind_id.replace("net.topology.", "").replace("net.dcim.", "");
+        ctx.fillText(subLine, node.x + 12, node.y + 55);
+        ctx.restore();
+      }
+
+      function renderScene(focusAriaOption) {
+        syncVisibleAriaListbox(Boolean(focusAriaOption));
+        updateChromeControls();
+
+        const ctx = safeGet2dContext();
+        if (!ctx || !canvasEl) {
+          return;
+        }
+
+        const vp = getViewportSize();
+        const dpr =
+          typeof window.devicePixelRatio === "number" && window.devicePixelRatio > 0
+            ? window.devicePixelRatio
+            : 1;
+        const targetW = Math.round(vp.width * dpr);
+        const targetH = Math.round(vp.height * dpr);
+        if (canvasEl.width !== targetW || canvasEl.height !== targetH) {
+          canvasEl.width = targetW;
+          canvasEl.height = targetH;
+        }
+
+        ctx.save();
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.fillStyle = themePalette.bgCanvas;
+        ctx.fillRect(0, 0, vp.width, vp.height);
+
+        ctx.translate(vp.width / 2 + state.camera.panX, vp.height / 2 + state.camera.panY);
+        ctx.scale(state.camera.zoom, state.camera.zoom);
+
+        for (let t = 0; t < TIER_ORDER.length; t += 1) {
+          const bandY = (t - 1.5) * (NODE_H + NODE_GAP_Y);
+          ctx.save();
+          ctx.strokeStyle = themePalette.borderDefault;
+          ctx.globalAlpha = 0.35;
+          ctx.setLineDash([3, 5]);
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(-900, bandY);
+          ctx.lineTo(900, bandY);
+          ctx.stroke();
+          ctx.globalAlpha = 0.75;
+          ctx.setLineDash([]);
+          ctx.fillStyle = themePalette.fgMuted;
+          ctx.font = "600 10px " + themePalette.fontMono;
+          ctx.fillText("TIER · " + TIER_ORDER[t].toUpperCase(), -880, bandY - NODE_H / 2 - 8);
+          ctx.restore();
+        }
+
+        for (let i = 0; i < state.edges.length; i += 1) {
+          const edge = state.edges[i];
+          const src = state.nodesById.get(edge.from_id);
+          const dst = state.nodesById.get(edge.to_id);
+          if (!src || !dst) {
+            continue;
+          }
+          const highlighted =
+            edge.from_id === state.selectedNodeId ||
+            edge.to_id === state.selectedNodeId ||
+            edge.from_id === state.hoveredNodeId ||
+            edge.to_id === state.hoveredNodeId;
+          drawDirectedEdge(ctx, src, dst, highlighted, edge.isUplink);
+        }
+
+        const visibleToDraw = state.visibleNodes;
+        for (let i = 0; i < visibleToDraw.length; i += 1) {
+          drawNodeCard(ctx, visibleToDraw[i]);
+        }
+
+        ctx.restore();
+      }
+
+      function selectNode(entityId, options) {
+        const opts = options || {};
+        const node = entityId ? state.nodesById.get(entityId) || null : null;
+        state.selectedNodeId = node ? node.entity_id : null;
+        renderScene(Boolean(opts.focusAria));
+
+        if (node && opts.notifyHost !== false && state.hostPort) {
+          sendRpc("ui/update-model-context", {
+            view: "topology-canvas",
+            selected_endpoint_id: node.entity_id,
+            name: node.name,
+            tier: node.tier,
+            admin_state: node.admin_state,
+            has_open_drift: Boolean(node.has_open_drift)
+          }).catch(function () {
+            // Model context updates are advisory; keep local selection active.
+          });
+        }
+      }
+
+      function zoomAroundPoint(factor, screenX, screenY) {
+        const before = screenToWorld(screenX, screenY);
+        const nextZoom = Math.max(
+          MIN_ZOOM,
+          Math.min(MAX_ZOOM, Number((state.camera.zoom * factor).toFixed(3)))
+        );
+        const vp = getViewportSize();
+        state.camera.zoom = nextZoom;
+        state.camera.panX = Math.round(screenX - vp.width / 2 - before.x * nextZoom);
+        state.camera.panY = Math.round(screenY - vp.height / 2 - before.y * nextZoom);
+        updateZoomReadout();
+        renderScene(false);
+      }
+
+      function sanitizeAstValue(val) {
+        const raw = val === undefined || val === null ? "" : String(val);
+        const cleaned = raw.replace(/[<>]/g, "").trim();
+        return cleaned.length > 0 ? cleaned.slice(0, 512) : "none";
+      }
+
+      async function handleInspectSelectedNode() {
+        const node = getSelectedNode();
+        if (!node || !state.hostPort || state.modalInFlight) {
+          return;
+        }
+        state.modalInFlight = true;
+        updateChromeControls();
+        try {
+          await sendRpc("ui.openHostModal", {
+            title: ("Endpoint " + sanitizeAstValue(node.name)).slice(0, 120),
+            confirm_label: "Close",
+            body: {
+              kind: "kv_list",
+              label: "Topology Endpoint Details",
+              children: [
+                {
+                  kind: "kv_item",
+                  label: "Entity ID",
+                  value: sanitizeAstValue(node.entity_id),
+                  mono: true
+                },
+                {
+                  kind: "kv_item",
+                  label: "Schema Kind",
+                  value: sanitizeAstValue(node.kind_id),
+                  mono: true
+                },
+                {
+                  kind: "kv_item",
+                  label: "Name",
+                  value: sanitizeAstValue(node.name),
+                  mono: true
+                },
+                {
+                  kind: "kv_item",
+                  label: "Tier",
+                  value: sanitizeAstValue(node.tier)
+                },
+                {
+                  kind: "kv_item",
+                  label: "Admin State (Intended)",
+                  value: sanitizeAstValue(node.admin_state)
+                },
+                {
+                  kind: "kv_item",
+                  label: "Oper Status (Observed)",
+                  value: sanitizeAstValue(node.oper_status || "unknown")
+                },
+                {
+                  kind: "kv_item",
+                  label: "LLDP Remote Hint",
+                  value: sanitizeAstValue(node.lldp_remote_hint || "none"),
+                  mono: true
+                },
+                {
+                  kind: "kv_item",
+                  label: "Drift State",
+                  value: node.has_open_drift ? "Drift" : "In sync"
+                }
+              ]
+            }
+          });
+        } catch (err) {
+          setStatus(
+            "error",
+            err instanceof Error ? err.message : "MODAL_FAILED: Unable to open host modal."
+          );
+        } finally {
+          state.modalInFlight = false;
+          updateChromeControls();
+        }
+      }
+
+      async function handleProposeDrainToggle() {
+        const node = getSelectedNode();
+        if (
+          !node ||
+          node.kind_id !== "net.topology.Endpoint" ||
+          !state.branch ||
+          state.branch.branch_id <= 0 ||
+          state.proposalInFlight
+        ) {
+          return;
+        }
+
+        const nextState = node.admin_state === "drained" ? "active" : "drained";
+        const keyRaw =
+          "topo-admin-" +
+          String(state.branch.branch_id) +
+          "-" +
+          String(state.contextEpoch) +
+          "-" +
+          node.entity_id +
+          "-" +
+          nextState +
+          "-" +
+          String(++state.proposalSeq);
+        const idempotencyKey = keyRaw.slice(0, 120);
+        const rationale =
+          nextState === "drained"
+            ? "Drain endpoint " + node.name + " on Branch " + state.branch.branch_name + "."
+            : "Activate endpoint " + node.name + " on Branch " + state.branch.branch_name + ".";
+
+        state.proposalInFlight = true;
+        updateChromeControls();
+        setStatus("drift", "Awaiting operator confirmation for " + node.name + " -> " + nextState + ".");
+
+        try {
+          await sendRpc("workbench/proposeDiff", {
+            expected_context_epoch: state.contextEpoch,
+            expected_branch_id: state.branch.branch_id,
+            idempotency_key: idempotencyKey,
+            rationale: rationale,
+            ops: [
+              {
+                op: "update",
+                kind_id: "net.topology.Endpoint",
+                entity_id: node.entity_id,
+                plane: "intended",
+                fields: {
+                  admin_state: nextState
+                }
+              }
+            ]
+          });
+          node.admin_state = nextState;
+          if (isPlainObject(node.intended)) {
+            node.intended.admin_state = nextState;
+          }
+          setStatus("ok", "Committed admin_state=" + nextState + " on " + node.name + ".");
+          renderScene(false);
+          void loadTopologyGraph();
+        } catch (err) {
+          setStatus(
+            "error",
+            err instanceof Error
+              ? err.message
+              : "PROPOSAL_REJECTED: Mutation proposal did not commit."
+          );
+        } finally {
+          state.proposalInFlight = false;
+          updateChromeControls();
+        }
+      }
+
+      async function loadTopologyGraph() {
+        if (!state.hostPort) {
+          return;
+        }
+        if (state.loadingGraph) {
+          state.reloadQueued = true;
+          return;
+        }
+        state.loadingGraph = true;
+
+        try {
+          let nodes = [];
+          let edges = [];
+          let truncated = false;
+          let usedSubgraph = false;
+
+          const target = state.targetEntity;
+          const rootId =
+            target && typeof target.entity_id === "string"
+              ? target.entity_id.trim()
+              : "";
+          const rootKind =
+            target && typeof target.schema_kind === "string" && target.schema_kind.trim().length > 0
+              ? target.schema_kind.trim()
+              : "net.topology.Endpoint";
+
+          if (rootId.length > 0) {
+            try {
+              const subRes = await sendRpc("data.querySubgraph", {
+                root_id: rootId,
+                root_kind: rootKind,
+                max_hops: 3,
+                max_nodes: 500,
+                encoding: "json-v1",
+                plane: "intended"
+              });
+              if (isPlainObject(subRes) && Array.isArray(subRes.nodes)) {
+                nodes = subRes.nodes;
+                edges = Array.isArray(subRes.edges) ? subRes.edges : [];
+                truncated = Boolean(subRes.truncated);
+                usedSubgraph = nodes.length > 0;
+              }
+            } catch (_subErr) {
+              usedSubgraph = false;
+            }
+          }
+
+          if (!usedSubgraph) {
+            const listRes = await sendRpc("workbench/queryState", {
+              resource: "entities",
+              kind: "net.topology.Endpoint",
+              limit: 200
+            });
+            if (isPlainObject(listRes)) {
+              if (Array.isArray(listRes.items)) {
+                nodes = listRes.items;
+              } else if (Array.isArray(listRes.nodes)) {
+                nodes = listRes.nodes;
+              }
+              if (Array.isArray(listRes.edges)) {
+                edges = listRes.edges;
+              } else if (Array.isArray(listRes.relations)) {
+                edges = listRes.relations;
+              }
+              truncated = Boolean(listRes.truncated || listRes.next_cursor);
+            }
+          }
+
+          state.truncated = truncated;
+          buildDeterministicLayout(nodes, edges);
+
+          if (!state.cameraInitialized) {
+            fitCameraToGraph();
+          }
+
+          if (state.selectedNodeId && state.nodesById.has(state.selectedNodeId)) {
+            renderScene(false);
+          } else if (rootId && state.nodesById.has(rootId)) {
+            selectNode(rootId, { focusAria: false, notifyHost: true });
+          } else {
+            state.selectedNodeId = null;
+            renderScene(false);
+          }
+
+          if (state.nodes.length === 0) {
+            const snapId =
+              state.branch && state.branch.snapshot_id
+                ? state.branch.snapshot_id
+                : "current snapshot";
+            setStatus(
+              "muted",
+              "No net.topology.Endpoint Entities exist on " + snapId + ". Open a Branch to add one."
+            );
+          } else if (state.truncated) {
+            setStatus(
+              "drift",
+              "Showing " + String(state.nodes.length) + " topology nodes (subgraph cap). Zoom or inspect target Endpoint."
+            );
+          } else {
+            const driftCount = state.nodes.filter(function (n) {
+              return n.has_open_drift;
+            }).length;
+            setStatus(
+              driftCount > 0 ? "drift" : "ok",
+              driftCount > 0
+                ? "Loaded " + String(state.nodes.length) + " nodes with " + String(driftCount) + " open Drift records."
+                : "In sync: " + String(state.nodes.length) + " nodes and " + String(state.edges.length) + " directed edges."
+            );
+          }
+        } catch (err) {
+          setStatus(
+            "error",
+            err instanceof Error
+              ? err.message
+              : "QUERY_FAILED: Unable to load topology subgraph."
+          );
+        } finally {
+          state.loadingGraph = false;
+          if (state.reloadQueued) {
+            state.reloadQueued = false;
+            void loadTopologyGraph();
+          }
+        }
+      }
+
+      function handlePortMessage(event) {
+        const msg = event.data;
+        if (!isPlainObject(msg)) {
+          return;
+        }
+
+        if (
+          msg.id !== undefined &&
+          !("method" in msg) &&
+          ("result" in msg || "error" in msg)
+        ) {
+          const pending = state.pendingRpc.get(String(msg.id));
+          if (pending) {
+            state.pendingRpc.delete(String(msg.id));
+            if (msg.error !== undefined && msg.error !== null) {
+              const errMsg =
+                isPlainObject(msg.error) && typeof msg.error.message === "string"
+                  ? msg.error.message
+                  : "RPC_ERROR: Host rejected request.";
+              pending.reject(new Error(errMsg));
+            } else {
+              pending.resolve(msg.result);
+            }
+          }
+          return;
+        }
+
+        const method = typeof msg.method === "string" ? msg.method : "";
+        const params = isPlainObject(msg.params) ? msg.params : {};
+
+        if (method === "theme.sync") {
+          refreshThemeCache(params);
+          return;
+        }
+
+        if (method === "events.notify") {
+          const topic = typeof params.topic === "string" ? params.topic : "";
+          const data = isPlainObject(params.data) ? params.data : params;
+          if (topic === "context.themeChanged") {
+            refreshThemeCache(data);
+          } else if (
+            topic === "context.branchChanged" ||
+            topic === "data.snapshotAdvanced"
+          ) {
+            applyHostContext(data);
+            void loadTopologyGraph();
+          }
+          return;
+        }
+
+        if (msg.id !== undefined && state.hostPort) {
+          state.hostPort.postMessage({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: { ok: true }
+          });
+        }
+      }
+
+      async function bootstrapMcpApp() {
+        try {
+          const initResult = await sendRpc("ui/initialize", {
+            protocolVersion: "2026-01-26",
+            profile: "mcp-app",
+            mimeType: "text/html;profile=mcp-app",
+            appInfo: {
+              name: "topology-canvas-lens",
+              version: "1.0.0"
+            }
+          });
+          applyHostContext(initResult);
+          refreshThemeCache(initResult);
+
+          await sendRpc("events.subscribe", {
+            topics: [
+              "context.branchChanged",
+              "context.themeChanged",
+              "data.snapshotAdvanced"
+            ]
+          });
+
+          await loadTopologyGraph();
+        } catch (err) {
+          setStatus(
+            "error",
+            err instanceof Error
+              ? err.message
+              : "INIT_FAILED: MCP Apps initialization failed."
+          );
+        }
+      }
+
+      window.addEventListener("message", function (event) {
+        const data = event.data;
+        if (
+          state.handshakeDone ||
+          !isPlainObject(data) ||
+          data.type !== "marrow:init" ||
+          data.nonce !== nonce ||
+          !event.ports ||
+          !event.ports[0]
+        ) {
+          return;
+        }
+        state.handshakeDone = true;
+        state.hostPort = event.ports[0];
+        if (typeof state.hostPort.addEventListener === "function") {
+          state.hostPort.addEventListener("message", handlePortMessage);
+          if (typeof state.hostPort.start === "function") {
+            state.hostPort.start();
+          }
+        } else {
+          state.hostPort.onmessage = handlePortMessage;
+          if (typeof state.hostPort.start === "function") {
+            state.hostPort.start();
+          }
+        }
+
+        if (isPlainObject(data.context)) {
+          applyHostContext(data.context);
+          if (
+            data.context.color_scheme === "light" ||
+            data.context.color_scheme === "dark"
+          ) {
+            document.documentElement.dataset.theme = data.context.color_scheme;
+          }
+          if (
+            data.context.density === "default" ||
+            data.context.density === "compact"
+          ) {
+            document.documentElement.dataset.density = data.context.density;
+          }
+        }
+        setStatus("ok", "Connected to Host Shell. Initializing MCP Apps protocol.");
+        void bootstrapMcpApp();
+      });
+
+      function pointerCoordsOnCanvas(event) {
+        const rect = canvasEl.getBoundingClientRect();
+        return {
+          x: event.clientX - rect.left,
+          y: event.clientY - rect.top
+        };
+      }
+
+      if (canvasEl) {
+        canvasEl.addEventListener("pointerdown", function (event) {
+          if (event.button !== undefined && event.button !== 0) {
+            return;
+          }
+          state.suppressNextClick = false;
+          const pt = pointerCoordsOnCanvas(event);
+          state.drag.active = true;
+          state.drag.pointerId = event.pointerId;
+          state.drag.startX = pt.x;
+          state.drag.startY = pt.y;
+          state.drag.originPanX = state.camera.panX;
+          state.drag.originPanY = state.camera.panY;
+          state.drag.moved = false;
+          if (typeof canvasEl.setPointerCapture === "function" && event.pointerId !== undefined) {
+            try {
+              canvasEl.setPointerCapture(event.pointerId);
+            } catch (_err) {
+              // Ignore synthetic pointer capture errors in headless environments.
+            }
+          }
+        });
+
+        canvasEl.addEventListener("pointermove", function (event) {
+          const pt = pointerCoordsOnCanvas(event);
+          if (state.drag.active) {
+            const dx = pt.x - state.drag.startX;
+            const dy = pt.y - state.drag.startY;
+            if (Math.abs(dx) > 3 || Math.abs(dy) > 3) {
+              state.drag.moved = true;
+            }
+            state.camera.panX = Math.round(state.drag.originPanX + dx);
+            state.camera.panY = Math.round(state.drag.originPanY + dy);
+            renderScene(false);
+            return;
+          }
+          const world = screenToWorld(pt.x, pt.y);
+          const hit = spatialIndex.hitTest(world.x, world.y);
+          const nextHover = hit ? hit.entity_id : null;
+          if (nextHover !== state.hoveredNodeId) {
+            state.hoveredNodeId = nextHover;
+            canvasEl.style.cursor = hit ? "pointer" : "grab";
+            renderScene(false);
+          }
+        });
+
+        canvasEl.addEventListener("pointerup", function (event) {
+          if (!state.drag.active) {
+            return;
+          }
+          const pt = pointerCoordsOnCanvas(event);
+          const wasDrag = state.drag.moved;
+          state.drag.active = false;
+          state.drag.pointerId = null;
+          if (!wasDrag) {
+            const world = screenToWorld(pt.x, pt.y);
+            const hit = spatialIndex.hitTest(world.x, world.y);
+            selectNode(hit ? hit.entity_id : null, {
+              focusAria: false,
+              notifyHost: Boolean(hit)
+            });
+            state.suppressNextClick = true;
+          } else {
+            state.suppressNextClick = true;
+          }
+        });
+
+        canvasEl.addEventListener("pointercancel", function () {
+          state.drag.active = false;
+          state.drag.pointerId = null;
+        });
+
+        canvasEl.addEventListener("click", function (event) {
+          if (state.suppressNextClick) {
+            state.suppressNextClick = false;
+            return;
+          }
+          const pt = pointerCoordsOnCanvas(event);
+          const world = screenToWorld(pt.x, pt.y);
+          const hit = spatialIndex.hitTest(world.x, world.y);
+          selectNode(hit ? hit.entity_id : null, {
+            focusAria: false,
+            notifyHost: Boolean(hit)
+          });
+        });
+
+        canvasEl.addEventListener(
+          "wheel",
+          function (event) {
+            event.preventDefault();
+            const pt = pointerCoordsOnCanvas(event);
+            const factor = event.deltaY < 0 ? 1.15 : 1 / 1.15;
+            zoomAroundPoint(factor, pt.x, pt.y);
+          },
+          { passive: false }
+        );
+      }
+
+      function stepRovingSelection(delta) {
+        const list = state.visibleNodes;
+        if (list.length === 0) {
+          return;
+        }
+        const curIdx = list.findIndex(function (n) {
+          return n.entity_id === state.selectedNodeId;
+        });
+        let nextIdx = 0;
+        if (curIdx === -1) {
+          nextIdx = delta >= 0 ? 0 : list.length - 1;
+        } else {
+          nextIdx = (curIdx + delta + list.length) % list.length;
+        }
+        const target = list[nextIdx];
+        if (target) {
+          selectNode(target.entity_id, { focusAria: true, notifyHost: true });
+        }
+      }
+
+      if (ariaNodeListEl) {
+        ariaNodeListEl.addEventListener("click", function (event) {
+          const targetEl =
+            event.target instanceof Element
+              ? event.target.closest("[data-entity-id]")
+              : null;
+          if (!targetEl) {
+            return;
+          }
+          const entityId = targetEl.getAttribute("data-entity-id");
+          if (entityId) {
+            selectNode(entityId, { focusAria: true, notifyHost: true });
+          }
+        });
+
+        ariaNodeListEl.addEventListener("keydown", function (event) {
+          if (event.key === "ArrowDown") {
+            event.preventDefault();
+            stepRovingSelection(1);
+          } else if (event.key === "ArrowUp") {
+            event.preventDefault();
+            stepRovingSelection(-1);
+          } else if (event.key === "Home") {
+            event.preventDefault();
+            if (state.visibleNodes.length > 0) {
+              selectNode(state.visibleNodes[0].entity_id, {
+                focusAria: true,
+                notifyHost: true
+              });
+            }
+          } else if (event.key === "End") {
+            event.preventDefault();
+            if (state.visibleNodes.length > 0) {
+              const last = state.visibleNodes[state.visibleNodes.length - 1];
+              selectNode(last.entity_id, {
+                focusAria: true,
+                notifyHost: true
+              });
+            }
+          }
+        });
+      }
+
+      if (btnZoomIn) {
+        btnZoomIn.addEventListener("click", function () {
+          const vp = getViewportSize();
+          zoomAroundPoint(1.2, vp.width / 2, vp.height / 2);
+        });
+      }
+
+      if (btnZoomOut) {
+        btnZoomOut.addEventListener("click", function () {
+          const vp = getViewportSize();
+          zoomAroundPoint(1 / 1.2, vp.width / 2, vp.height / 2);
+        });
+      }
+
+      if (btnResetView) {
+        btnResetView.addEventListener("click", function () {
+          fitCameraToGraph();
+          renderScene(false);
+        });
+      }
+
+      if (btnInspectNode) {
+        btnInspectNode.addEventListener("click", function () {
+          void handleInspectSelectedNode();
+        });
+      }
+
+      if (btnProposeDrain) {
+        btnProposeDrain.addEventListener("click", function () {
+          void handleProposeDrainToggle();
+        });
+      }
+
+      function resolveForwardedShortcut(event) {
+        if (
+          event.key === "F6" &&
+          !event.metaKey &&
+          !event.ctrlKey &&
+          !event.altKey
+        ) {
+          return event.shiftKey ? "Shift+F6" : "F6";
+        }
+        if (
+          event.key === "Escape" &&
+          !event.metaKey &&
+          !event.ctrlKey &&
+          !event.altKey &&
+          !event.shiftKey
+        ) {
+          return "Escape";
+        }
+        if ((event.metaKey || event.ctrlKey) && !event.altKey) {
+          const lower = event.key.toLowerCase();
+          if (!event.shiftKey && lower === "k") {
+            return "Mod+K";
+          }
+          if (!event.shiftKey && lower === "p") {
+            return "Mod+P";
+          }
+          if (event.shiftKey && lower === "d") {
+            return "Mod+Shift+D";
+          }
+        }
+        return null;
+      }
+
+      window.addEventListener("keydown", function (event) {
+        const shortcut = resolveForwardedShortcut(event);
+        if (shortcut && state.hostPort) {
+          event.preventDefault();
+          sendRpc("ui/forwardShortcut", { shortcut: shortcut }).catch(function () {
+            // Ignore shortcut forwarding rejections if host focus shifted.
+          });
+          return;
+        }
+        if (event.target === canvasEl) {
+          if (event.key === "ArrowDown") {
+            event.preventDefault();
+            stepRovingSelection(1);
+          } else if (event.key === "ArrowUp") {
+            event.preventDefault();
+            stepRovingSelection(-1);
+          }
+        }
+      });
+
+      window.addEventListener("resize", function () {
+        renderScene(false);
+      });
+
+      window.parent.postMessage({ type: "marrow:ready", nonce: nonce }, "*");
+    })();
+  </script>
+</body>
+</html>
