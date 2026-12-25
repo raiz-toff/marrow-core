@@ -46,6 +46,8 @@ func (s *Server) formatProvenanceDTO(rec kernel.ProvenanceRecord, cap auth.Capab
 		op = "revert"
 	} else if strings.HasPrefix(rec.CausalRequestID, "upgrade:") {
 		op = "schema_upgrade"
+	} else if rec.DiffSummary["op"] == "ownership.cutover" {
+		op = "ownership.cutover"
 	} else if rec.DiffSummary["source_branch_id"] != nil {
 		op = "merge"
 	}
@@ -90,7 +92,7 @@ func (s *Server) evalDiffOwnership(w http.ResponseWriter, ctx context.Context, c
 	if !s.ok(w, err, "Branch diff failed.") {
 		return false
 	}
-	_, stop := s.evalOwnership(w, ctx, cap, "strict_atomic", mapSlice(diff.Mutations, func(m kernel.EntityMutation) kernel.EntityMutation {
+	_, stop := s.evalOwnership(w, ctx, cap, kernel.BranchRecord{BranchID: srcID, LastSnapshotSeq: diff.SourceSnapshotSeq}, "strict_atomic", mapSlice(diff.Mutations, func(m kernel.EntityMutation) kernel.EntityMutation {
 		m.NamespaceID = cmpOr(strings.TrimSpace(m.NamespaceID), defaultNamespaceID)
 		return m
 	}))
@@ -313,7 +315,7 @@ func (s *Server) handleRevertProvenance(w http.ResponseWriter, r *http.Request) 
 				synth = append(synth, kernel.EntityMutation{Op: op, NamespaceID: defaultNamespaceID, KindID: scalarString(cm["kind_id"]), EntityID: scalarString(cm["entity_id"]), Plane: "intended", Fields: fs})
 			}
 		}
-		if _, stop := s.evalOwnership(w, r.Context(), cap, "strict_atomic", synth); stop {
+		if _, stop := s.evalOwnership(w, r.Context(), cap, kernel.BranchRecord{BranchID: 0}, "strict_atomic", synth); stop {
 			return
 		}
 	}

@@ -156,13 +156,15 @@ func evaluateFields(
 	kindRules map[string]FieldRule,
 	managedOwners map[string]string,
 ) (*kernel.EntityMutation, []RejectedField) {
-	if len(ent.Fields) == 0 {
-		if owner := managedOwners[ent.EntityID+":"+ent.Plane+":*"]; owner != "" && owner != cap.PrincipalID {
-			return nil, []RejectedField{rejectField(ent, "*", owner, ownerMessage(owner, "*"), "Request an ownership handoff to edit.")}
+	if ent.Op == "delete" || len(ent.Fields) == 0 {
+		if rejs := checkEntityManagedOwners(cap, ent, managedOwners); len(rejs) > 0 {
+			return nil, rejs
 		}
-		cloned := ent
-		cloned.Slots = slices.Clone(ent.Slots)
-		return &cloned, nil
+		if len(ent.Fields) == 0 {
+			cloned := ent
+			cloned.Slots = slices.Clone(ent.Slots)
+			return &cloned, nil
+		}
 	}
 
 	names := make([]string, 0, len(ent.Fields))
@@ -190,10 +192,8 @@ func evaluateFields(
 				fmt.Sprintf("Write %s on the %s plane instead of %s.", field, rule.Plane, ent.Plane)))
 			continue
 		}
-		if owner := managedOwners[ent.EntityID+":"+ent.Plane+":"+field]; owner != "" && owner != cap.PrincipalID {
-			rejected = append(rejected, rejectField(ent, field, owner,
-				ownerMessage(owner, field),
-				"Request an ownership handoff to edit."))
+		if rej, denied := checkManagedOwner(cap, ent, field, managedOwners[ent.EntityID+":"+ent.Plane+":"+field]); denied {
+			rejected = append(rejected, rej)
 			continue
 		}
 		kept[field] = ent.Fields[field]
@@ -205,6 +205,61 @@ func evaluateFields(
 	cloned.Fields = kept
 	cloned.Slots = slices.Clone(ent.Slots)
 	return &cloned, rejected
+}
+
+func checkEntityManagedOwners(
+	cap auth.Capability,
+	ent kernel.EntityMutation,
+	managedOwners map[string]string,
+) []RejectedField {
+	if len(managedOwners) == 0 {
+		return nil
+	}
+	prefix := ent.EntityID + ":" + ent.Plane + ":"
+	var keys []string
+	for k := range managedOwners {
+		if strings.HasPrefix(k, prefix) {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	var rejected []RejectedField
+	for _, k := range keys {
+		field := strings.TrimPrefix(k, prefix)
+		if field == "" {
+			field = "*"
+		}
+		if rej, denied := checkManagedOwner(cap, ent, field, managedOwners[k]); denied {
+			rejected = append(rejected, rej)
+		}
+	}
+	return rejected
+}
+
+func checkManagedOwner(cap auth.Capability, ent kernel.EntityMutation, field, owner string) (RejectedField, bool) {
+	if owner == "" {
+		return RejectedField{}, false
+	}
+	if owner == kernel.MarrowLocalOwnerSentinel {
+		if cap.PrincipalType == "reconciler" {
+			msg := fmt.Sprintf(
+				"Field %s.%s has been cut over to local Marrow authority (%s); external reconciler %s cannot overwrite it.",
+				ent.KindID, field, kernel.MarrowLocalOwnerSentinel, cap.PrincipalID,
+			)
+			return rejectField(
+				ent,
+				field,
+				kernel.MarrowLocalOwnerSentinel,
+				msg,
+				"Stop syncing cut-over Intended fields from the external reconciler.",
+			), true
+		}
+		return RejectedField{}, false
+	}
+	if owner != cap.PrincipalID {
+		return rejectField(ent, field, owner, ownerMessage(owner, field), "Request an ownership handoff to edit."), true
+	}
+	return RejectedField{}, false
 }
 
 func scopeMatchesKind(s auth.SchemaScope, kindID string) bool {

@@ -139,6 +139,7 @@ func NewServer(cfg Config) (*Server, error) {
 		"POST /v1/provenance/{id}/revert": s.handleRevertProvenance,
 		"POST /v1/pools/allocate":         s.handleAllocatePool, "DELETE /v1/branches/{id}/leases/{lease_id}": s.handleReleaseLease,
 		"GET /v1/provenance/{id}": s.handleGetProvenance, "POST /v1/ingest": s.handleIngest,
+		"POST /v1/ownership/cutover": s.handleOwnershipCutover,
 	} {
 		s.mux.HandleFunc(p, fn)
 	}

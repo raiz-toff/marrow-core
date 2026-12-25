@@ -67,6 +67,7 @@ type KernelStore interface {
 	ListBranchProvenance(ctx context.Context, branchID int64, limit int) ([]ProvenanceRecord, error)
 	IsPrincipalRevoked(ctx context.Context, principalID string, issuedAt time.Time) (bool, error)
 	LoadManagedOwners(ctx context.Context, kindID string, entityIDs []string) (map[string]string, error)
+	CutoverManagedFields(ctx context.Context, req OwnershipCutoverRequest) (OwnershipCutoverResult, error)
 	CreateProposal(ctx context.Context, spec ProposalRecord) (ProposalRecord, error)
 	GetProposal(ctx context.Context, proposalID string) (ProposalRecord, bool, error)
 	GetBranchProposal(ctx context.Context, branchID int64) (ProposalRecord, bool, error)

@@ -70,7 +70,7 @@ type (
 	}
 )
 
-var storeErrStatus = map[string]int{"DIRECT_MAIN_WRITE_FORBIDDEN": 403, "NAMESPACE_FORBIDDEN": 403, "PLANE_FORBIDDEN": 403, "BRANCH_FORBIDDEN": 403, "OPERATION_FORBIDDEN": 403, "SCOPE_FORBIDDEN": 403, "FIELD_OWNER_VIOLATION": 403, "PRINCIPAL_REVOKED": 401, "BRANCH_NOT_OPEN": 409, "SHADOW_ENTITY_CONFLICT": 409, "POOL_EXHAUSTED": 409, "REVERT_CONFLICT": 409, "MERGE_CONFLICT": 409, "STALE_SNAPSHOT": 409, "SCHEMA_INCOMPATIBLE": 409, "EXTERNAL_CHECK_BLOCKED": 409, "LEASE_PREEMPTED": 409, "DUPLICATE_FAILED_STATE": 409, "RETRY_LIMIT_EXCEEDED": 409, "DRY_RUN_BUSY": 503, "CURSOR_INVALID": 400, "CURSOR_EXPIRED": 400, "INVALID_REQUEST": 400}
+var storeErrStatus = map[string]int{"DIRECT_MAIN_WRITE_FORBIDDEN": 403, "NAMESPACE_FORBIDDEN": 403, "PLANE_FORBIDDEN": 403, "BRANCH_FORBIDDEN": 403, "OPERATION_FORBIDDEN": 403, "SCOPE_FORBIDDEN": 403, "FIELD_OWNER_VIOLATION": 403, "PRINCIPAL_REVOKED": 401, "BRANCH_NOT_OPEN": 409, "SHADOW_ENTITY_CONFLICT": 409, "POOL_EXHAUSTED": 409, "REVERT_CONFLICT": 409, "MERGE_CONFLICT": 409, "STALE_SNAPSHOT": 409, "IDEMPOTENCY_KEY_REUSED": 409, "SCHEMA_INCOMPATIBLE": 409, "EXTERNAL_CHECK_BLOCKED": 409, "LEASE_PREEMPTED": 409, "DUPLICATE_FAILED_STATE": 409, "RETRY_LIMIT_EXCEEDED": 409, "DRY_RUN_BUSY": 503, "CURSOR_INVALID": 400, "CURSOR_EXPIRED": 400, "INVALID_REQUEST": 400}
 
 func mapSlice[A, B any](in []A, fn func(A) B) []B {
 	out := make([]B, len(in))
@@ -239,7 +239,17 @@ func (s *Server) handleListEntities(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if page, err := s.store.QueryOverlay(r.Context(), kernel.OverlayQuery{BranchID: id, SnapshotSeq: snapPtr, NamespaceID: nsID, KindID: kind, IncludeIntended: incInt, IncludeObserved: incObs, EqualsFilters: eqFilters, AllowBoundedScan: len(eqFilters) > 0, Limit: int(limit), MaxScanRows: int(maxScan), Cursor: q.Get("cursor"), CursorKeys: s.cursorKeys, Now: s.now()}); s.ok(w, err, "Query entities failed.") {
-		s.writeJSON(w, 200, map[string]any{"snapshot_id": page.SnapshotID, "items": mapSlice(page.Items, func(ev kernel.EntityView) entityDTO { return filterEntityDTO(ev, cap, s.secretFields) }), "next_cursor": page.NextCursor, "truncated": page.Truncated, "scanned_rows": page.ScannedRows})
+		var owners map[string]string
+		if len(page.Items) > 0 && cap.AllowsPlane("intended") {
+			pageIDs := mapSlice(page.Items, func(ev kernel.EntityView) string { return ev.EntityID })
+			owners, _ = s.store.LoadManagedOwners(r.Context(), kind, pageIDs)
+		}
+		items := mapSlice(page.Items, func(ev kernel.EntityView) entityDTO {
+			dto := filterEntityDTO(ev, cap, s.secretFields)
+			dto.ManagedFields = projectIntendedManagedFields(owners, ev.EntityID, kind, cap, s.overlay)
+			return dto
+		})
+		s.writeJSON(w, 200, map[string]any{"snapshot_id": page.SnapshotID, "items": items, "next_cursor": page.NextCursor, "truncated": page.Truncated, "scanned_rows": page.ScannedRows})
 	}
 }
 func (s *Server) handleGetEntity(w http.ResponseWriter, r *http.Request) {
@@ -272,16 +282,55 @@ func (s *Server) handleGetEntity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dto := filterEntityDTO(ev, cap, s.secretFields)
-	if owners, oErr := s.store.LoadManagedOwners(r.Context(), kind, []string{eid}); oErr == nil && len(owners) > 0 {
-		maps.DeleteFunc(owners, func(k, _ string) bool {
-			p := strings.SplitN(k, ":", 3)
-			return len(p) == 3 && (!cap.AllowsPlane(p[1]) || (p[2] != "*" && !fieldAllowedByReadScope(cap, kind, p[2])))
-		})
-		if len(owners) > 0 {
-			dto.ManagedFields = owners
+	if cap.AllowsPlane("intended") {
+		if owners, oErr := s.store.LoadManagedOwners(r.Context(), kind, []string{eid}); oErr == nil && len(owners) > 0 {
+			dto.ManagedFields = projectIntendedManagedFields(owners, eid, kind, cap, s.overlay)
 		}
 	}
 	s.writeJSON(w, 200, dto)
+}
+
+func projectIntendedManagedFields(owners map[string]string, entityID, kind string, cap auth.Capability, ov *Overlay) map[string]string {
+	if len(owners) == 0 || !cap.AllowsPlane("intended") {
+		return nil
+	}
+	var out map[string]string
+	setField := func(f, owner string) {
+		if out == nil {
+			out = map[string]string{}
+		}
+		out[f] = redactLogString(owner)
+	}
+	for k, owner := range owners {
+		p := strings.SplitN(k, ":", 3)
+		if len(p) != 3 || !strings.EqualFold(p[0], entityID) || p[1] != "intended" || p[2] != "*" {
+			continue
+		}
+		expanded := false
+		if ov != nil {
+			for _, kd := range ov.kinds {
+				if kd.KindID == kind {
+					expanded = true
+					for _, fd := range kd.Fields {
+						if (fd.Plane == "" || fd.Plane == "intended" || fd.Plane == "paired") && fieldAllowedByReadScope(cap, kind, fd.Name) {
+							setField(fd.Name, owner)
+						}
+					}
+					break
+				}
+			}
+		}
+		if !expanded {
+			setField("*", owner)
+		}
+	}
+	for k, owner := range owners {
+		p := strings.SplitN(k, ":", 3)
+		if len(p) == 3 && strings.EqualFold(p[0], entityID) && p[1] == "intended" && p[2] != "*" && fieldAllowedByReadScope(cap, kind, p[2]) {
+			setField(p[2], owner)
+		}
+	}
+	return out
 }
 func (s *Server) handleNeighborhood(w http.ResponseWriter, r *http.Request) {
 	id, cap, ok := s.branchCtx(w, r)
@@ -392,7 +441,8 @@ func (s *Server) handleAdoptDrift(w http.ResponseWriter, r *http.Request) {
 	if !s.mustAllowPlane(w, cap, "intended") {
 		return
 	}
-	if _, ok := s.mustAllowBranch(w, r.Context(), cap, srcID); !ok {
+	srcBranch, ok := s.mustAllowBranch(w, r.Context(), cap, srcID)
+	if !ok {
 		return
 	}
 	var targetBranch kernel.BranchRecord
@@ -464,7 +514,11 @@ func (s *Server) handleAdoptDrift(w http.ResponseWriter, r *http.Request) {
 			idx[key], muts = len(muts), append(muts, kernel.EntityMutation{Op: "update", NamespaceID: nsCache[key], KindID: d.KindID, EntityID: d.EntityID, Plane: "intended", Fields: map[string]any{d.FieldName: d.ObservedValue}, Slots: nil})
 		}
 	}
-	dec, stop := s.evalOwnership(w, r.Context(), cap, "strict_atomic", muts)
+	evalBranch := srcBranch
+	if req.TargetBranchID != nil {
+		evalBranch = targetBranch
+	}
+	dec, stop := s.evalOwnership(w, r.Context(), cap, evalBranch, "strict_atomic", muts)
 	if stop {
 		return
 	}
@@ -657,7 +711,7 @@ func (s *Server) commitChecked(w http.ResponseWriter, ctx context.Context, cap a
 	if len(muts) == 0 {
 		return nil, true
 	}
-	dec, stop := s.evalOwnership(w, ctx, cap, "strict_atomic", muts)
+	dec, stop := s.evalOwnership(w, ctx, cap, branch, "strict_atomic", muts)
 	if stop {
 		return nil, false
 	}
@@ -687,7 +741,7 @@ func (s *Server) commitChecked(w http.ResponseWriter, ctx context.Context, cap a
 	}
 	return receipts, true
 }
-func (s *Server) evalOwnership(w http.ResponseWriter, ctx context.Context, cap auth.Capability, mode string, muts []kernel.EntityMutation) (ownership.BatchDecision, bool) {
+func (s *Server) evalOwnership(w http.ResponseWriter, ctx context.Context, cap auth.Capability, branch kernel.BranchRecord, mode string, muts []kernel.EntityMutation) (ownership.BatchDecision, bool) {
 	byKind, owners := map[string][]string{}, map[string]string{}
 	for _, m := range muts {
 		byKind[m.KindID] = append(byKind[m.KindID], m.EntityID)
@@ -699,15 +753,183 @@ func (s *Server) evalOwnership(w http.ResponseWriter, ctx context.Context, cap a
 		}
 		maps.Copy(owners, part)
 	}
-	dec, err := ownership.EvaluateBatch(cap, mode, muts, s.fieldRules, owners, nil)
+	var filterFn func(string, string) (bool, error)
+	if slices.ContainsFunc(cap.SchemaScopes, func(sc auth.SchemaScope) bool { return strings.TrimSpace(sc.EntityFilter) != "" }) {
+		filterFn = s.buildEntityFilter(ctx, cap, branch, muts)
+	}
+	var filterStoreErr error
+	wrappedFilter := filterFn
+	if filterFn != nil {
+		wrappedFilter = func(kindID, entityID string) (bool, error) {
+			ok, err := filterFn(kindID, entityID)
+			if err != nil {
+				filterStoreErr = err
+			}
+			return ok, err
+		}
+	}
+	dec, err := ownership.EvaluateBatch(cap, mode, muts, s.fieldRules, owners, wrappedFilter)
 	if err != nil {
-		return dec, s.badReq(w, err.Error(), "Verify plane values and field names.")
+		if filterStoreErr != nil {
+			s.writeStoreErr(w, filterStoreErr, "Evaluate entity_filter failed.")
+			return dec, true
+		}
+		return dec, s.badReq(w, err.Error(), "Verify plane values, field names, and entity_filter syntax.")
 	}
 	if mode == "strict_atomic" && len(dec.Rejected) > 0 {
 		s.writeJSON(w, 403, map[string]any{"code": "FIELD_OWNER_VIOLATION", "message": "Mutation rejected by ownership policy.", "fix_hint": "Request an ownership handoff or adjust field_mask.", "retryable": false, "rejected": redactRejected(dec.Rejected)})
 		return dec, true
 	}
 	return dec, false
+}
+
+func (s *Server) buildEntityFilter(ctx context.Context, cap auth.Capability, branch kernel.BranchRecord, muts []kernel.EntityMutation) func(string, string) (bool, error) {
+	incomingIntended := make(map[string]map[string]any, len(muts))
+	incomingNS := make(map[string]string, len(muts))
+	for _, m := range muts {
+		ek := m.KindID + "\x00" + m.EntityID
+		if incomingNS[ek] == "" && m.NamespaceID != "" {
+			incomingNS[ek] = m.NamespaceID
+		}
+		if m.Plane == "intended" && len(m.Fields) > 0 {
+			cur := incomingIntended[ek]
+			if cur == nil {
+				cur = make(map[string]any, len(m.Fields))
+				incomingIntended[ek] = cur
+			}
+			maps.Copy(cur, m.Fields)
+		}
+	}
+	type cachedEntity struct {
+		ev    kernel.EntityView
+		found bool
+	}
+	cache := map[string]cachedEntity{}
+	branchResolved := branch.BranchID != 0 || branch.LastSnapshotSeq > 0
+	return func(kindID, entityID string) (bool, error) {
+		var scopes []auth.SchemaScope
+		for _, sc := range cap.SchemaScopes {
+			if schemaScopeMatchesKind(sc, kindID) {
+				if strings.TrimSpace(sc.EntityFilter) == "" || strings.TrimSpace(sc.EntityFilter) == "*" {
+					return true, nil
+				}
+				scopes = append(scopes, sc)
+			}
+		}
+		if len(scopes) == 0 {
+			return false, nil
+		}
+		if !branchResolved {
+			branchResolved = true
+			if b, err := s.store.GetBranch(ctx, 0); err == nil {
+				branch = b
+			}
+		}
+		ek := kindID + "\x00" + entityID
+		ce, hit := cache[ek]
+		if !hit {
+			ev, found, err := s.store.ReadEntity(ctx, branch.BranchID, branch.LastSnapshotSeq, kindID, entityID)
+			if err != nil {
+				return false, err
+			}
+			ce = cachedEntity{ev: ev, found: found}
+			cache[ek] = ce
+		}
+		nsID := cmpOr(ce.ev.NamespaceID, cmpOr(incomingNS[ek], defaultNamespaceID))
+		inc := incomingIntended[ek]
+		for _, sc := range scopes {
+			if ce.found {
+				okLive, err := evalEntityFilterExpr(sc.EntityFilter, entityID, nsID, ce.ev.Intended)
+				if err != nil {
+					return false, nil
+				}
+				if !okLive {
+					continue
+				}
+				if len(inc) > 0 {
+					merged := make(map[string]any, len(ce.ev.Intended)+len(inc))
+					maps.Copy(merged, ce.ev.Intended)
+					maps.Copy(merged, inc)
+					if okPost, err := evalEntityFilterExpr(sc.EntityFilter, entityID, nsID, merged); err != nil || !okPost {
+						continue
+					}
+				}
+				return true, nil
+			}
+			if okNew, err := evalEntityFilterExpr(sc.EntityFilter, entityID, nsID, inc); err == nil && okNew {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+}
+
+func schemaScopeMatchesKind(sc auth.SchemaScope, kindID string) bool {
+	if sc.Kind == "*" {
+		return sc.PackID == "" || sc.PackID == "*" || strings.HasPrefix(kindID, sc.PackID+".")
+	}
+	if sc.PackID != "" {
+		return sc.PackID+"."+sc.Kind == kindID || (strings.HasPrefix(sc.Kind, sc.PackID+".") && sc.Kind == kindID)
+	}
+	return sc.Kind == kindID
+}
+
+func evalEntityFilterExpr(expr, entityID, nsID string, fields map[string]any) (bool, error) {
+	trimmed := strings.TrimSpace(expr)
+	if trimmed == "" || trimmed == "*" {
+		return true, nil
+	}
+	for _, rawClause := range strings.Split(trimmed, "&&") {
+		clause := strings.TrimSpace(rawClause)
+		if clause == "" {
+			return false, errors.New("empty entity_filter clause")
+		}
+		neg := false
+		lhs, rhs, ok := strings.Cut(clause, "==")
+		if !ok {
+			if lhs, rhs, ok = strings.Cut(clause, "!="); ok {
+				neg = true
+			} else if lhs, rhs, ok = strings.Cut(clause, "="); !ok {
+				return false, fmt.Errorf("unsupported entity_filter clause %q", clause)
+			}
+		}
+		key := strings.TrimPrefix(strings.TrimSpace(lhs), "intended.")
+		if key == "" {
+			return false, fmt.Errorf("empty entity_filter key in %q", clause)
+		}
+		want := unquoteFilterLiteral(strings.TrimSpace(rhs))
+		var got string
+		var present bool
+		switch key {
+		case "entity_id", "id":
+			got, present = entityID, entityID != ""
+		case "namespace_id":
+			got, present = nsID, nsID != ""
+		default:
+			if fields != nil {
+				rawVal, exists := fields[key]
+				present = exists && rawVal != nil
+				if present {
+					got = scalarString(rawVal)
+				}
+			}
+		}
+		matched := present && (got == want || (isUUIDLike(want) && strings.EqualFold(got, want)))
+		if neg {
+			matched = !matched
+		}
+		if !matched {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func unquoteFilterLiteral(s string) string {
+	if len(s) >= 2 && ((s[0] == '\'' && s[len(s)-1] == '\'') || (s[0] == '"' && s[len(s)-1] == '"')) {
+		return s[1 : len(s)-1]
+	}
+	return s
 }
 func (s *Server) writeStoreErr(w http.ResponseWriter, err error, fb string) {
 	var ce *kernel.ConstraintError
@@ -749,6 +971,58 @@ func (s *Server) checkRelsAllowed(w http.ResponseWriter, cap auth.Capability, re
 		}
 	}
 	return true
+}
+func (s *Server) prepareDirectRelations(w http.ResponseWriter, ctx context.Context, branch kernel.BranchRecord, rels []relationDTO) ([]kernel.RelationEdge, []kernel.DAGEdgeWrite, bool) {
+	if len(rels) == 0 {
+		return nil, nil, true
+	}
+	out := make([]kernel.RelationEdge, 0, len(rels))
+	var dagEdges []kernel.DAGEdgeWrite
+	seen := make(map[string]bool, len(rels))
+	bindingsCache := map[string][]kernel.ConstraintBindingRecord{}
+	for _, r := range rels {
+		op := strings.TrimSpace(r.Op)
+		relID := strings.TrimSpace(r.RelationID)
+		relKind := strings.TrimSpace(r.RelationKind)
+		srcID := strings.TrimSpace(r.SrcID)
+		dstID := strings.TrimSpace(r.DstID)
+		plane := cmpOr(strings.TrimSpace(r.Plane), "intended")
+		ns := cmpOr(strings.TrimSpace(r.NamespaceID), defaultNamespaceID)
+		if (op != "create" && op != "update" && op != "delete") || relID == "" || relKind == "" || srcID == "" || dstID == "" || (plane != "intended" && plane != "observed") || seen[relID] {
+			s.badReq(w, "Invalid or duplicate relation in ingest batch.", "Supply unique relation_id, src_id, dst_id, relation_kind, valid plane, and op create|update|delete.")
+			return nil, nil, false
+		}
+		seen[relID] = true
+		out = append(out, kernel.RelationEdge{Op: op, RelationID: relID, NamespaceID: ns, RelationKind: relKind, Plane: plane, SrcID: srcID, DstID: dstID, Attrs: r.Attrs})
+		if plane != "intended" {
+			continue
+		}
+		bs, cached := bindingsCache[relKind]
+		if !cached {
+			var err error
+			bs, err = s.store.ListConstraintBindings(ctx, branch.PinnedSchemaBundleID, relKind)
+			if err == nil && len(bs) == 0 && branch.PinnedSchemaBundleID != "" {
+				bs, err = s.store.ListConstraintBindings(ctx, "", relKind)
+			}
+			if !s.ok(w, err, "Load relation constraint bindings failed.") {
+				return nil, nil, false
+			}
+			bindingsCache[relKind] = bs
+		}
+		for _, b := range bs {
+			if b.Primitive != "dag_acyclic" {
+				continue
+			}
+			scopeVals := encodeUniqueFields(r.Attrs, b.ScopeFields)
+			if op == "delete" || op == "update" {
+				dagEdges = append(dagEdges, kernel.DAGEdgeWrite{Op: "delete", BindingID: b.BindingID, NamespaceID: ns, EdgeID: relID, SrcID: srcID, DstID: dstID, ScopeValues: scopeVals})
+			}
+			if op == "create" || op == "update" {
+				dagEdges = append(dagEdges, kernel.DAGEdgeWrite{Op: "insert", BindingID: b.BindingID, NamespaceID: ns, EdgeID: relID, SrcID: srcID, DstID: dstID, ScopeValues: scopeVals, MaxTraversalNodes: cfgInt(b.Config, "max_traversal_nodes"), MaxWitnessHops: cfgInt(b.Config, "max_witness_hops")})
+			}
+		}
+	}
+	return out, dagEdges, true
 }
 func (s *Server) stageRels(ctx context.Context, branchID int64, rels []relationDTO, cap auth.Capability) (*int64, error) {
 	var last *int64

@@ -284,3 +284,236 @@ func TestAllowsReadScopeAndFilterReadMap(t *testing.T) {
 		t.Fatalf("empty FieldMask on matching pack wildcard must retain all fields, got %v", got)
 	}
 }
+
+func deviceRules() map[string]map[string]FieldRule {
+	return map[string]map[string]FieldRule{
+		"net.core.Device": {
+			"hostname": {Plane: "intended", Owner: "intended"},
+			"role":     {Plane: "intended", Owner: "intended"},
+			"serial":   {Plane: "observed", Owner: "observed"},
+		},
+	}
+}
+
+func deviceCap(principalID, principalType string, fields ...string) auth.Capability {
+	if len(fields) == 0 {
+		fields = []string{"hostname", "role", "serial"}
+	}
+	return auth.Capability{
+		PrincipalID:       principalID,
+		PrincipalType:     principalType,
+		AllowedNamespaces: []string{"ns-01"},
+		AllowedPlanes:     []string{"intended", "observed"},
+		SchemaScopes: []auth.SchemaScope{
+			{
+				PackID:    "net.core",
+				Kind:      "Device",
+				FieldMask: fields,
+			},
+		},
+	}
+}
+
+func TestMarrowLocalSentinelReconcilerPerPlanePartialAndStrictAtomic(t *testing.T) {
+	rcnCap := deviceCap("rcn_netbox", "reconciler")
+	managed := map[string]string{
+		"dev-1:intended:hostname": kernel.MarrowLocalOwnerSentinel,
+		"dev-1:intended:role":     "rcn_netbox",
+	}
+	muts := []kernel.EntityMutation{
+		{
+			Op:          "update",
+			NamespaceID: "ns-01",
+			KindID:      "net.core.Device",
+			EntityID:    "dev-1",
+			Plane:       "intended",
+			Fields: map[string]any{
+				"hostname": "leaf-01-from-netbox",
+				"role":     "leaf",
+			},
+		},
+		{
+			Op:          "update",
+			NamespaceID: "ns-01",
+			KindID:      "net.core.Device",
+			EntityID:    "dev-1",
+			Plane:       "observed",
+			Fields: map[string]any{
+				"serial": "SN-9001",
+			},
+		},
+	}
+
+	dec, err := EvaluateBatch(rcnCap, "per_plane_partial", muts, deviceRules(), managed, nil)
+	if err != nil {
+		t.Fatalf("evaluate per_plane_partial: %v", err)
+	}
+	if dec.HTTPStatus != http.StatusMultiStatus {
+		t.Fatalf("got HTTP %d, want 207", dec.HTTPStatus)
+	}
+	if len(dec.Accepted) != 2 {
+		t.Fatalf("got %d accepted mutations, want 2: %+v", len(dec.Accepted), dec.Accepted)
+	}
+	if _, ok := dec.Accepted[0].Fields["hostname"]; ok {
+		t.Fatal("cut-over hostname must be stripped from reconciler Intended mutation")
+	}
+	if dec.Accepted[0].Fields["role"] != "leaf" {
+		t.Fatalf("expected un-cut-over role=leaf to be accepted, got %+v", dec.Accepted[0].Fields)
+	}
+	if dec.Accepted[1].Plane != "observed" || dec.Accepted[1].Fields["serial"] != "SN-9001" {
+		t.Fatalf("expected Observed serial telemetry to be accepted, got %+v", dec.Accepted[1])
+	}
+	if len(dec.Rejected) != 1 {
+		t.Fatalf("got %d rejected fields, want 1: %+v", len(dec.Rejected), dec.Rejected)
+	}
+	r := dec.Rejected[0]
+	wantMsg := "Field net.core.Device.hostname has been cut over to local Marrow authority (@marrow); external reconciler rcn_netbox cannot overwrite it."
+	wantHint := "Stop syncing cut-over Intended fields from the external reconciler."
+	if r.Field != "hostname" || r.Code != "FIELD_OWNER_VIOLATION" || r.Owner != kernel.MarrowLocalOwnerSentinel || r.Retryable {
+		t.Fatalf("unexpected cutover rejection metadata: %+v", r)
+	}
+	if r.Message != wantMsg || r.FixHint != wantHint {
+		t.Fatalf("unexpected cutover message/hint: got msg=%q hint=%q", r.Message, r.FixHint)
+	}
+
+	// strict_atomic rejects the entire batch when any @marrow field is touched by a reconciler.
+	decStrict, err := EvaluateBatch(rcnCap, "strict_atomic", muts, deviceRules(), managed, nil)
+	if err != nil {
+		t.Fatalf("evaluate strict_atomic: %v", err)
+	}
+	if decStrict.HTTPStatus != http.StatusForbidden || decStrict.Accepted != nil || len(decStrict.Rejected) != 1 {
+		t.Fatalf("expected 403 nil Accepted in strict_atomic, got %+v", decStrict)
+	}
+	if decStrict.Rejected[0].Owner != kernel.MarrowLocalOwnerSentinel || decStrict.Rejected[0].Field != "hostname" || decStrict.Rejected[0].Retryable {
+		t.Fatalf("unexpected strict_atomic rejection: %+v", decStrict.Rejected[0])
+	}
+}
+
+func TestMarrowLocalSentinelDeleteAndEmptyFieldProtection(t *testing.T) {
+	rcnCap := deviceCap("rcn_netbox", "reconciler")
+	managed := map[string]string{
+		"dev-1:intended:hostname": kernel.MarrowLocalOwnerSentinel,
+		"dev-1:intended:role":     "rcn_netbox",
+	}
+
+	// Reconciler cannot delete Intended entity once any field is cut over to @marrow.
+	delIntended := []kernel.EntityMutation{
+		{
+			Op:          "delete",
+			NamespaceID: "ns-01",
+			KindID:      "net.core.Device",
+			EntityID:    "dev-1",
+			Plane:       "intended",
+		},
+	}
+	decDel, err := EvaluateBatch(rcnCap, "per_plane_partial", delIntended, deviceRules(), managed, nil)
+	if err != nil {
+		t.Fatalf("evaluate delete: %v", err)
+	}
+	if decDel.HTTPStatus != http.StatusForbidden || len(decDel.Accepted) != 0 || len(decDel.Rejected) != 1 {
+		t.Fatalf("expected 403 on reconciler Intended delete of @marrow entity, got %+v", decDel)
+	}
+	if decDel.Rejected[0].Code != "FIELD_OWNER_VIOLATION" || decDel.Rejected[0].Owner != kernel.MarrowLocalOwnerSentinel || decDel.Rejected[0].Field != "hostname" || decDel.Rejected[0].Retryable {
+		t.Fatalf("unexpected delete rejection: %+v", decDel.Rejected[0])
+	}
+
+	// Reconciler cannot bypass delete lock by attaching owned fields to a delete mutation or sending empty fields.
+	for _, mut := range []kernel.EntityMutation{
+		{Op: "delete", NamespaceID: "ns-01", KindID: "net.core.Device", EntityID: "dev-1", Plane: "intended", Fields: map[string]any{"role": "leaf"}},
+		{Op: "update", NamespaceID: "ns-01", KindID: "net.core.Device", EntityID: "dev-1", Plane: "intended"},
+	} {
+		dec, err := EvaluateBatch(rcnCap, "strict_atomic", []kernel.EntityMutation{mut}, deviceRules(), managed, nil)
+		if err != nil || dec.HTTPStatus != http.StatusForbidden || len(dec.Rejected) != 1 || dec.Rejected[0].Owner != kernel.MarrowLocalOwnerSentinel {
+			t.Fatalf("expected 403 @marrow rejection for op=%s, got dec=%+v err=%v", mut.Op, dec, err)
+		}
+	}
+
+	// Observed plane delete on the same entity is unaffected by Intended @marrow lock.
+	delObserved := []kernel.EntityMutation{
+		{Op: "delete", NamespaceID: "ns-01", KindID: "net.core.Device", EntityID: "dev-1", Plane: "observed"},
+	}
+	decObs, err := EvaluateBatch(rcnCap, "strict_atomic", delObserved, deviceRules(), managed, nil)
+	if err != nil || decObs.HTTPStatus != http.StatusOK || len(decObs.Accepted) != 1 {
+		t.Fatalf("expected Observed delete to succeed, got dec=%+v err=%v", decObs, err)
+	}
+}
+
+func TestMarrowLocalSentinelAllowsOperatorsAndPreservesUncutoverLocks(t *testing.T) {
+	managed := map[string]string{
+		"dev-1:intended:hostname": kernel.MarrowLocalOwnerSentinel,
+		"dev-1:intended:role":     "rcn_netbox",
+	}
+
+	// Human operators (usr_alice, usr_bob), agents (agt_planner), and system principals can update @marrow fields.
+	for _, tc := range []struct {
+		id, ptype string
+	}{
+		{"usr_alice", "human"},
+		{"usr_bob", "human"},
+		{"agt_planner", "agent"},
+		{"sys_cutover", "system"},
+	} {
+		cap := deviceCap(tc.id, tc.ptype)
+		muts := []kernel.EntityMutation{
+			{
+				Op:          "update",
+				NamespaceID: "ns-01",
+				KindID:      "net.core.Device",
+				EntityID:    "dev-1",
+				Plane:       "intended",
+				Fields:      map[string]any{"hostname": "leaf-01-" + tc.id},
+			},
+		}
+		dec, err := EvaluateBatch(cap, "strict_atomic", muts, deviceRules(), managed, nil)
+		if err != nil || dec.HTTPStatus != http.StatusOK || len(dec.Accepted) != 1 || len(dec.Rejected) != 0 {
+			t.Fatalf("expected %s (%s) to update @marrow field, got dec=%+v err=%v", tc.id, tc.ptype, dec, err)
+		}
+	}
+
+	// Normal capability field_mask limits still apply to @marrow-owned fields.
+	limitedAgent := deviceCap("agt_planner", "agent", "role")
+	decMask, err := EvaluateBatch(limitedAgent, "strict_atomic", []kernel.EntityMutation{
+		{
+			Op:          "update",
+			NamespaceID: "ns-01",
+			KindID:      "net.core.Device",
+			EntityID:    "dev-1",
+			Plane:       "intended",
+			Fields:      map[string]any{"hostname": "blocked-by-mask"},
+		},
+	}, deviceRules(), managed, nil)
+	if err != nil || decMask.HTTPStatus != http.StatusForbidden || len(decMask.Rejected) != 1 || decMask.Rejected[0].Owner != "capability" {
+		t.Fatalf("expected capability field_mask denial on @marrow field, got dec=%+v err=%v", decMask, err)
+	}
+
+	// usr_alice attempting to update rcn_netbox-owned field before cutover is still rejected with Owner == "rcn_netbox".
+	aliceCap := deviceCap("usr_alice", "human")
+	decLocked, err := EvaluateBatch(aliceCap, "strict_atomic", []kernel.EntityMutation{
+		{
+			Op:          "update",
+			NamespaceID: "ns-01",
+			KindID:      "net.core.Device",
+			EntityID:    "dev-1",
+			Plane:       "intended",
+			Fields:      map[string]any{"role": "spine"},
+		},
+	}, deviceRules(), managed, nil)
+	if err != nil || decLocked.HTTPStatus != http.StatusForbidden || decLocked.Accepted != nil || len(decLocked.Rejected) != 1 {
+		t.Fatalf("expected 403 when usr_alice edits rcn_netbox-owned role, got dec=%+v err=%v", decLocked, err)
+	}
+	if decLocked.Rejected[0].Code != "FIELD_OWNER_VIOLATION" || decLocked.Rejected[0].Owner != "rcn_netbox" || decLocked.Rejected[0].Field != "role" || decLocked.Rejected[0].Retryable {
+		t.Fatalf("unexpected pre-cutover rejection: %+v", decLocked.Rejected[0])
+	}
+
+	// Once all Intended fields on dev-2 are cut over to @marrow, human delete is allowed.
+	fullyCutOver := map[string]string{
+		"dev-2:intended:hostname": kernel.MarrowLocalOwnerSentinel,
+		"dev-2:intended:role":     kernel.MarrowLocalOwnerSentinel,
+	}
+	decHumanDel, err := EvaluateBatch(aliceCap, "strict_atomic", []kernel.EntityMutation{
+		{Op: "delete", NamespaceID: "ns-01", KindID: "net.core.Device", EntityID: "dev-2", Plane: "intended"},
+	}, deviceRules(), fullyCutOver, nil)
+	if err != nil || decHumanDel.HTTPStatus != http.StatusOK || len(decHumanDel.Accepted) != 1 {
+		t.Fatalf("expected human delete on fully @marrow entity to succeed, got dec=%+v err=%v", decHumanDel, err)
+	}
+}

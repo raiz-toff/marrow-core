@@ -38,28 +38,73 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 		s.deny(w, 400, "BATCH_LIMIT_EXCEEDED", "capability_batch_limit", "Batch exceeds max_entities_per_batch.", "Split the ingest request.", false)
 		return
 	}
-	if _, ok := s.mustAllowBranch(w, r.Context(), cap, req.BranchID); !ok || !s.checkRelsAllowed(w, cap, req.Relations) {
+	branch, ok := s.mustAllowBranch(w, r.Context(), cap, req.BranchID)
+	if !ok || !s.checkRelsAllowed(w, cap, req.Relations) {
+		return
+	}
+	if req.BranchID == 0 {
+		if b, err := s.store.GetBranch(r.Context(), 0); err == nil {
+			branch = b
+		}
+	}
+	directRels, relDAGEdges, ok := s.prepareDirectRelations(w, r.Context(), branch, req.Relations)
+	if !ok {
 		return
 	}
 	digest := sha256.Sum256([]byte(r.Method + "\n" + r.URL.Path + "\n" + strconv.FormatInt(req.BranchID, 10) + "\n" + req.BatchMode + "\n" + string(raw)))
 	key := cmpOr(strings.TrimSpace(r.Header.Get("Idempotency-Key")), strings.TrimSpace(req.IdempotencyKey))
-	dec, stop := s.evalOwnership(w, r.Context(), cap, req.BatchMode, toKernelMuts(req.Entities))
+	dec, stop := s.evalOwnership(w, r.Context(), cap, branch, req.BatchMode, toKernelMuts(req.Entities))
 	if stop {
 		return
 	}
 	rej := redactRejected(dec.Rejected)
-	if len(dec.Accepted) == 0 && len(dec.Rejected) > 0 {
+	if len(dec.Accepted) == 0 && len(directRels) == 0 && len(dec.Rejected) > 0 {
 		s.writeJSON(w, 403, map[string]any{"code": "FIELD_OWNER_VIOLATION", "message": "All ingest mutations rejected by ownership policy.", "fix_hint": "Request an ownership handoff.", "retryable": false, "rejected": rej})
 		return
 	}
-	res, err := s.store.MergeBranch(r.Context(), kernel.MergeRequest{SourceBranchID: 0, TargetBranchID: req.BranchID, ExpectedBundleID: req.ExpectedBundleID, ExpectedIntendedSeq: req.ExpectedIntendedSeq, PrincipalID: cap.PrincipalID, PrincipalType: cap.PrincipalType, CausalRequestID: reqIDFromCtx(r.Context()), IdempotencyKey: key, TokenIssuedAt: cap.IssuedAt, RequestDigest: digest[:], PartialRejected: len(dec.Rejected), RejectedSummary: rej, DirectEntities: dec.Accepted, SecretFields: s.secretFields, UpdateManagedFields: req.UpdateManagedFields})
-	if !s.ok(w, err, "Ingest merge failed.") {
-		return
+	var intended []kernel.EntityMutation
+	for _, m := range dec.Accepted {
+		if m.Plane == "intended" {
+			intended = append(intended, m)
+		}
 	}
-	if !res.Replayed && (res.HTTPStatus == 200 || res.HTTPStatus == 207) && len(req.Relations) > 0 {
-		if _, rErr := s.stageRels(r.Context(), req.BranchID, req.Relations, cap); !s.ok(w, rErr, "Ingest relations staging failed.") {
+	var dagEdges []kernel.DAGEdgeWrite
+	if len(intended) > 0 {
+		var synthOK bool
+		if intended, dagEdges, synthOK = s.synthesizeIntendedSlots(w, r.Context(), branch, intended); !synthOK {
 			return
 		}
+		idx := 0
+		for i := range dec.Accepted {
+			if dec.Accepted[i].Plane == "intended" {
+				dec.Accepted[i] = intended[idx]
+				idx++
+			}
+		}
+	}
+	dagEdges = append(dagEdges, relDAGEdges...)
+	res, err := s.store.MergeBranch(r.Context(), kernel.MergeRequest{
+		SourceBranchID:      0,
+		TargetBranchID:      req.BranchID,
+		ExpectedBundleID:    req.ExpectedBundleID,
+		ExpectedIntendedSeq: req.ExpectedIntendedSeq,
+		PrincipalID:         cap.PrincipalID,
+		PrincipalType:       cap.PrincipalType,
+		CapabilityID:        cap.TokenID,
+		CausalRequestID:     reqIDFromCtx(r.Context()),
+		IdempotencyKey:      key,
+		TokenIssuedAt:       cap.IssuedAt,
+		RequestDigest:       digest[:],
+		PartialRejected:     len(dec.Rejected),
+		RejectedSummary:     rej,
+		DirectEntities:      dec.Accepted,
+		DirectDAGEdges:      dagEdges,
+		DirectRelations:     directRels,
+		SecretFields:        s.secretFields,
+		UpdateManagedFields: req.UpdateManagedFields,
+	})
+	if !s.ok(w, err, "Ingest merge failed.") {
+		return
 	}
 	s.writeMergeResult(w, res, cap, rej)
 }
