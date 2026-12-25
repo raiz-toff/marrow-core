@@ -18,17 +18,19 @@ import (
 )
 
 const (
-	packTestUsage = "usage: marrow pack test (--dsn <url> | --ephemeral-pg18) [--pubkeys <file>] [--json] <dir>"
+	packTestUsage = "usage: marrow pack test (--dsn <url> | --ephemeral-pg18) [--workspace <dir>] [--pubkeys <file>] [--json] <dir>"
 	pg18Image     = "docker.io/library/postgres:18"
 )
 
-// RunPackTest executes "marrow pack test (--dsn <url> | --ephemeral-pg18) [--pubkeys <file>] [--json] <dir>".
+// RunPackTest executes "marrow pack test (--dsn <url> | --ephemeral-pg18) [--workspace <dir>] [--pubkeys <file>] [--json] <dir>".
 // It returns 0 on pass, 1 on test or lint violations, and 2 on usage, I/O, or connection errors.
 func RunPackTest(args []string, stdout, stderr io.Writer) int {
 	asJSON := false
 	ephemeral := false
 	hasDSN := false
+	hasWorkspace := false
 	dsn := ""
+	workspaceDir := ""
 	pubKeysPath := ""
 	var positional []string
 
@@ -50,6 +52,17 @@ func RunPackTest(args []string, stdout, stderr io.Writer) int {
 		case strings.HasPrefix(arg, "--dsn="):
 			dsn = strings.TrimPrefix(arg, "--dsn=")
 			hasDSN = true
+		case arg == "--workspace":
+			if i+1 >= len(args) {
+				fmt.Fprintln(stderr, "missing directory for --workspace")
+				return 2
+			}
+			i++
+			workspaceDir = args[i]
+			hasWorkspace = true
+		case strings.HasPrefix(arg, "--workspace="):
+			workspaceDir = strings.TrimPrefix(arg, "--workspace=")
+			hasWorkspace = true
 		case arg == "--pubkeys":
 			if i+1 >= len(args) {
 				fmt.Fprintln(stderr, "missing file path for --pubkeys")
@@ -79,8 +92,12 @@ func RunPackTest(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "missing URL for --dsn")
 		return 2
 	}
+	if hasWorkspace && strings.TrimSpace(workspaceDir) == "" {
+		fmt.Fprintln(stderr, "missing directory for --workspace")
+		return 2
+	}
 
-	opts := schema.PackTestOptions{DSN: dsn}
+	opts := schema.PackTestOptions{DSN: dsn, WorkspaceDir: workspaceDir}
 	if pubKeysPath != "" {
 		keys, err := loadPubKeys(pubKeysPath)
 		if err != nil {
