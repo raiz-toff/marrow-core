@@ -1,5 +1,13 @@
 import React from "react";
-import "../styles/primitives.css";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { cn } from "cn";
 
 export interface HairlineColumn<T> {
   key: string;
@@ -52,44 +60,45 @@ export function HairlineTable<T>({
       : Math.min(Math.max(rovingIndex, 0), rows.length - 1);
 
   return (
-    <div className="marrow-table-wrap">
-      <table className="marrow-table">
-        <caption className="marrow-table__caption">{caption}</caption>
-        <thead>
-          <tr>
+    <div className="w-full overflow-hidden">
+      <Table className="marrow-table">
+        <caption className="marrow-sr-only sr-only">{caption}</caption>
+        <TableHeader className="bg-muted/30">
+          <TableRow className="hover:bg-transparent">
             {columns.map((col) => (
-              <th key={col.key} scope="col" className="marrow-table__th">
+              <TableHead
+                key={col.key}
+                scope="col"
+                className="px-4 text-xs font-semibold tracking-wide text-muted-foreground"
+              >
                 {col.header}
-              </th>
+              </TableHead>
             ))}
-          </tr>
-        </thead>
-        <tbody>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
           {rows.length === 0 ? (
-            <tr>
-              <td
+            <TableRow className="hover:bg-transparent">
+              <TableCell
                 colSpan={Math.max(columns.length, 1)}
-                className="marrow-table__empty"
+                className="h-24 px-4 text-center text-sm text-muted-foreground"
               >
                 {emptyMessage}
-              </td>
-            </tr>
+              </TableCell>
+            </TableRow>
           ) : (
             rows.map((row, index) => {
               const isSelected = selectedIndex === index;
               const isFocusable = interactive && index === clampedFocusIndex;
-              const rowClasses = [
-                "marrow-table__row",
-                interactive ? "marrow-table__row--interactive" : "",
-                isSelected ? "marrow-table__row--selected" : "",
-              ]
-                .filter(Boolean)
-                .join(" ");
 
               return (
-                <tr
+                <TableRow
                   key={getRowKey(row)}
-                  className={rowClasses}
+                  className={cn(
+                    interactive &&
+                      "cursor-pointer focus-visible:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                    isSelected && "bg-muted/50",
+                  )}
                   data-row-index={interactive ? index : undefined}
                   data-selected={isSelected ? "true" : undefined}
                   tabIndex={interactive ? (isFocusable ? 0 : -1) : undefined}
@@ -177,25 +186,27 @@ export function HairlineTable<T>({
                   }
                 >
                   {columns.map((col) => (
-                    <td
+                    <TableCell
                       key={col.key}
-                      className={
-                        col.mono
-                          ? "marrow-table__td marrow-mono"
-                          : "marrow-table__td"
-                      }
+                      className={cn(
+                        "px-4 py-2.5 text-sm",
+                        col.mono && "marrow-mono font-mono text-xs tabular-nums",
+                      )}
                     >
                       {col.render(row)}
-                    </td>
+                    </TableCell>
                   ))}
-                </tr>
+                </TableRow>
               );
             })
           )}
-        </tbody>
-      </table>
+        </TableBody>
+      </Table>
       {truncatedMessage ? (
-        <div className="marrow-table__truncated" role="status">
+        <div
+          className="border-t border-border bg-muted/30 px-4 py-2 text-xs text-muted-foreground"
+          role="status"
+        >
           {truncatedMessage}
         </div>
       ) : null}

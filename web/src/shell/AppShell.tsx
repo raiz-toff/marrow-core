@@ -8,13 +8,47 @@ import React, {
   useSyncExternalStore,
 } from "react";
 import {
+  IconActivity,
+  IconArrowsMaximize,
+  IconArrowsMinimize,
+  IconGitPullRequest,
+  IconLayoutSidebarRight,
+  IconMoon,
+  IconRefresh,
+  IconSearch,
+  IconServer,
+  IconSettings,
+  IconSun,
+  IconWorld,
+  IconX,
+} from "@tabler/icons-react";
+import {
   Button,
   CommandBar,
-  SecretPill,
-  StatusDot,
   Surface,
   type CommandItem,
 } from "@marrow/ui-primitives";
+import {
+  AppSidebar,
+  type PajamasNavGroup,
+  type PajamasNavSubItem,
+} from "@/components/app-sidebar";
+import { NavUser } from "@/components/nav-user";
+import {
+  Breadcrumb,
+  BreadcrumbItem,
+  BreadcrumbList,
+  BreadcrumbPage,
+  BreadcrumbSeparator,
+} from "@/components/ui/breadcrumb";
+import { Button as UiButton } from "@/components/ui/button";
+import { NsotKindIcon } from "../components/nsot/NsotBadges";
+import {
+  cleanBranchName,
+  describeNsotKind,
+  groupKindsByNsotDomain,
+  resolveEntityHumanLabel,
+} from "../lib/nsotCatalog";
 import {
   clearBearerToken,
   fetchBootstrap,
@@ -54,6 +88,8 @@ import {
   type UserPreferencesPayload,
 } from "../api/types";
 import {
+  DEFAULT_DARK_TOKENS,
+  DEFAULT_LIGHT_TOKENS,
   DeclarativeWorkerHost,
   IframeSandboxHost,
   MutationProposalSheet,
@@ -77,13 +113,16 @@ import {
 } from "../views/OwnershipCutoverDrawer";
 import { ProvenanceRevertDrawer } from "../views/ProvenanceRevertDrawer";
 import { RelationInspectorView } from "../views/RelationInspectorView";
-import { SystemControlView } from "../views/SystemControlView";
+import {
+  SystemControlView,
+  formatPluginDisplayTitle,
+  type SettingsSectionId,
+} from "../views/SystemControlView";
 import { TypedFormDrawer } from "../views/TypedFormDrawer";
 import { isSecretRefField } from "../views/schemaHints";
 import { AuthGate } from "./AuthGate";
 import { BranchSwitcher } from "./BranchSwitcher";
 import { KeyboardRouter, type ShellViewId } from "./KeyboardRouter";
-import { NamespaceSwitcher } from "./NamespaceSwitcher";
 import {
   DEFAULT_WORKBENCH_LAYOUT,
   createLayoutPersistence,
@@ -255,57 +294,40 @@ function applyDraggedSashVariable(
   element.style.setProperty("--ui-drawer-eff-h", pxValue);
 }
 
-function formatPreviewScalar(
-  field: FieldDescriptor | undefined,
-  rawValue: unknown,
-): React.ReactNode {
-  if (rawValue === undefined || rawValue === null) {
-    return <span className="marrow-mono">—</span>;
+function filterInheritedPaletteTokens(
+  layerTokens: Readonly<Record<string, string>> | undefined,
+  layerScheme: string | undefined,
+  effectiveScheme: string | undefined,
+): Record<string, string> | undefined {
+  if (!layerTokens) {
+    return undefined;
   }
-  if (isSecretRefField(field, rawValue) || isSecretRefUri(rawValue)) {
-    return <SecretPill value={maskSecretUri(String(rawValue))} />;
+  const entries = Object.entries(layerTokens);
+  if (entries.length === 0) {
+    return undefined;
   }
-  if (typeof rawValue === "string") {
-    return <span className="marrow-mono">{maskSecretsInText(rawValue)}</span>;
+  const layerBase =
+    layerScheme === "dark" ? DEFAULT_DARK_TOKENS : DEFAULT_LIGHT_TOKENS;
+  const isUnmodifiedDefault = entries.every(
+    ([key, val]) => layerBase[key as keyof typeof layerBase] === val,
+  );
+  if (isUnmodifiedDefault) {
+    return undefined;
   }
-  if (typeof rawValue === "number" || typeof rawValue === "boolean") {
-    return <span className="marrow-mono">{String(rawValue)}</span>;
-  }
-  try {
-    return (
-      <span className="marrow-mono">
-        {maskSecretsInText(JSON.stringify(rawValue))}
-      </span>
-    );
-  } catch {
-    return (
-      <span className="marrow-mono">{maskSecretsInText(String(rawValue))}</span>
-    );
-  }
-}
-
-function collectPreviewFieldNames(
-  entity: EntityRecord,
-  kind: KindDescriptor | null,
-): ReadonlyArray<string> {
-  const ordered: string[] = [];
-  const seen = new Set<string>();
-  const addKey = (key: string): void => {
-    if (!RESERVED_SYSTEM_COLUMNS.has(key) && !seen.has(key)) {
-      seen.add(key);
-      ordered.push(key);
+  if (
+    effectiveScheme !== undefined &&
+    layerScheme !== undefined &&
+    effectiveScheme !== layerScheme
+  ) {
+    const customOnly: Record<string, string> = {};
+    for (const [key, val] of entries) {
+      if (layerBase[key as keyof typeof layerBase] !== val) {
+        customOnly[key] = val;
+      }
     }
-  };
-  for (const field of kind?.fields ?? []) {
-    addKey(field.name);
+    return Object.keys(customOnly).length > 0 ? customOnly : undefined;
   }
-  for (const key of Object.keys(entity.intended ?? {})) {
-    addKey(key);
-  }
-  for (const key of Object.keys(entity.observed ?? {})) {
-    addKey(key);
-  }
-  return ordered.slice(0, 6);
+  return { ...layerTokens };
 }
 
 function resolveEffectiveTheme(
@@ -315,17 +337,31 @@ function resolveEffectiveTheme(
   const layer2 = bootstrap?.theme ?? {};
   const locked = Boolean(bootstrap?.locked_views?.theme || layer2.locked);
   if (locked) {
-    return layer2;
+    return {
+      ...layer2,
+      tokens: filterInheritedPaletteTokens(
+        layer2.tokens,
+        layer2.color_scheme,
+        layer2.color_scheme,
+      ),
+    };
   }
   const chosenPack =
     prefs.theme_id !== undefined && prefs.theme_id.length > 0
       ? bootstrap?.themes?.find((t) => t.id === prefs.theme_id)
       : undefined;
+  const effectiveScheme =
+    prefs.color_scheme ?? chosenPack?.color_scheme ?? layer2.color_scheme;
   return {
-    color_scheme:
-      prefs.color_scheme ?? chosenPack?.color_scheme ?? layer2.color_scheme,
+    color_scheme: effectiveScheme,
     density: prefs.density ?? chosenPack?.density ?? layer2.density,
-    tokens: chosenPack?.tokens ?? layer2.tokens,
+    tokens: chosenPack
+      ? chosenPack.tokens
+      : filterInheritedPaletteTokens(
+          layer2.tokens,
+          layer2.color_scheme,
+          effectiveScheme,
+        ),
   };
 }
 
@@ -633,8 +669,30 @@ function ShellWorkspace({
   );
 
   const [tokenSync] = useState<TokenSyncService>(() => new TokenSyncService());
+  const [stylePreset, setStylePreset] = useState<"modern" | "blueprint">(
+    "modern",
+  );
   const [bootstrap, setBootstrap] = useState<UIBootstrapPayload | null>(null);
   const [preferences, setPreferences] = useState<UserPreferencesPayload>({});
+  const [activeThemeSnap, setActiveThemeSnap] = useState(() =>
+    tokenSync.getSnapshot(),
+  );
+
+  useEffect(() => {
+    setActiveThemeSnap(tokenSync.getSnapshot());
+    return tokenSync.subscribe((next) => setActiveThemeSnap(next));
+  }, [tokenSync]);
+
+  useEffect(() => {
+    if (typeof document === "undefined") {
+      return;
+    }
+    if (stylePreset === "blueprint") {
+      document.documentElement.setAttribute("data-style", "blueprint");
+    } else {
+      document.documentElement.removeAttribute("data-style");
+    }
+  }, [stylePreset]);
   const [systemViewOpen, setSystemViewOpen] = useState<boolean>(() => {
     if (typeof window === "undefined") {
       return false;
@@ -644,6 +702,11 @@ function ShellWorkspace({
         .domain === "system"
     );
   });
+  const [settingsSection, setSettingsSection] =
+    useState<SettingsSectionId>("general");
+  const [detailsPanelMode, setDetailsPanelMode] = useState<
+    "closed" | "open" | "maximized"
+  >("closed");
   const [prefsCache] = useState(() => createPreferencesCache());
   const [kinds, setKinds] = useState<ReadonlyArray<SchemaKindRecord>>([]);
   const [metadataReady, setMetadataReady] = useState<boolean>(false);
@@ -1160,20 +1223,29 @@ function ShellWorkspace({
     [store, updateSelectedRowIndex],
   );
 
+  const openSettingsSection = useCallback(
+    (section: SettingsSectionId = "general") => {
+      setSettingsSection(section);
+      setSystemViewOpen(true);
+      if (typeof window !== "undefined") {
+        const nextUrl = formatWorkbenchUrl({
+          branchRef: activeBranch.name,
+          domain: "system",
+          query: {},
+        });
+        window.history.pushState(null, "", nextUrl);
+      }
+    },
+    [activeBranch.name],
+  );
+
   const openSystemView = useCallback(() => {
-    setSystemViewOpen(true);
-    if (typeof window !== "undefined") {
-      const nextUrl = formatWorkbenchUrl({
-        branchRef: activeBranch.name,
-        domain: "system",
-        query: {},
-      });
-      window.history.pushState(null, "", nextUrl);
-    }
-  }, [activeBranch.name]);
+    openSettingsSection("general");
+  }, [openSettingsSection]);
 
   const selectKindAndNavigate = useCallback(
     (kindId: string) => {
+      setSystemViewOpen(false);
       updateSelectedRowIndex(0);
       store.selectKind(kindId);
       const nextSnap = store.getSnapshot();
@@ -1190,6 +1262,7 @@ function ShellWorkspace({
 
   const openEntityDetail = useCallback(
     (seed: EntityRecord | { kind_id: string; entity_id: string }) => {
+      setSystemViewOpen(false);
       if ("intended" in seed) {
         store.openEntityDetail(seed);
         return;
@@ -1752,11 +1825,6 @@ function ShellWorkspace({
   const selectedDriftRow =
     activeView === "drift" ? (driftRows[selectedRowIndex] ?? null) : null;
 
-  const activeSchemaBundleId =
-    activeBranch.pinned_schema_bundle_id.trim().length > 0
-      ? activeBranch.pinned_schema_bundle_id.trim()
-      : (activeFallbackKind?.schema_bundle_id ?? "unpinned");
-
   const compareTargetRef =
     typeof query.compare === "string" && query.compare.trim().length > 0
       ? query.compare.trim()
@@ -1896,6 +1964,91 @@ function ShellWorkspace({
           bootstrap={bootstrap}
           preferences={preferences}
           activeNamespaceId={activeNamespaceId}
+          activeSection={settingsSection}
+          onSelectSection={(sec) => setSettingsSection(sec)}
+          onOpenBulkData={openBulkDataDrawer}
+          renderExtensionWorkspace={(plugin) => {
+            const fullPageSlot = plugin.slots.find(
+              (s) => s.slot_id === "app.full_page",
+            );
+            if (fullPageSlot && plugin.tier === "webview_iframe") {
+              return (
+                <IframeSandboxHost
+                  plugin={plugin}
+                  slot={fullPageSlot}
+                  contextEpoch={contextEpoch}
+                  branch={activeBranchWire}
+                  principalCanWrite={principalCanWrite}
+                  tokenSync={tokenSync}
+                  onProposeMutation={openExtensionProposalSheet}
+                  onNavigate={handleExtensionNavigate}
+                  onUpdateModelContext={handleUpdateModelContext}
+                />
+              );
+            }
+            const workerActionSlot = plugin.slots.find(
+              (s) => s.slot_id === "command.palette_action",
+            );
+            if (workerActionSlot && plugin.tier === "declarative_worker") {
+              return (
+                <DeclarativeWorkerHost
+                  plugin={plugin}
+                  slot={workerActionSlot}
+                  contextEpoch={contextEpoch}
+                  branch={activeBranchWire}
+                  renderPayload={{
+                    slot_id: "command.palette_action",
+                    selected_kind_id: selectedKindId,
+                  }}
+                  principalCanWrite={principalCanWrite}
+                  tokenSync={tokenSync}
+                  onProposeMutation={openExtensionProposalSheet}
+                  onNavigate={handleExtensionNavigate}
+                  onUpdateModelContext={handleUpdateModelContext}
+                />
+              );
+            }
+            const targetKinds = Array.from(
+              new Set(
+                plugin.slots.flatMap((s) =>
+                  s.target_kinds && s.target_kinds.length > 0
+                    ? s.target_kinds
+                    : [],
+                ),
+              ),
+            );
+            if (targetKinds.length === 0) {
+              return null;
+            }
+            return (
+              <Surface as="section" border="all" padded>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <div className="text-sm font-semibold text-foreground">
+                      Open Target Schema Kind View
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      Jump directly to an entity collection where this extension
+                      mounts its interactive surface.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {targetKinds.map((kindId) => (
+                      <Button
+                        key={kindId}
+                        type="button"
+                        variant="secondary"
+                        compact
+                        onClick={() => selectKindAndNavigate(kindId)}
+                      >
+                        {`Open ${kindId}`}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+              </Surface>
+            );
+          }}
           onUpdatePreferences={handleUpdatePreferences}
           onOpenAclDrawer={openAclDrawer}
           onBack={() => navigateToView("entities")}
@@ -1911,6 +2064,7 @@ function ShellWorkspace({
             branch={activeBranch}
             kind={activeKindDescriptor}
             fallbackKind={activeFallbackKind}
+            allKinds={allKindDescriptors}
             viewOverride={
               selectedKindId.length > 0
                 ? bootstrap?.views.kinds?.[selectedKindId]
@@ -1969,6 +2123,9 @@ function ShellWorkspace({
             onOpenRelations={(entity) => {
               store.openRelations(entity.kind_id, entity.entity_id, entity);
             }}
+            onInspectEntity={(kindId, entityId) =>
+              openEntityDetail({ kind_id: kindId, entity_id: entityId })
+            }
             onCutoverOwnership={(entity, fromPrincipal) => {
               const resolvedKind =
                 activeDetailKind ??
@@ -2055,6 +2212,7 @@ function ShellWorkspace({
         <DriftInboxView
           branch={activeBranch}
           items={driftRows}
+          allKinds={allKindDescriptors}
           truncated={Boolean(driftPage?.truncated)}
           selectedRowIndex={selectedRowIndex}
           onSelectRowIndex={updateSelectedRowIndex}
@@ -2066,6 +2224,338 @@ function ShellWorkspace({
       )}
     </>
   );
+
+  const nsotDomainGroups = useMemo(
+    () => groupKindsByNsotDomain(allKindDescriptors),
+    [allKindDescriptors],
+  );
+
+  const openDraftCount = useMemo(
+    () =>
+      branches.filter(
+        (b) =>
+          b.branch_id !== 0 &&
+          (b.status === "open" ||
+            b.status === "pending_human_approval" ||
+            b.status === "conflict_requires_rebase"),
+      ).length,
+    [branches],
+  );
+
+  const activeNsotMeta = useMemo(
+    () =>
+      activeKindDescriptor !== null
+        ? describeNsotKind(activeKindDescriptor)
+        : activeFallbackKind !== null
+          ? describeNsotKind(activeFallbackKind)
+          : null,
+    [activeKindDescriptor, activeFallbackKind],
+  );
+
+  const activeDetailMeta = useMemo(
+    () =>
+      activeDetailKind !== null
+        ? describeNsotKind(activeDetailKind)
+        : activeDetailEntity !== null
+          ? describeNsotKind({
+              kind_id: activeDetailEntity.kind_id,
+              pack_id: "core",
+              name: activeDetailEntity.kind_id,
+            })
+          : null,
+    [activeDetailKind, activeDetailEntity],
+  );
+
+  const namespaceBreadcrumbLabel =
+    activeNamespaceId === DEFAULT_NAMESPACE_ID ? "default" : activeNamespaceId;
+
+  const breadcrumbParts = useMemo<ReadonlyArray<string>>(() => {
+    if (systemViewOpen) {
+      if (settingsSection.startsWith("ext:")) {
+        const extId = settingsSection.slice(4);
+        const found = (bootstrap?.plugins ?? []).find((p) => p.id === extId);
+        return [
+          namespaceBreadcrumbLabel,
+          "Settings",
+          found ? formatPluginDisplayTitle(found) : extId,
+        ];
+      }
+      const secTitle =
+        settingsSection === "appearance"
+          ? "Appearance & views"
+          : settingsSection === "packs"
+            ? "Schema packs"
+            : settingsSection === "extensions"
+              ? "Extensions"
+              : "General";
+      return [namespaceBreadcrumbLabel, "Settings", secTitle];
+    }
+    if (activeFullPageMount !== null) {
+      return [
+        namespaceBreadcrumbLabel,
+        "Settings",
+        activeFullPageMount.slot.label ?? activeFullPageMount.plugin.id,
+      ];
+    }
+    if (activeView === "drift") {
+      return [namespaceBreadcrumbLabel, "Assurance", "State drift"];
+    }
+    if (activeView === "branches") {
+      return [
+        namespaceBreadcrumbLabel,
+        "Assurance",
+        activeBranch.branch_id === 0
+          ? "Change proposals"
+          : cleanBranchName(activeBranch.name, activeBranch.branch_id),
+      ];
+    }
+    if (entitiesSubView.mode === "detail" && activeDetailEntity !== null) {
+      return [
+        namespaceBreadcrumbLabel,
+        activeDetailMeta?.domainLabel ?? "Inventory",
+        activeDetailMeta?.plural ?? activeDetailEntity.kind_id,
+        resolveEntityHumanLabel(activeDetailEntity, activeDetailKind, null),
+      ];
+    }
+    if (entitiesSubView.mode === "relations") {
+      const relKind = kindDescriptorById.get(entitiesSubView.rootKindId);
+      const relMeta = relKind ? describeNsotKind(relKind) : null;
+      return [
+        namespaceBreadcrumbLabel,
+        relMeta?.domainLabel ?? "Inventory",
+        relMeta?.plural ?? entitiesSubView.rootKindId,
+        "Topology",
+      ];
+    }
+    return [
+      namespaceBreadcrumbLabel,
+      activeNsotMeta?.domainLabel ?? "DCIM",
+      activeNsotMeta?.plural ?? (selectedKindId || "Inventory"),
+    ];
+  }, [
+    namespaceBreadcrumbLabel,
+    systemViewOpen,
+    settingsSection,
+    bootstrap?.plugins,
+    activeFullPageMount,
+    activeView,
+    activeBranch.branch_id,
+    activeBranch.name,
+    entitiesSubView,
+    activeDetailEntity,
+    activeDetailKind,
+    activeDetailMeta,
+    activeNsotMeta,
+    selectedKindId,
+    kindDescriptorById,
+  ]);
+
+  const pajamasSidebarGroups = useMemo<ReadonlyArray<PajamasNavGroup>>(() => {
+    const groups: PajamasNavGroup[] = [];
+
+    for (const group of nsotDomainGroups) {
+      const visibleItems = group.items.filter(
+        (item) => !item.isSubResource || selectedKindId === item.kindId,
+      );
+      if (visibleItems.length === 0) {
+        continue;
+      }
+      const groupIcon =
+        group.domain === "ipam" ? (
+          <IconWorld stroke={1.75} aria-hidden="true" />
+        ) : group.domain === "routing" ? (
+          <IconActivity stroke={1.75} aria-hidden="true" />
+        ) : (
+          <IconServer stroke={1.75} aria-hidden="true" />
+        );
+
+      groups.push({
+        id: group.domain,
+        label: group.label,
+        icon: groupIcon,
+        items: visibleItems.map((entry) => ({
+          id: entry.kindId,
+          title: entry.plural,
+          isActive:
+            !systemViewOpen &&
+            activeFullPageMount === null &&
+            activeView === "entities" &&
+            selectedKindId === entry.kindId,
+          onSelect: () => selectKindAndNavigate(entry.kindId),
+        })),
+      });
+    }
+
+    groups.push({
+      id: "assurance",
+      label: "Assurance",
+      icon: <IconGitPullRequest stroke={1.75} aria-hidden="true" />,
+      items: [
+        {
+          id: "view-drift",
+          title: "State drift",
+          isActive:
+            !systemViewOpen &&
+            activeFullPageMount === null &&
+            activeView === "drift",
+          count: driftRows.length > 0 ? driftRows.length : undefined,
+          onSelect: () => navigateToView("drift"),
+        },
+        {
+          id: "view-branches",
+          title: "Change proposals",
+          isActive:
+            !systemViewOpen &&
+            activeFullPageMount === null &&
+            activeView === "branches",
+          count: openDraftCount > 0 ? openDraftCount : undefined,
+          onSelect: () => navigateToView("branches"),
+        },
+        {
+          id: "view-provenance",
+          title: "Provenance",
+          isActive: provenanceOpen,
+          onSelect: openProvenanceDrawer,
+        },
+      ],
+    });
+
+    const installedPlugins = bootstrap?.plugins ?? [];
+    const settingsItems: PajamasNavSubItem[] = [
+      {
+        id: "settings-general",
+        title: "General",
+        isActive: systemViewOpen && settingsSection === "general",
+        onSelect: () => openSettingsSection("general"),
+      },
+      {
+        id: "settings-appearance",
+        title: "Appearance & views",
+        isActive: systemViewOpen && settingsSection === "appearance",
+        onSelect: () => openSettingsSection("appearance"),
+      },
+      {
+        id: "settings-access",
+        title: "Access & principals",
+        isActive: aclDrawerOpen,
+        onSelect: openAclDrawer,
+      },
+      {
+        id: "settings-bulk",
+        title: "Bulk import & export",
+        isActive: bulkDataOpen,
+        onSelect: openBulkDataDrawer,
+      },
+      {
+        id: "settings-packs",
+        title: "Schema packs",
+        isActive: systemViewOpen && settingsSection === "packs",
+        count:
+          (bootstrap?.packs.length ?? 0) > 0
+            ? bootstrap?.packs.length
+            : undefined,
+        onSelect: () => openSettingsSection("packs"),
+      },
+      {
+        id: "settings-extensions",
+        title: "Extensions",
+        isActive: systemViewOpen && settingsSection === "extensions",
+        count:
+          installedPlugins.length > 0 ? installedPlugins.length : undefined,
+        onSelect: () => openSettingsSection("extensions"),
+      },
+    ];
+
+    installedPlugins.forEach((plugin, idx) => {
+      const extSec: SettingsSectionId = `ext:${plugin.id}`;
+      const fullPageIdx = fullPageMounts.findIndex(
+        (m) => m.plugin.id === plugin.id,
+      );
+      const fullPageKey =
+        fullPageIdx >= 0 ? `${plugin.id}::${fullPageIdx}` : null;
+      settingsItems.push({
+        id: `settings-ext-${plugin.id}`,
+        title: formatPluginDisplayTitle(plugin),
+        sectionHeader: idx === 0 ? "Extension settings" : undefined,
+        isActive:
+          (systemViewOpen && settingsSection === extSec) ||
+          (fullPageKey !== null &&
+            activeFullPageMount !== null &&
+            activeExtensionPageKey === fullPageKey),
+        onSelect: () => openSettingsSection(extSec),
+      });
+    });
+
+    groups.push({
+      id: "settings",
+      label: "Settings",
+      icon: <IconSettings stroke={1.75} aria-hidden="true" />,
+      pinnedToBottom: true,
+      items: settingsItems,
+    });
+
+    return groups;
+  }, [
+    nsotDomainGroups,
+    selectedKindId,
+    systemViewOpen,
+    settingsSection,
+    activeFullPageMount,
+    activeExtensionPageKey,
+    activeView,
+    driftRows.length,
+    openDraftCount,
+    provenanceOpen,
+    aclDrawerOpen,
+    bulkDataOpen,
+    bootstrap?.packs.length,
+    bootstrap?.plugins,
+    fullPageMounts,
+    selectKindAndNavigate,
+    navigateToView,
+    openProvenanceDrawer,
+    openSettingsSection,
+    openAclDrawer,
+    openBulkDataDrawer,
+  ]);
+
+  const handleToggleColorScheme = useCallback(() => {
+    const nextScheme =
+      activeThemeSnap.color_scheme === "dark" ? "light" : "dark";
+    tokenSync.applyAndBroadcast({ color_scheme: nextScheme });
+    void handleUpdatePreferences({
+      ...preferences,
+      color_scheme: nextScheme,
+    });
+  }, [
+    activeThemeSnap.color_scheme,
+    tokenSync,
+    handleUpdatePreferences,
+    preferences,
+  ]);
+
+  const handleToggleDensity = useCallback(() => {
+    const nextDensity =
+      activeThemeSnap.density === "compact" ? "default" : "compact";
+    tokenSync.applyAndBroadcast({ density: nextDensity });
+    void handleUpdatePreferences({
+      ...preferences,
+      density: nextDensity,
+    });
+  }, [
+    activeThemeSnap.density,
+    tokenSync,
+    handleUpdatePreferences,
+    preferences,
+  ]);
+
+  const handleSignOutAction = useCallback(() => {
+    void logoutSession().finally(() => {
+      clearBearerToken();
+      resetThemeOverride();
+      onSignOut();
+    });
+  }, [onSignOut]);
 
   return (
     <KeyboardRouter
@@ -2079,722 +2569,402 @@ function ShellWorkspace({
       onActivateRow={handleActivateRow}
       onQuickSearch={() => setCommandBarOpen(true)}
       onToggleNav={handleToggleNav}
-      onToggleInspector={handleToggleInspector}
+      onToggleInspector={() => {
+        handleToggleInspector();
+        setDetailsPanelMode((prev) => (prev === "closed" ? "open" : "closed"));
+      }}
       onToggleBottomDrawer={handleToggleBottomDrawer}
       onQuickEntityJump={() => setCommandBarOpen(true)}
       onReviewStagedDiff={() => navigateToView("branches")}
     >
-      <div ref={attachShellRef} className="marrow-shell">
-        <Surface
-          as="header"
-          border="bottom"
-          padded={false}
-          className="marrow-topbar"
+      <div
+        ref={attachShellRef}
+        className="flex h-dvh w-dvw flex-col overflow-hidden bg-sidebar font-sans text-foreground"
+      >
+        {/* 1. Pajamas Global Top Bar (48px Chrome — Brand | Search or go to [/] | Branch + Counters + Avatar) */}
+        <header
+          className="grid h-12 shrink-0 grid-cols-[1fr_minmax(220px,460px)_1fr] items-center gap-4 px-3"
+          data-workbench-region="topbar"
           aria-label="Host Shell Toolbar"
+          tabIndex={-1}
         >
-          <div className="marrow-topbar-group">
-            <span className="marrow-brand">
-              Marrow
-              <span className="marrow-brand-tag">
-                {bootstrap?.layers[0] ?? "core"}
-              </span>
+          <div className="flex min-w-0 items-center gap-2.5 pl-0.5">
+            <span
+              className="inline-flex size-7 shrink-0 items-center justify-center rounded-[7px] bg-sidebar-primary text-sidebar-primary-foreground"
+              aria-hidden="true"
+            >
+              <svg
+                viewBox="0 0 24 24"
+                className="size-[15px]"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={2.1}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M4 18V6l8 7 8-7v12" />
+              </svg>
             </span>
+            <span className="truncate text-sm font-semibold tracking-tight text-sidebar-foreground">
+              Marrow
+            </span>
+          </div>
+
+          <button
+            type="button"
+            aria-label="Open Command Bar"
+            title="Search or go to (Cmd+K / Ctrl+K)"
+            onClick={() => setCommandBarOpen(true)}
+            className="flex h-8 w-full min-w-0 items-center justify-between gap-2 rounded-lg border border-border bg-card px-2.5 text-[13px] text-muted-foreground transition-colors hover:border-ring/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <span className="inline-flex min-w-0 items-center gap-2 truncate">
+              <IconSearch
+                stroke={1.8}
+                className="size-3.5 shrink-0"
+                aria-hidden="true"
+              />
+              <span className="truncate">Search or go to…</span>
+            </span>
+            <kbd className="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded border border-border bg-muted px-1 font-mono text-[11px] text-muted-foreground">
+              /
+            </kbd>
+          </button>
+
+          <div className="flex min-w-0 items-center justify-end gap-1.5">
             <BranchSwitcher />
-            <NamespaceSwitcher
-              activeNamespaceId={activeNamespaceId}
-              onSelectNamespace={handleSelectNamespace}
-              refreshTick={refreshTick}
+
+            <div
+              className="mx-0.5 h-[18px] w-px shrink-0 bg-sidebar-border"
+              aria-hidden="true"
+            />
+
+            <button
+              type="button"
+              onClick={() => navigateToView("drift")}
+              aria-label={`Open State Drift (${driftRows.length})`}
+              title={`State drift (${driftRows.length})`}
+              className="inline-flex h-[30px] items-center gap-1 rounded-lg px-2 text-xs font-medium tabular-nums text-sidebar-foreground transition-colors hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <IconActivity
+                stroke={1.8}
+                className="size-3.5 shrink-0"
+                aria-hidden="true"
+              />
+              <span>{driftRows.length}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => navigateToView("branches")}
+              aria-label={`Open Change Proposals (${openDraftCount})`}
+              title={`Change proposals (${openDraftCount})`}
+              className="inline-flex h-[30px] items-center gap-1 rounded-lg px-2 text-xs font-medium tabular-nums text-sidebar-foreground transition-colors hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <IconGitPullRequest
+                stroke={1.8}
+                className="size-3.5 shrink-0"
+                aria-hidden="true"
+              />
+              <span>{openDraftCount}</span>
+            </button>
+
+            <UiButton
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Toggle Color Theme"
+              title={
+                activeThemeSnap.color_scheme === "dark"
+                  ? "Switch to Light Mode"
+                  : "Switch to Dark Mode"
+              }
+              onClick={handleToggleColorScheme}
+            >
+              {activeThemeSnap.color_scheme === "dark" ? (
+                <IconSun
+                  stroke={1.7}
+                  className="size-4"
+                  aria-hidden="true"
+                />
+              ) : (
+                <IconMoon
+                  stroke={1.7}
+                  className="size-4"
+                  aria-hidden="true"
+                />
+              )}
+            </UiButton>
+
+            <NavUser
+              principalId={principal?.principal_id ?? "Operator"}
+              principalType={principal?.principal_type ?? "human"}
+              colorScheme={activeThemeSnap.color_scheme}
+              density={activeThemeSnap.density}
+              onToggleColorScheme={handleToggleColorScheme}
+              onToggleDensity={handleToggleDensity}
+              onOpenBulkData={openBulkDataDrawer}
+              onOpenSystemView={openSystemView}
+              onOpenAcl={openAclDrawer}
+              onSignOut={handleSignOutAction}
             />
           </div>
+        </header>
 
-          <div className="marrow-topbar-group">
-            <Button
-              type="button"
-              variant="secondary"
-              compact
-              onClick={openProvenanceDrawer}
-            >
-              Provenance
-            </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              compact
-              onClick={openBulkDataDrawer}
-            >
-              Data
-            </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              compact
-              onClick={openAclDrawer}
-            >
-              Access
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              compact
-              disabled={loading}
-              onClick={() => setRefreshTick((t) => t + 1)}
-            >
-              Refresh
-            </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              compact
-              aria-label="Open Command Bar"
-              onClick={() => setCommandBarOpen(true)}
-            >
-              Command Bar <span className="marrow-kbd-hint">Cmd+K</span>
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              compact
-              onClick={() => {
-                void logoutSession().finally(() => {
-                  clearBearerToken();
-                  resetThemeOverride();
-                  onSignOut();
-                });
-              }}
-            >
-              Sign Out
-            </Button>
-          </div>
-        </Surface>
+        {/* 2. Body Row: Pajamas Left Sidebar + Co-Primary Rounded Panel Stage */}
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          <AppSidebar
+            collapsed={layout.navCollapsed}
+            onToggleCollapse={handleToggleNav}
+            namespaceProps={{
+              activeNamespaceId,
+              onSelectNamespace: handleSelectNamespace,
+              refreshTick,
+            }}
+            groups={pajamasSidebarGroups}
+          />
 
-        <div className="marrow-workspace">
-          <nav
-            className="marrow-activity-rail"
-            data-workbench-region="rail"
-            aria-label="Activity Rail"
-            tabIndex={-1}
-          >
-            <div className="marrow-activity-group">
-              <button
-                type="button"
-                className="marrow-activity-btn"
-                aria-label="Entities View"
-                title="Entities (g l)"
-                aria-pressed={
-                  activeFullPageMount === null && activeView === "entities"
-                }
-                onClick={() => navigateToView("entities")}
+          <div className="flex min-h-0 min-w-0 flex-1 items-stretch gap-2 pr-2 pb-2">
+            {/* Current Context Panel (Static Panel) */}
+            {detailsPanelMode !== "maximized" ? (
+              <main
+                data-workbench-region="stage"
+                aria-label="Active Workspace View"
+                className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-border bg-background"
               >
-                <span aria-hidden="true">EN</span>
-              </button>
-              <button
-                type="button"
-                className="marrow-activity-btn"
-                aria-label="Drift Inbox View"
-                title="Drift Inbox (g d)"
-                aria-pressed={
-                  activeFullPageMount === null && activeView === "drift"
-                }
-                onClick={() => navigateToView("drift")}
-              >
-                <span aria-hidden="true">DR</span>
-              </button>
-              <button
-                type="button"
-                className="marrow-activity-btn"
-                aria-label="Branches and Diff View"
-                title="Branches (g b)"
-                aria-pressed={
-                  !systemViewOpen &&
-                  activeFullPageMount === null &&
-                  activeView === "branches"
-                }
-                onClick={() => navigateToView("branches")}
-              >
-                <span aria-hidden="true">BR</span>
-              </button>
-              <button
-                type="button"
-                className="marrow-activity-btn"
-                aria-label="System and Extensions View"
-                title="System and Extensions"
-                aria-pressed={systemViewOpen}
-                onClick={openSystemView}
-              >
-                <span aria-hidden="true">SY</span>
-              </button>
-            </div>
-
-            <div className="marrow-activity-group">
-              <button
-                type="button"
-                className="marrow-activity-btn"
-                aria-label="Toggle Primary Navigation"
-                title="Toggle Primary Navigation (Ctrl+B)"
-                aria-expanded={!layout.navCollapsed}
-                onClick={handleToggleNav}
-              >
-                <span aria-hidden="true">NV</span>
-              </button>
-              <button
-                type="button"
-                className="marrow-activity-btn"
-                aria-label="Toggle Contextual Inspector"
-                title="Toggle Contextual Inspector (Ctrl+Alt+I)"
-                aria-expanded={!layout.inspectorCollapsed}
-                onClick={handleToggleInspector}
-              >
-                <span aria-hidden="true">IN</span>
-              </button>
-              <button
-                type="button"
-                className="marrow-activity-btn"
-                aria-label="Toggle Bottom Workspace Drawer"
-                title="Toggle Bottom Workspace Drawer (Ctrl+J)"
-                aria-expanded={!layout.drawerCollapsed}
-                onClick={handleToggleBottomDrawer}
-              >
-                <span aria-hidden="true">DW</span>
-              </button>
-            </div>
-          </nav>
-
-          <Surface
-            as="aside"
-            border="right"
-            padded={false}
-            className="marrow-rail marrow-pane"
-            data-workbench-region="nav"
-            data-collapsed={layout.navCollapsed ? "true" : undefined}
-            inert={layout.navCollapsed ? true : undefined}
-            aria-label="Blueprint Navigation Rail"
-            tabIndex={-1}
-          >
-            <div className="marrow-rail-section">
-              <p className="marrow-rail-heading">Workspace</p>
-              <button
-                type="button"
-                className="marrow-rail-item"
-                aria-current={
-                  activeFullPageMount === null && activeView === "drift"
-                    ? "page"
-                    : undefined
-                }
-                onClick={() => navigateToView("drift")}
-              >
-                <span>Drift Inbox</span>
-                <StatusDot
-                  status={driftRows.length > 0 ? "drift" : "ok"}
-                  label={
-                    driftRows.length > 0
-                      ? `${driftRows.length} Drift`
-                      : "In sync"
-                  }
-                  mono={driftRows.length > 0}
-                />
-              </button>
-              <button
-                type="button"
-                className="marrow-rail-item"
-                aria-current={
-                  activeFullPageMount === null && activeView === "branches"
-                    ? "page"
-                    : undefined
-                }
-                onClick={() => navigateToView("branches")}
-              >
-                <span>Branches</span>
-                <span className="marrow-kbd-hint">{branches.length}</span>
-              </button>
-            </div>
-
-            <div className="marrow-rail-section">
-              <p className="marrow-rail-heading">Schema Packs</p>
-              {railKindsByPack.length === 0 ? (
-                <p className="marrow-pack-empty">
-                  No active Schema Packs exist.
-                </p>
-              ) : (
-                railKindsByPack.map(([packId, packKinds]) => (
-                  <details key={packId} className="marrow-pack-group" open>
-                    <summary className="marrow-pack-summary">
-                      <span>{packId}</span>
-                      <span className="marrow-kbd-hint">
-                        {packKinds.length}
-                      </span>
-                    </summary>
-                    <div className="marrow-pack-kinds">
-                      {packKinds.map((entry) => {
-                        const isCurrent =
-                          activeFullPageMount === null &&
-                          activeView === "entities" &&
-                          selectedKindId === entry.kindId;
+                <div className="flex h-10 shrink-0 items-center justify-between gap-3 border-b border-border px-4">
+                  <Breadcrumb>
+                    <BreadcrumbList>
+                      {breadcrumbParts.map((part, idx) => {
+                        const isLast = idx === breadcrumbParts.length - 1;
                         return (
-                          <button
-                            key={entry.kindId}
-                            type="button"
-                            className="marrow-rail-item"
-                            aria-current={isCurrent ? "page" : undefined}
-                            onClick={() => {
-                              selectKindAndNavigate(entry.kindId);
-                            }}
-                          >
-                            <span>{entry.displayName}</span>
-                            <span className="marrow-kbd-hint">
-                              e{entry.storageEpoch}
-                            </span>
-                          </button>
+                          <React.Fragment key={`${idx}-${part}`}>
+                            {idx > 0 ? <BreadcrumbSeparator /> : null}
+                            <BreadcrumbItem>
+                              {isLast ? (
+                                <BreadcrumbPage className="font-semibold">
+                                  {part}
+                                </BreadcrumbPage>
+                              ) : (
+                                <span>{part}</span>
+                              )}
+                            </BreadcrumbItem>
+                          </React.Fragment>
                         );
                       })}
-                    </div>
-                  </details>
-                ))
-              )}
-            </div>
+                    </BreadcrumbList>
+                  </Breadcrumb>
 
-            {fullPageMounts.length > 0 ? (
-              <div className="marrow-rail-section">
-                <p className="marrow-rail-heading">Extensions</p>
-                {fullPageMounts.map((mount, idx) => {
-                  const pageKey = `${mount.plugin.id}::${idx}`;
-                  const isCurrent =
-                    activeFullPageMount !== null &&
-                    activeExtensionPageKey === pageKey;
-                  return (
-                    <button
-                      key={pageKey}
-                      type="button"
-                      className="marrow-rail-item"
-                      aria-current={isCurrent ? "page" : undefined}
-                      onClick={() => store.openExtensionPage(pageKey)}
-                    >
-                      <span>{mount.slot.label ?? mount.plugin.id}</span>
-                      <span className="marrow-kbd-hint">
-                        {mount.plugin.version}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            ) : null}
-          </Surface>
-
-          <div
-            className="marrow-sash marrow-sash--nav"
-            data-sash="nav"
-            data-sash-collapsed={layout.navCollapsed ? "true" : undefined}
-            aria-hidden="true"
-            onPointerDown={(e) => handleSashPointerDown("nav", e)}
-            onPointerMove={(e) => handleSashPointerMove("nav", e)}
-            onPointerUp={(e) => finishSashPointerDrag("nav", e)}
-            onPointerCancel={(e) => finishSashPointerDrag("nav", e)}
-          />
-
-          <Surface
-            as="main"
-            border="none"
-            padded={false}
-            className="marrow-main marrow-pane"
-            data-workbench-region="stage"
-            aria-label="Active Workspace View"
-            tabIndex={-1}
-          >
-            {compareTargetRef !== null ? (
-              <div className="marrow-stage-compare">
-                <div className="marrow-stage-compare__primary">
-                  {stagePrimaryContent}
-                </div>
-                <section
-                  className="marrow-compare-pane"
-                  aria-label="Compare Target Snapshot"
-                >
-                  <div className="marrow-view-header">
-                    <div className="marrow-view-title-group">
-                      <h2 className="marrow-view-title">
-                        {`Compare: ${compareBranchRecord?.name ?? compareTargetRef}`}
-                      </h2>
-                      <span className="marrow-view-meta">
-                        {compareBranchRecord?.snapshot_id ?? "target snapshot"}
-                      </span>
-                    </div>
-                    <div className="marrow-inline-chips">
-                      <Button
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {activeBranch.branch_id !== 0 &&
+                    activeView !== "branches" ? (
+                      <UiButton
                         type="button"
-                        variant="secondary"
-                        compact
+                        variant="outline"
+                        size="sm"
+                        className="h-7 text-xs"
                         onClick={() => navigateToView("branches")}
                       >
-                        Open Full Branch Diff
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        compact
-                        onClick={() =>
-                          store.updateQueryImmediate({ compare: undefined })
-                        }
-                      >
-                        Exit Compare
-                      </Button>
+                        Review Change
+                      </UiButton>
+                    ) : null}
+
+                    <UiButton
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
+                      disabled={loading}
+                      onClick={() => setRefreshTick((t) => t + 1)}
+                    >
+                      <IconRefresh
+                        stroke={1.7}
+                        className="size-3.5"
+                        aria-hidden="true"
+                      />
+                      <span>Refresh</span>
+                    </UiButton>
+
+                    <UiButton
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label="Toggle details panel"
+                      aria-expanded={detailsPanelMode !== "closed"}
+                      title="Toggle details panel"
+                      onClick={() =>
+                        setDetailsPanelMode((prev) =>
+                          prev === "closed" ? "open" : "closed",
+                        )
+                      }
+                    >
+                      <IconLayoutSidebarRight
+                        stroke={1.7}
+                        className="size-4"
+                        aria-hidden="true"
+                      />
+                    </UiButton>
+                  </div>
+                </div>
+
+                <div className="marrow-main flex-1 overflow-y-auto">
+                  <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-6 p-6">
+                    {stagePrimaryContent}
+                  </div>
+                </div>
+              </main>
+            ) : null}
+
+            {/* Details Panel (Dynamic Co-Primary Sibling Panel) */}
+            {detailsPanelMode !== "closed" ? (
+              <aside
+                data-workbench-region="inspector"
+                aria-label="Details panel"
+                className={
+                  detailsPanelMode === "maximized"
+                    ? "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-border bg-background"
+                    : "flex min-h-0 w-[clamp(320px,35vw,440px)] shrink-0 flex-col overflow-hidden rounded-xl border border-border bg-background"
+                }
+              >
+                <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border px-4">
+                  <span className="truncate text-[13px] font-semibold text-foreground">
+                    Details
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <UiButton
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={
+                        detailsPanelMode === "maximized"
+                          ? "Restore details panel"
+                          : "Maximize details panel"
+                      }
+                      title={
+                        detailsPanelMode === "maximized"
+                          ? "Restore panel"
+                          : "Maximize panel"
+                      }
+                      onClick={() => {
+                        handleToggleInspectorExpand();
+                        setDetailsPanelMode((prev) =>
+                          prev === "maximized" ? "open" : "maximized",
+                        );
+                      }}
+                    >
+                      {detailsPanelMode === "maximized" ? (
+                        <IconArrowsMinimize
+                          stroke={1.7}
+                          className="size-3.5"
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <IconArrowsMaximize
+                          stroke={1.7}
+                          className="size-3.5"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </UiButton>
+                    <UiButton
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label="Close details panel"
+                      title="Close details panel"
+                      onClick={() => setDetailsPanelMode("closed")}
+                    >
+                      <IconX
+                        stroke={1.7}
+                        className="size-4"
+                        aria-hidden="true"
+                      />
+                    </UiButton>
+                  </div>
+                </div>
+
+                <div className="flex-1 space-y-4 overflow-y-auto p-4 text-sm">
+                  <div className="rounded-lg border border-border p-3">
+                    <div className="text-xs font-medium text-muted-foreground">
+                      Active Context
+                    </div>
+                    <div className="mt-1 font-mono text-xs font-semibold text-foreground">
+                      {`${namespaceBreadcrumbLabel} · ${cleanBranchName(activeBranch.name, activeBranch.branch_id)} (${activeBranch.snapshot_id})`}
                     </div>
                   </div>
-                  <div className="marrow-compare-body">
-                    <div className="marrow-drawer-meta">
-                      <div className="marrow-meta-pair">
-                        <span className="marrow-meta-key">Active Branch</span>
-                        <span className="marrow-meta-val">
-                          {`${activeBranch.name} (${activeBranch.snapshot_id})`}
-                        </span>
-                      </div>
-                      <div className="marrow-meta-pair">
-                        <span className="marrow-meta-key">Target Branch</span>
-                        <span className="marrow-meta-val">
-                          {compareBranchRecord !== null
-                            ? `${compareBranchRecord.name} (${compareBranchRecord.snapshot_id})`
-                            : compareTargetRef}
-                        </span>
-                      </div>
-                      <div className="marrow-meta-pair">
-                        <span className="marrow-meta-key">
-                          Active Watermarks
-                        </span>
-                        <span className="marrow-meta-val">
-                          {`intended ${activeBranch.last_intended_seq} / observed ${activeBranch.last_observed_seq}`}
-                        </span>
-                      </div>
-                      <div className="marrow-meta-pair">
-                        <span className="marrow-meta-key">
-                          Target Watermarks
-                        </span>
-                        <span className="marrow-meta-val">
-                          {compareBranchRecord !== null
-                            ? `intended ${compareBranchRecord.last_intended_seq} / observed ${compareBranchRecord.last_observed_seq}`
-                            : "awaiting branch resolution"}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                </section>
-              </div>
-            ) : (
-              stagePrimaryContent
-            )}
-          </Surface>
 
-          <div
-            className="marrow-sash marrow-sash--inspector"
-            data-sash="inspector"
-            data-sash-collapsed={
-              layout.inspectorCollapsed ? "true" : undefined
-            }
-            aria-hidden="true"
-            onPointerDown={(e) => handleSashPointerDown("inspector", e)}
-            onPointerMove={(e) => handleSashPointerMove("inspector", e)}
-            onPointerUp={(e) => finishSashPointerDrag("inspector", e)}
-            onPointerCancel={(e) => finishSashPointerDrag("inspector", e)}
-          />
-
-          <Surface
-            as="aside"
-            border="left"
-            padded={false}
-            className="marrow-inspector marrow-pane"
-            data-workbench-region="inspector"
-            data-collapsed={layout.inspectorCollapsed ? "true" : undefined}
-            data-expanded={layout.inspectorExpanded ? "true" : undefined}
-            inert={layout.inspectorCollapsed ? true : undefined}
-            aria-label="Contextual Inspector"
-            tabIndex={-1}
-          >
-            <div className="marrow-inspector-header">
-              <h2 className="marrow-inspector-title">Contextual Inspector</h2>
-              <div className="marrow-inspector-actions">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  compact
-                  aria-pressed={layout.inspectorExpanded}
-                  onClick={handleToggleInspectorExpand}
-                >
-                  {layout.inspectorExpanded
-                    ? "Restore Inspector"
-                    : "Expand Inspector"}
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  compact
-                  title="Collapse Inspector (Ctrl+Alt+I)"
-                  onClick={handleToggleInspector}
-                >
-                  Collapse Inspector
-                </Button>
-              </div>
-            </div>
-
-            <div className="marrow-inspector-body">
-              <div className="marrow-drawer-meta">
-                <div className="marrow-meta-pair">
-                  <span className="marrow-meta-key">Active Branch</span>
-                  <span className="marrow-meta-val">{activeBranch.name}</span>
-                </div>
-                <div className="marrow-meta-pair">
-                  <span className="marrow-meta-key">Snapshot ID</span>
-                  <span className="marrow-meta-val">
-                    {activeBranch.snapshot_id}
-                  </span>
-                </div>
-                <div className="marrow-meta-pair">
-                  <span className="marrow-meta-key">Split Watermarks</span>
-                  <span className="marrow-meta-val">
-                    {`intended ${activeBranch.last_intended_seq} / observed ${activeBranch.last_observed_seq}`}
-                  </span>
-                </div>
-                <div className="marrow-meta-pair">
-                  <span className="marrow-meta-key">Schema Bundle ID</span>
-                  <span className="marrow-meta-val">
-                    {activeSchemaBundleId}
-                  </span>
-                </div>
-              </div>
-
-              <div className="marrow-plane-card">
-                <div className="marrow-plane-header">
-                  <span className="marrow-field-name">Open Drift Summary</span>
-                  <StatusDot
-                    status={scopedDrifts.length > 0 ? "drift" : "ok"}
-                    label={
-                      scopedDrifts.length > 0
-                        ? `${scopedDrifts.length} open`
-                        : "0 open"
-                    }
-                    mono
-                  />
-                </div>
-                <div className="marrow-field-list">
-                  <div className="marrow-field-row">
-                    <div className="marrow-field-top">
-                      <span className="marrow-field-name">Scope</span>
-                      <span className="marrow-field-value">
-                        {activeDetailEntity !== null
-                          ? `${activeDetailEntity.kind_id} / ${activeDetailEntity.entity_id}`
-                          : selectedKindId.length > 0
-                            ? selectedKindId
-                            : "All Schema Kinds"}
-                      </span>
-                    </div>
-                  </div>
-                  {scopedDrifts.length > 0 ? (
-                    <div className="marrow-field-row">
-                      <div className="marrow-field-top">
-                        <span className="marrow-field-name">
-                          {`Branch Total: ${driftRows.length} open`}
-                        </span>
+                  {activeDetailEntity !== null ? (
+                    <div className="space-y-2 rounded-lg border border-border p-3">
+                      <div className="text-xs font-medium text-muted-foreground">
+                        Selected Entity
+                      </div>
+                      <div className="font-semibold text-foreground">
+                        {resolveEntityHumanLabel(
+                          activeDetailEntity,
+                          activeDetailKind,
+                          null,
+                        )}
+                      </div>
+                      <div className="marrow-mono font-mono text-xs text-muted-foreground">
+                        {`${activeDetailEntity.kind_id} · ${activeDetailEntity.entity_id}`}
+                      </div>
+                      <div className="pt-1">
                         <Button
                           type="button"
                           variant="secondary"
+                          compact
+                          onClick={() =>
+                            store.openRelations(
+                              activeDetailEntity.kind_id,
+                              activeDetailEntity.entity_id,
+                              activeDetailEntity,
+                            )
+                          }
+                        >
+                          Inspect Topology
+                        </Button>
+                      </div>
+                    </div>
+                  ) : null}
+
+                  <div className="space-y-2 rounded-lg border border-border p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-muted-foreground">
+                        Scoped State Drift
+                      </span>
+                      <span className="font-mono text-xs font-semibold text-foreground">
+                        {scopedDrifts.length}
+                      </span>
+                    </div>
+                    {scopedDrifts.length === 0 ? (
+                      <p className="text-xs text-muted-foreground">
+                        No open drift records in current scope.
+                      </p>
+                    ) : (
+                      <div className="flex flex-wrap gap-2 pt-1">
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          compact
+                          onClick={() => openAdoptDriftDrawer(scopedDrifts)}
+                        >
+                          Adopt Drift
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
                           compact
                           onClick={() => navigateToView("drift")}
                         >
                           Open Drift Inbox
                         </Button>
                       </div>
-                    </div>
-                  ) : null}
+                    )}
+                  </div>
                 </div>
-              </div>
-
-              <div className="marrow-plane-card">
-                <div className="marrow-plane-header">
-                  <span className="marrow-field-name">
-                    Dual-Plane Quick Preview
-                  </span>
-                  <span className="marrow-kbd-hint">Intended vs Observed</span>
-                </div>
-                {activeDetailEntity !== null ? (
-                  <div className="marrow-field-list">
-                    {collectPreviewFieldNames(
-                      activeDetailEntity,
-                      activeDetailKind,
-                    ).map((fieldName) => {
-                      const fieldDesc = detailFieldMap.get(fieldName);
-                      const intendedVal =
-                        activeDetailEntity.intended?.[fieldName];
-                      const observedVal =
-                        activeDetailEntity.observed?.[fieldName];
-                      return (
-                        <div key={fieldName} className="marrow-field-row">
-                          <span className="marrow-field-name">{fieldName}</span>
-                          <div className="marrow-field-top">
-                            <span className="marrow-meta-key">Intended</span>
-                            <span className="marrow-field-value">
-                              {formatPreviewScalar(fieldDesc, intendedVal)}
-                            </span>
-                          </div>
-                          <div className="marrow-field-top">
-                            <span className="marrow-meta-key">Observed</span>
-                            <span className="marrow-field-value">
-                              {formatPreviewScalar(fieldDesc, observedVal)}
-                            </span>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                ) : selectedDriftRow !== null ? (
-                  <div className="marrow-field-list">
-                    <div className="marrow-field-row">
-                      <span className="marrow-field-name">
-                        {`${selectedDriftRow.kind_id} · ${selectedDriftRow.field_name}`}
-                      </span>
-                      <div className="marrow-field-top">
-                        <span className="marrow-meta-key">Intended</span>
-                        <span className="marrow-field-value">
-                          {formatPreviewScalar(
-                            undefined,
-                            selectedDriftRow.intended_value,
-                          )}
-                        </span>
-                      </div>
-                      <div className="marrow-field-top">
-                        <span className="marrow-meta-key">Observed</span>
-                        <span className="marrow-field-value">
-                          {formatPreviewScalar(
-                            undefined,
-                            selectedDriftRow.observed_value,
-                          )}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="marrow-field-list">
-                    <div className="marrow-field-row">
-                      <div className="marrow-field-top">
-                        <span className="marrow-field-name">Active Kind</span>
-                        <span className="marrow-field-value">
-                          {activeKindDescriptor?.kind_id ??
-                            (selectedKindId || "None")}
-                        </span>
-                      </div>
-                      <div className="marrow-field-top">
-                        <span className="marrow-meta-key">Schema Fields</span>
-                        <span className="marrow-field-value">
-                          {activeKindDescriptor !== null
-                            ? `${activeKindDescriptor.fields.length} declared`
-                            : "Select an Entity to compare planes"}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-          </Surface>
+              </aside>
+            ) : null}
+          </div>
         </div>
-
-        <div
-          className="marrow-sash marrow-sash--drawer"
-          data-sash="drawer"
-          data-sash-collapsed={layout.drawerCollapsed ? "true" : undefined}
-          aria-hidden="true"
-          onPointerDown={(e) => handleSashPointerDown("drawer", e)}
-          onPointerMove={(e) => handleSashPointerMove("drawer", e)}
-          onPointerUp={(e) => finishSashPointerDrag("drawer", e)}
-          onPointerCancel={(e) => finishSashPointerDrag("drawer", e)}
-        />
-
-        <Surface
-          as="section"
-          border="top"
-          padded={false}
-          className="marrow-bottom-drawer marrow-pane"
-          data-workbench-region="drawer"
-          data-collapsed={layout.drawerCollapsed ? "true" : undefined}
-          inert={layout.drawerCollapsed ? true : undefined}
-          aria-label="Bottom Workspace Drawer"
-          tabIndex={-1}
-        >
-          <div className="marrow-bottom-drawer-header">
-            <span className="marrow-inspector-title">
-              Bottom Workspace Drawer
-            </span>
-            <div className="marrow-inline-chips">
-              <Button
-                type="button"
-                variant="secondary"
-                compact
-                onClick={() => navigateToView("branches")}
-              >
-                Open Branch Diff
-              </Button>
-              <Button
-                type="button"
-                variant="secondary"
-                compact
-                onClick={openProvenanceDrawer}
-              >
-                Provenance & Revert
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                compact
-                title="Collapse Bottom Drawer (Ctrl+J)"
-                onClick={handleToggleBottomDrawer}
-              >
-                Collapse Drawer
-              </Button>
-            </div>
-          </div>
-
-          <div className="marrow-bottom-drawer-grid">
-            <div className="marrow-meta-pair">
-              <span className="marrow-meta-key">Staged Branch Status</span>
-              <span className="marrow-meta-val">
-                {`${activeBranch.name} (${activeBranch.status}) · ${principalCanWrite ? "branch_write" : "read_only"}`}
-              </span>
-            </div>
-            <div className="marrow-meta-pair">
-              <span className="marrow-meta-key">Open Drift Queue</span>
-              <span className="marrow-meta-val">
-                {`${driftRows.length} open on ${activeBranch.name}`}
-              </span>
-            </div>
-            <div className="marrow-meta-pair">
-              <span className="marrow-meta-key">Snapshot Lineage</span>
-              <span className="marrow-meta-val">
-                {`base ${activeBranch.base_snapshot_seq} -> head ${activeBranch.head_snapshot_seq ?? activeBranch.last_snapshot_seq}`}
-              </span>
-            </div>
-          </div>
-        </Surface>
-
-        <footer className="marrow-statusbar" aria-label="Workbench Status Bar">
-          <div className="marrow-statusbar-group">
-            <span className="marrow-statusbar-item">
-              {`Branch: ${activeBranch.name} (${activeBranch.snapshot_id})`}
-            </span>
-            <span className="marrow-statusbar-item">
-              {`Drift: ${driftRows.length} open`}
-            </span>
-          </div>
-          <div className="marrow-statusbar-group">
-            <span className="marrow-statusbar-item">
-              {`Context Epoch: ${contextEpoch}`}
-            </span>
-            <span className="marrow-statusbar-item">CSP: air-gap</span>
-            <button
-              type="button"
-              className="marrow-statusbar-btn"
-              aria-expanded={!layout.drawerCollapsed}
-              title="Toggle Bottom Workspace Drawer (Ctrl+J)"
-              onClick={handleToggleBottomDrawer}
-            >
-              Drawer
-            </button>
-          </div>
-        </footer>
 
         <section
           className="marrow-overlay-host"
@@ -2804,6 +2974,7 @@ function ShellWorkspace({
             open={typedFormState !== null}
             branch={activeBranch}
             kind={typedFormState?.kind ?? null}
+            allKinds={allKindDescriptors}
             existingEntity={typedFormState?.existingEntity ?? null}
             lockedJoinField={typedFormState?.lockedJoinField ?? null}
             principal={principal}

@@ -1,0 +1,72 @@
+{
+  "$schema": "https://ui.shadcn.com/schema/registry.json",
+  "items": [
+    {
+      "name": "marrow-theme",
+      "type": "registry:theme",
+      "title": "Marrow Theme",
+      "description": "Official shadcn Zinc theme bridged to the 13 --marrow-* tokens with status colors and Blueprint preset.",
+      "cssVars": {
+        "theme": {
+          "font-sans": "\"Geist\", Inter, ui-sans-serif, system-ui, sans-serif",
+          "font-mono": "\"Geist Mono\", \"JetBrains Mono\", ui-monospace, monospace",
+          "radius-sm": "calc(var(--radius) - 4px)",
+          "radius-md": "calc(var(--radius) - 2px)",
+          "radius-lg": "var(--radius)",
+          "radius-xl": "calc(var(--radius) + 4px)"
+        },
+        "light": {
+          "background": "#ffffff",
+          "foreground": "#09090b",
+          "card": "#ffffff",
+          "card-foreground": "#09090b",
+          "popover": "#ffffff",
+          "popover-foreground": "#09090b",
+          "primary": "#18181b",
+          "primary-foreground": "#fafafa",
+          "secondary": "#f4f4f5",
+          "secondary-foreground": "#18181b",
+          "muted": "#f4f4f5",
+          "muted-foreground": "#71717a",
+          "accent": "#f4f4f5",
+          "accent-foreground": "#18181b",
+          "destructive": "#dc2626",
+          "destructive-foreground": "#fafafa",
+          "border": "#e4e4e7",
+          "input": "#e4e4e7",
+          "ring": "#a1a1aa",
+          "radius": "0.625rem"
+        },
+        "dark": {
+          "background": "#09090b",
+          "foreground": "#fafafa",
+          "card": "#18181b",
+          "card-foreground": "#fafafa",
+          "popover": "#18181b",
+          "popover-foreground": "#fafafa",
+          "primary": "#fafafa",
+          "primary-foreground": "#18181b",
+          "secondary": "#27272a",
+          "secondary-foreground": "#fafafa",
+          "muted": "#27272a",
+          "muted-foreground": "#a1a1aa",
+          "accent": "#27272a",
+          "accent-foreground": "#fafafa",
+          "destructive": "#f87171",
+          "destructive-foreground": "#fafafa",
+          "border": "rgb(255 255 255 / 0.1)",
+          "input": "rgb(255 255 255 / 0.15)",
+          "ring": "#71717a",
+          "radius": "0.625rem"
+        }
+      },
+      "files": [
+        {
+          "path": "marrow-tokens.css",
+          "type": "registry:style",
+          "target": "styles/marrow-tokens.css"
+        }
+      ]
+    }
+  ]
+}

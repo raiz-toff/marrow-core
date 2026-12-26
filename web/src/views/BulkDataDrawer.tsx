@@ -1,14 +1,25 @@
 import { useId, useState, type ChangeEvent, type FormEvent } from "react";
 import { Button, Drawer, Input, StatusDot } from "@marrow/ui-primitives";
+import {
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import { cn } from "cn";
 import { exportBranchData, importBranchData } from "../api/client";
 import { MarrowApiError } from "../api/errors";
-import type {
-  BranchRecord,
-  BulkDataFormat,
-  BulkExportResponse,
-  BulkImportResponse,
-  SchemaKindRecord,
+import {
+  DEFAULT_NAMESPACE_ID,
+  type BranchRecord,
+  type BulkDataFormat,
+  type BulkExportResponse,
+  type BulkImportResponse,
+  type SchemaKindRecord,
 } from "../api/types";
+import { cleanBranchName, formatShortId } from "../lib/nsotCatalog";
 import { StatusBanner } from "../shell/StatusBanner";
 
 export interface BulkDataDrawerProps {
@@ -22,6 +33,8 @@ export interface BulkDataDrawerProps {
 }
 
 const MAX_IMPORT_BYTES = 4 * 1024 * 1024;
+const SELECT_CLASS =
+  "flex h-9 w-full rounded-lg border border-input bg-background px-3 py-1 text-sm text-foreground shadow-2xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50";
 
 export function BulkDataDrawer({
   open,
@@ -64,7 +77,12 @@ export function BulkDataDrawer({
   } | null>(null);
 
   const isMainBranch = branch.branch_id === 0;
-  const resolvedExportKind = exportKind || defaultKindId || kinds[0]?.kind_id || "";
+  const resolvedExportKind =
+    exportKind || defaultKindId || kinds[0]?.kind_id || "";
+  const namespaceLabel =
+    activeNamespaceId === DEFAULT_NAMESPACE_ID
+      ? "default"
+      : formatShortId(activeNamespaceId);
 
   async function handleFileSelect(
     event: ChangeEvent<HTMLInputElement>,
@@ -225,20 +243,25 @@ export function BulkDataDrawer({
   return (
     <Drawer
       open={open}
-      title="Bulk Import and Export"
-      subtitle={`${branch.name} (${branch.snapshot_id})`}
+      title="Bulk Import & Export"
+      subtitle={`${cleanBranchName(branch.name, branch.branch_id)} · Namespace ${namespaceLabel}`}
       onClose={onClose}
     >
-      <div className="marrow-drawer-stack">
+      <div className="space-y-5">
         <div
-          className="marrow-bulk-tabs"
+          className="grid grid-cols-2 gap-1 rounded-lg bg-muted p-1"
           role="tablist"
           aria-label="Bulk data mode"
         >
           <button
             type="button"
             role="tab"
-            className="marrow-bulk-tab"
+            className={cn(
+              "h-8 rounded-md text-xs font-medium transition-colors",
+              activeTab === "import"
+                ? "bg-background text-foreground shadow-2xs"
+                : "text-muted-foreground hover:text-foreground",
+            )}
             aria-selected={activeTab === "import"}
             onClick={() => {
               setActiveTab("import");
@@ -250,7 +273,12 @@ export function BulkDataDrawer({
           <button
             type="button"
             role="tab"
-            className="marrow-bulk-tab"
+            className={cn(
+              "h-8 rounded-md text-xs font-medium transition-colors",
+              activeTab === "export"
+                ? "bg-background text-foreground shadow-2xs"
+                : "text-muted-foreground hover:text-foreground",
+            )}
             aria-selected={activeTab === "export"}
             onClick={() => {
               setActiveTab("export");
@@ -271,62 +299,86 @@ export function BulkDataDrawer({
 
         {activeTab === "import" ? (
           <form
-            className="marrow-form-grid"
+            className="space-y-4"
             onSubmit={(event) => {
               void handleImportSubmit(event);
             }}
           >
             {isMainBranch && (
-              <div className="marrow-auth-notice">
+              <div className="rounded-lg border border-border bg-muted/40 px-3.5 py-2.5 text-xs text-muted-foreground">
                 Direct writes to main are blocked. Enter a new Branch name to
                 stage imported rows.
               </div>
             )}
 
-            <div className="marrow-drawer-meta">
-              <div className="marrow-meta-pair">
-                <span className="marrow-meta-key">Source Branch</span>
-                <span className="marrow-meta-val">{branch.name}</span>
+            <div className="grid grid-cols-2 gap-3 rounded-lg border border-border bg-muted/20 p-3 text-xs">
+              <div>
+                <p className="text-muted-foreground">Workspace</p>
+                <p className="font-medium text-foreground">
+                  {cleanBranchName(branch.name, branch.branch_id)}
+                </p>
               </div>
-              <div className="marrow-meta-pair">
-                <span className="marrow-meta-key">Namespace Scope</span>
-                <span className="marrow-meta-val">{activeNamespaceId}</span>
+              <div>
+                <p className="text-muted-foreground">Namespace</p>
+                <p className="font-medium text-foreground">{namespaceLabel}</p>
               </div>
             </div>
 
-            <div className="marrow-form-row">
-              <label className="marrow-branch-label" htmlFor={formatId}>
-                Format
-              </label>
+            <div className="space-y-2">
+              <Label htmlFor={formatId}>Format</Label>
               <select
                 id={formatId}
-                className="marrow-select"
+                className={SELECT_CLASS}
                 value={importFormat}
                 onChange={(event) =>
                   setImportFormat(event.target.value as BulkDataFormat)
                 }
               >
-                <option value="yaml">YAML</option>
-                <option value="ndjson">NDJSON</option>
-                <option value="csv">CSV</option>
+                <option
+                  value="yaml"
+                  className="bg-popover text-popover-foreground"
+                >
+                  YAML
+                </option>
+                <option
+                  value="ndjson"
+                  className="bg-popover text-popover-foreground"
+                >
+                  NDJSON
+                </option>
+                <option
+                  value="csv"
+                  className="bg-popover text-popover-foreground"
+                >
+                  CSV
+                </option>
               </select>
             </div>
 
-            <div className="marrow-form-row">
-              <label className="marrow-branch-label" htmlFor={kindId}>
+            <div className="space-y-2">
+              <Label htmlFor={kindId}>
                 {importFormat === "csv"
-                  ? "Schema Kind (Required)"
-                  : "Schema Kind (Optional)"}
-              </label>
+                  ? "Object Type (Required)"
+                  : "Object Type (Optional)"}
+              </Label>
               <select
                 id={kindId}
-                className="marrow-select"
+                className={SELECT_CLASS}
                 value={importKind}
                 onChange={(event) => setImportKind(event.target.value)}
               >
-                <option value="">Detect from payload</option>
+                <option
+                  value=""
+                  className="bg-popover text-popover-foreground"
+                >
+                  Detect from payload
+                </option>
                 {kinds.map((k) => (
-                  <option key={k.kind_id} value={k.kind_id}>
+                  <option
+                    key={k.kind_id}
+                    value={k.kind_id}
+                    className="bg-popover text-popover-foreground"
+                  >
                     {k.kind_id}
                   </option>
                 ))}
@@ -340,20 +392,18 @@ export function BulkDataDrawer({
                   ? "New Branch Name (Required)"
                   : "New Branch Name (Optional)"
               }
-              hint="Creates a staging Branch from the active snapshot."
+              hint="Creates a staging Change Request from the active workspace."
               mono
               value={newBranchName}
               onChange={(event) => setNewBranchName(event.target.value)}
             />
 
-            <div className="marrow-form-row">
-              <label className="marrow-branch-label" htmlFor={fileId}>
-                Upload File (Max 4 MiB)
-              </label>
+            <div className="space-y-2">
+              <Label htmlFor={fileId}>Upload File (Max 4 MiB)</Label>
               <input
                 id={fileId}
                 type="file"
-                className="marrow-file-input"
+                className="block w-full text-xs text-muted-foreground file:mr-3 file:rounded-md file:border file:border-input file:bg-secondary file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-secondary-foreground hover:file:bg-secondary/80"
                 accept=".yaml,.yml,.ndjson,.jsonl,.csv,.txt"
                 onChange={(event) => {
                   void handleFileSelect(event);
@@ -361,13 +411,13 @@ export function BulkDataDrawer({
               />
             </div>
 
-            <div className="marrow-form-row">
-              <label className="marrow-branch-label" htmlFor={payloadId}>
+            <div className="space-y-2">
+              <Label htmlFor={payloadId}>
                 Import Payload (Max 500 records)
-              </label>
-              <textarea
+              </Label>
+              <Textarea
                 id={payloadId}
-                className="marrow-bulk-textarea marrow-mono"
+                className="marrow-mono min-h-36 font-mono text-xs"
                 rows={8}
                 spellCheck={false}
                 value={payload}
@@ -375,95 +425,119 @@ export function BulkDataDrawer({
               />
             </div>
 
-            <div className="marrow-form-actions">
+            <div className="flex justify-end border-t border-border pt-4">
               <Button type="submit" variant="primary" disabled={importing}>
                 Stage Import
               </Button>
             </div>
 
             {importResult !== null && (
-              <div className="marrow-plane-card">
-                <div className="marrow-plane-header">
-                  <span className="marrow-field-name">Import Summary</span>
-                  <StatusDot
-                    status={importResult.errors.length > 0 ? "drift" : "ok"}
-                    label={`${importResult.staged_count} staged · ${importResult.skipped_count} skipped`}
-                    mono
-                  />
-                </div>
-                <div className="marrow-field-list">
-                  <div className="marrow-field-row">
-                    <span className="marrow-field-name">Target Branch</span>
-                    <span className="marrow-field-value">
-                      {`${importResult.branch_name} (${importResult.snapshot_id})`}
+              <Card>
+                <CardHeader className="border-b border-border py-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <CardTitle className="text-sm">Import Summary</CardTitle>
+                    <StatusDot
+                      status={importResult.errors.length > 0 ? "drift" : "ok"}
+                      label={`${importResult.staged_count} staged · ${importResult.skipped_count} skipped`}
+                      mono
+                    />
+                  </div>
+                </CardHeader>
+                <CardContent className="space-y-2 pt-3 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-muted-foreground">Target Draft</span>
+                    <span className="font-medium text-foreground">
+                      {importResult.branch_name}
                     </span>
                   </div>
                   {importResult.errors.map((err, idx) => (
                     <div
                       key={`${err.index}-${err.code}-${idx}`}
-                      className="marrow-field-row"
+                      className="rounded-md border border-destructive/20 bg-destructive/5 p-2"
                     >
-                      <span className="marrow-field-name">
+                      <p className="marrow-mono font-mono font-medium text-destructive">
                         {`Row ${err.index} · ${err.code}`}
-                      </span>
-                      <span className="marrow-field-value">{err.message}</span>
+                      </p>
+                      <p className="text-foreground">{err.message}</p>
                     </div>
                   ))}
-                </div>
-              </div>
+                </CardContent>
+              </Card>
             )}
           </form>
         ) : (
           <form
-            className="marrow-form-grid"
+            className="space-y-4"
             onSubmit={(event) => {
               void handleExportSubmit(event);
             }}
           >
-            <div className="marrow-drawer-meta">
-              <div className="marrow-meta-pair">
-                <span className="marrow-meta-key">Branch Snapshot</span>
-                <span className="marrow-meta-val">{branch.snapshot_id}</span>
+            <div className="grid grid-cols-2 gap-3 rounded-lg border border-border bg-muted/20 p-3 text-xs">
+              <div>
+                <p className="text-muted-foreground">Workspace</p>
+                <p className="font-medium text-foreground">
+                  {cleanBranchName(branch.name, branch.branch_id)}
+                </p>
               </div>
-              <div className="marrow-meta-pair">
-                <span className="marrow-meta-key">Namespace Scope</span>
-                <span className="marrow-meta-val">{activeNamespaceId}</span>
+              <div>
+                <p className="text-muted-foreground">Namespace</p>
+                <p className="font-medium text-foreground">{namespaceLabel}</p>
               </div>
             </div>
 
-            <div className="marrow-form-row">
-              <label className="marrow-branch-label" htmlFor={exportFormatId}>
-                Format
-              </label>
+            <div className="space-y-2">
+              <Label htmlFor={exportFormatId}>Format</Label>
               <select
                 id={exportFormatId}
-                className="marrow-select"
+                className={SELECT_CLASS}
                 value={exportFormat}
                 onChange={(event) =>
                   setExportFormat(event.target.value as BulkDataFormat)
                 }
               >
-                <option value="yaml">YAML</option>
-                <option value="ndjson">NDJSON</option>
-                <option value="csv">CSV</option>
+                <option
+                  value="yaml"
+                  className="bg-popover text-popover-foreground"
+                >
+                  YAML
+                </option>
+                <option
+                  value="ndjson"
+                  className="bg-popover text-popover-foreground"
+                >
+                  NDJSON
+                </option>
+                <option
+                  value="csv"
+                  className="bg-popover text-popover-foreground"
+                >
+                  CSV
+                </option>
               </select>
             </div>
 
-            <div className="marrow-form-row">
-              <label className="marrow-branch-label" htmlFor={exportKindId}>
-                Schema Kind
-              </label>
+            <div className="space-y-2">
+              <Label htmlFor={exportKindId}>Object Type</Label>
               <select
                 id={exportKindId}
-                className="marrow-select"
+                className={SELECT_CLASS}
                 value={resolvedExportKind}
                 onChange={(event) => setExportKind(event.target.value)}
               >
                 {kinds.length === 0 ? (
-                  <option value="">No Schema Kinds available</option>
+                  <option
+                    value=""
+                    className="bg-popover text-popover-foreground"
+                  >
+                    No Schema Kinds available
+                  </option>
                 ) : (
                   kinds.map((k) => (
-                    <option key={k.kind_id} value={k.kind_id}>
+                    <option
+                      key={k.kind_id}
+                      value={k.kind_id}
+                      className="bg-popover text-popover-foreground"
+                    >
                       {k.kind_id}
                     </option>
                   ))
@@ -471,35 +545,39 @@ export function BulkDataDrawer({
               </select>
             </div>
 
-            <p className="marrow-muted-meta">
+            <p className="text-xs text-muted-foreground">
               Exports enforce sensitivity, secret_ref, and field_mask redaction.
             </p>
 
-            <div className="marrow-form-actions">
+            <div className="flex justify-end border-t border-border pt-4">
               <Button type="submit" variant="primary" disabled={exporting}>
                 Export Snapshot
               </Button>
             </div>
 
             {exportResult !== null && (
-              <div className="marrow-plane-card">
-                <div className="marrow-plane-header">
-                  <span className="marrow-field-name">
-                    {exportResult.filename}
-                  </span>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    compact
-                    onClick={handleDownloadExport}
-                  >
-                    Download File
-                  </Button>
-                </div>
-                <pre className="marrow-bulk-preview marrow-mono">
-                  {exportResult.body}
-                </pre>
-              </div>
+              <Card>
+                <CardHeader className="border-b border-border py-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <CardTitle className="marrow-mono font-mono text-xs">
+                      {exportResult.filename}
+                    </CardTitle>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      compact
+                      onClick={handleDownloadExport}
+                    >
+                      Download File
+                    </Button>
+                  </div>
+                </CardHeader>
+                <CardContent className="pt-3">
+                  <pre className="marrow-mono max-h-56 overflow-auto rounded-md border border-border bg-muted/30 p-3 font-mono text-xs text-foreground">
+                    {exportResult.body}
+                  </pre>
+                </CardContent>
+              </Card>
             )}
           </form>
         )}

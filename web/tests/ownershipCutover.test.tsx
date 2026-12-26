@@ -1055,7 +1055,7 @@ describe("(d) BranchDiffView Required vs Advisory tags, Refresh Checks, bounded 
     // Merge to main is blocked while Required check is Pending
     const findMergeBtn = (): HTMLButtonElement | undefined =>
       Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(
-        (b) => b.textContent === "Merge to main",
+        (b) => b.textContent === "Apply to Production",
       );
     expect(findMergeBtn()?.disabled).toBe(true);
 

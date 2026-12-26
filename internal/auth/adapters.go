@@ -13,7 +13,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/big"
 	"strconv"
 	"strings"
 	"sync"
@@ -461,12 +460,11 @@ func parsePasskeyPublicKey(raw []byte) (any, error) {
 		return pub, nil
 	}
 	if len(raw) == 65 && raw[0] == 0x04 {
-		x := new(big.Int).SetBytes(raw[1:33])
-		y := new(big.Int).SetBytes(raw[33:65])
-		if !elliptic.P256().IsOnCurve(x, y) {
+		pub, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), raw)
+		if err != nil {
 			return nil, errors.New("P-256 public key point is not on curve")
 		}
-		return &ecdsa.PublicKey{Curve: elliptic.P256(), X: x, Y: y}, nil
+		return pub, nil
 	}
 	pub, err := x509.ParsePKIXPublicKey(raw)
 	if err != nil {

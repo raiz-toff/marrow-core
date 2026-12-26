@@ -62,12 +62,23 @@ func writeCLIWorkerPlugin(t *testing.T, dir, id, ver, code string, ops []string)
 }
 
 func scopedTestDSN(t *testing.T, dsn, schemaName string) string {
+	return testDSNWithSearchPath(t, dsn, schemaName, true)
+}
+
+func strictSchemaTestDSN(t *testing.T, dsn, schemaName string) string {
+	return testDSNWithSearchPath(t, dsn, schemaName, false)
+}
+
+func testDSNWithSearchPath(t *testing.T, dsn, schemaName string, includePublic bool) string {
 	t.Helper()
 	qSchema, err := kernel.QuoteIdentifier(schemaName)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sp := qSchema + ",public"
+	sp := qSchema
+	if includePublic {
+		sp = qSchema + ",public"
+	}
 	if u, err := url.Parse(dsn); err == nil && (u.Scheme == "postgres" || u.Scheme == "postgresql") {
 		q := u.Query()
 		q.Set("search_path", sp)
@@ -228,7 +239,7 @@ schema_kinds:
 	if code != 1 || len(rep.Diagnostics) == 0 || rep.Diagnostics[0].Code != "WORKSPACE_DDL_UNAPPLIED" {
 		t.Fatalf("expected WORKSPACE_DDL_UNAPPLIED on unbootstrapped DB, got code=%d rep=%+v", code, rep)
 	}
-	verifyStore, err := kernel.OpenPGStore(ctx, scopedDSN)
+	verifyStore, err := kernel.OpenPGStore(ctx, strictSchemaTestDSN(t, ts.DSN, ts.Name))
 	if err != nil {
 		t.Fatal(err)
 	}

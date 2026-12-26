@@ -28,21 +28,21 @@ import (
 
 // Config configures the HTTP transport Server.
 type Config struct {
-	Store              kernel.KernelStore
-	Verifier           *auth.Verifier
-	SecretFields       map[string][]string
-	FieldSensitivities map[string]map[string]string
-	FieldRules         map[string]map[string]ownership.FieldRule
-	AllowedOrigins     []string
-	CursorKeys         []kernel.CursorKey
-	Overlay            *Overlay
-	Broadcaster        *OutboxBroadcaster
-	OutboxHeartbeat    time.Duration
-	SessionIdleTimeout time.Duration
-	SessionTTL         time.Duration
-	SigningKey         ed25519.PrivateKey
-	SigningKID         string
-	ACLStore           *auth.ACLStore
+	Store               kernel.KernelStore
+	Verifier            *auth.Verifier
+	SecretFields        map[string][]string
+	FieldSensitivities  map[string]map[string]string
+	FieldRules          map[string]map[string]ownership.FieldRule
+	AllowedOrigins      []string
+	CursorKeys          []kernel.CursorKey
+	Overlay             *Overlay
+	Broadcaster         *OutboxBroadcaster
+	OutboxHeartbeat     time.Duration
+	SessionIdleTimeout  time.Duration
+	SessionTTL          time.Duration
+	SigningKey          ed25519.PrivateKey
+	SigningKID          string
+	ACLStore            *auth.ACLStore
 	CLILogin            *auth.CLILoginAdapter
 	ImmutableExtensions bool
 	ReloadOverlay       func(context.Context) (*Overlay, error)
@@ -50,9 +50,9 @@ type Config struct {
 	CatalogPath         string
 	EnterpriseAuth      EnterpriseAuthConfig
 	MaxBodyBytes        int64
-	IngestMaxBytes     int64
-	Logger             *slog.Logger
-	Now                func() time.Time
+	IngestMaxBytes      int64
+	Logger              *slog.Logger
+	Now                 func() time.Time
 }
 
 const (
@@ -193,15 +193,15 @@ func NewServer(cfg Config) (*Server, error) {
 		"GET /v1/schema-upgrades/{id}":     s.handleGetSchemaUpgrade,
 		"POST /v1/schema-upgrades":         s.handleSchemaUpgradeAction,
 		"GET /v1/auth/methods":             s.handleAuthMethods,
-		"POST /v1/auth/login":           s.handleAuthLogin,
-		"POST /v1/auth/passkey/begin":   s.handlePasskeyBegin,
-		"POST /v1/auth/passkey/finish":  s.handlePasskeyFinish,
-		"POST /v1/auth/passkey/register": s.handlePasskeyRegister,
-		"POST /v1/auth/token":           s.handleBotToken,
-		"POST /v1/auth/logout":          s.handleAuthLogout,
-		"POST /v1/auth/revoke":          s.handleAuthRevoke,
-		"GET /v1/auth/effective-acl":    s.handleEffectiveACL,
-		"GET /v1/kinds":                 s.handleListKinds,
+		"POST /v1/auth/login":              s.handleAuthLogin,
+		"POST /v1/auth/passkey/begin":      s.handlePasskeyBegin,
+		"POST /v1/auth/passkey/finish":     s.handlePasskeyFinish,
+		"POST /v1/auth/passkey/register":   s.handlePasskeyRegister,
+		"POST /v1/auth/token":              s.handleBotToken,
+		"POST /v1/auth/logout":             s.handleAuthLogout,
+		"POST /v1/auth/revoke":             s.handleAuthRevoke,
+		"GET /v1/auth/effective-acl":       s.handleEffectiveACL,
+		"GET /v1/kinds":                    s.handleListKinds,
 		"GET /v1/ui/bootstrap": func(w http.ResponseWriter, r *http.Request) {
 			if !s.mustAllowOp(w, capFromCtx(r.Context()), "read", "ui.bootstrap") {
 				return

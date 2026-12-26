@@ -1,0 +1,19 @@
+{
+  "$schema": "https://ui.shadcn.com/schema/registry-item.json",
+  "name": "drift-banner",
+  "title": "Drift Banner",
+  "description": "Inline Drift notice with Adopt Observed into Branch trigger.",
+  "registryDependencies": [
+    "utils",
+    "button",
+    "status-dot"
+  ],
+  "files": [
+    {
+      "path": "registry/marrow/blocks/drift-banner.tsx",
+      "content": "import * as React from \"react\";\nimport { StatusDot } from \"@/registry/marrow/blocks/status-dot\";\nimport { cn } from \"@/registry/marrow/lib/utils\";\nimport { Button } from \"@/registry/marrow/ui/button\";\n\nexport interface DriftBannerProps {\n  branchName: string;\n  count: number;\n  onAdopt?: () => void;\n  adoptLabel?: string;\n  className?: string;\n}\n\nexport function DriftBanner({\n  branchName,\n  count,\n  onAdopt,\n  adoptLabel = \"Adopt Observed into Branch\",\n  className,\n}: DriftBannerProps): React.JSX.Element {\n  const message =\n    count === 1\n      ? `1 open Drift record exists on ${branchName}.`\n      : `${count} open Drift records exist on ${branchName}.`;\n\n  return (\n    <div\n      data-slot=\"drift-banner\"\n      role=\"status\"\n      className={cn(\n        \"flex flex-wrap items-center justify-between gap-3 rounded-lg border border-status-drift/30 bg-[var(--marrow-status-drift-tint)] px-4 py-3\",\n        className,\n      )}\n    >\n      <div className=\"flex flex-wrap items-center gap-3\">\n        <StatusDot status=\"drift\" label=\"Drift\" />\n        <span className=\"text-sm text-foreground\">{message}</span>\n      </div>\n      {onAdopt ? (\n        <Button variant=\"outline\" size=\"sm\" onClick={onAdopt}>\n          {adoptLabel}\n        </Button>\n      ) : null}\n    </div>\n  );\n}\n",
+      "type": "registry:component"
+    }
+  ],
+  "type": "registry:block"
+}

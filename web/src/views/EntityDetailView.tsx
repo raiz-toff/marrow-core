@@ -1,11 +1,23 @@
 import React from "react";
 import {
-  Button,
+  IconArrowLeft,
+  IconEdit,
+  IconHierarchy2,
+} from "@tabler/icons-react";
+import {
   OwnerLock,
   PlaneChip,
   SecretPill,
   StatusDot,
 } from "@marrow/ui-primitives";
+import { Badge } from "@/components/ui/badge";
+import { Button as UiButton } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
 import {
   MARROW_LOCAL_OWNER,
   type BootstrapPlugin,
@@ -18,6 +30,8 @@ import {
   type KindViewOverride,
   type PrincipalSummary,
 } from "../api/types";
+import { NsotKindIcon } from "../components/nsot/NsotBadges";
+import { RackElevationCard } from "../components/nsot/RackElevationCard";
 import {
   DeclarativeWorkerHost,
   IframeSandboxHost,
@@ -28,14 +42,21 @@ import {
   type TargetEntityWire,
   type TokenSyncService,
 } from "../extensions";
-import "../styles/views.css";
+import {
+  describeNsotKind,
+  formatShortId,
+  humanizeFieldLabel,
+  isUuidLike,
+  resolveEntityHumanLabel,
+} from "../lib/nsotCatalog";
+import { useEntityDirectory } from "../lib/useEntityDirectory";
+import { cn } from "cn";
 import { SidecarAspectPanel } from "./SidecarAspectPanel";
 import {
   arePlaneValuesEqual,
   formatWithUnitSuffix,
   isMonospaceFieldType,
   isSecretRefField,
-  resolveDisplayField,
   resolveFieldSections,
   resolveStatusDot,
 } from "./schemaHints";
@@ -58,6 +79,7 @@ export interface EntityDetailViewProps {
   onAdoptDrift: (records: ReadonlyArray<DriftRecord>) => void;
   onOpenRelations: (entity: EntityRecord) => void;
   onCutoverOwnership?: (entity: EntityRecord, fromPrincipal: string) => void;
+  onInspectEntity?: (kindId: string, entityId: string) => void;
   onError: (err: unknown) => void;
   refreshTick: number;
   plugins?: ReadonlyArray<BootstrapPlugin>;
@@ -125,38 +147,6 @@ function buildDetailTargetEntityWire(
   return out;
 }
 
-function renderFieldCell(
-  kind: KindDescriptor | null,
-  field: FieldDescriptor | undefined,
-  fieldName: string,
-  rawValue: unknown,
-): React.ReactNode {
-  if (rawValue === undefined || rawValue === null) {
-    return <span className="marrow-mono">—</span>;
-  }
-  if (isSecretRefField(field, rawValue)) {
-    return <SecretPill value={String(rawValue)} />;
-  }
-  const statusMap = kind?.ui_hints?.status_mapping;
-  if (
-    statusMap &&
-    (typeof rawValue === "string" || typeof rawValue === "number") &&
-    Object.prototype.hasOwnProperty.call(statusMap, String(rawValue))
-  ) {
-    return (
-      <StatusDot
-        status={resolveStatusDot(kind, rawValue)}
-        label={String(rawValue)}
-      />
-    );
-  }
-  const formatted = formatWithUnitSuffix(kind, fieldName, rawValue);
-  if (isMonospaceFieldType(field?.type, fieldName)) {
-    return <span className="marrow-mono">{formatted}</span>;
-  }
-  return <span>{formatted}</span>;
-}
-
 export function EntityDetailView({
   branch,
   entity,
@@ -171,6 +161,7 @@ export function EntityDetailView({
   onAdoptDrift,
   onOpenRelations,
   onCutoverOwnership,
+  onInspectEntity,
   onError,
   refreshTick,
   plugins,
@@ -185,6 +176,50 @@ export function EntityDetailView({
     scopeKey: string;
     tabKey: string;
   } | null>(null);
+
+  const nsotMeta = React.useMemo(
+    () =>
+      kind
+        ? describeNsotKind(kind)
+        : describeNsotKind({
+            kind_id: entity.kind_id,
+            pack_id: "core",
+            name: entity.kind_id,
+          }),
+    [kind, entity.kind_id],
+  );
+
+  const kindById = React.useMemo(() => {
+    const map = new Map<string, KindDescriptor>();
+    for (const k of allKinds) {
+      map.set(k.kind_id, k);
+    }
+    if (kind) {
+      map.set(kind.kind_id, kind);
+    }
+    return map;
+  }, [allKinds, kind]);
+
+  const referencedKindIds = React.useMemo(() => {
+    if (!kind) {
+      return [];
+    }
+    const refs: string[] = [];
+    for (const f of kind.fields) {
+      if (f.type === "entity_ref" && f.target_kind && kindById.has(f.target_kind)) {
+        refs.push(f.target_kind);
+      }
+    }
+    return refs;
+  }, [kind, kindById]);
+
+  const entityDirectory = useEntityDirectory(
+    branch.branch_id,
+    referencedKindIds,
+    kindById,
+    refreshTick,
+  );
+
   const fieldByName = React.useMemo(() => {
     const map = new Map<string, FieldDescriptor>();
     for (const field of kind?.fields ?? []) {
@@ -254,7 +289,6 @@ export function EntityDetailView({
       .filter((sec) => sec.fields.length > 0);
   }, [hasCustomSections, sections, fieldByName]);
 
-  const displayField = resolveDisplayField(kind, null, entity);
   const firstExternalOwner = React.useMemo(() => {
     if (!entity.managed_fields) {
       return null;
@@ -273,31 +307,22 @@ export function EntityDetailView({
     }
     return null;
   }, [entity.managed_fields, principal?.principal_id]);
-  const rawTitleVal =
-    displayField === "entity_id"
-      ? entity.entity_id
-      : (entity.intended?.[displayField] ??
-        entity.observed?.[displayField] ??
-        entity.entity_id);
-  const displayTitle = String(rawTitleVal);
+
+  const displayTitle = resolveEntityHumanLabel(entity, kind, null);
 
   const resolvedSidecarAspects = React.useMemo(() => {
-    const kindsById = new Map<string, KindDescriptor>();
-    for (const candidate of allKinds) {
-      kindsById.set(candidate.kind_id, candidate);
-    }
     const entries: Array<{
       aspect: NonNullable<KindDescriptor["sidecar_aspects"]>[number];
       aspectKind: KindDescriptor;
     }> = [];
     for (const aspect of kind?.sidecar_aspects ?? []) {
-      const matchedKind = kindsById.get(aspect.kind_id);
+      const matchedKind = kindById.get(aspect.kind_id);
       if (matchedKind) {
         entries.push({ aspect, aspectKind: matchedKind });
       }
     }
     return entries;
-  }, [kind, allKinds]);
+  }, [kind, kindById]);
 
   const isFieldDrifted = React.useCallback(
     (fieldName: string): boolean => {
@@ -460,6 +485,61 @@ export function EntityDetailView({
       : `${tabIdPrefix}-tab-host`;
   const tabPanelDomId = `${tabIdPrefix}-tabpanel`;
 
+  const renderFieldCell = (
+    field: FieldDescriptor | undefined,
+    fieldName: string,
+    rawValue: unknown,
+  ): React.ReactNode => {
+    if (rawValue === undefined || rawValue === null) {
+      return <span className="marrow-mono text-muted-foreground">—</span>;
+    }
+    if (isSecretRefField(field, rawValue)) {
+      return <SecretPill value={String(rawValue)} />;
+    }
+    if (field?.type === "entity_ref" && typeof rawValue === "string") {
+      const resolved = entityDirectory.resolveRef(rawValue);
+      if (resolved !== undefined) {
+        if (onInspectEntity) {
+          return (
+            <button
+              type="button"
+              onClick={() => onInspectEntity(resolved.kindId, resolved.entityId)}
+              className="inline-flex items-center rounded-md border border-border bg-muted/50 px-2 py-0.5 text-xs font-medium text-foreground hover:bg-accent"
+            >
+              {resolved.label}
+            </button>
+          );
+        }
+        return <Badge variant="secondary">{resolved.label}</Badge>;
+      }
+      if (isUuidLike(rawValue)) {
+        return (
+          <span className="marrow-mono text-xs text-muted-foreground">
+            {formatShortId(rawValue)}
+          </span>
+        );
+      }
+    }
+    const statusMap = kind?.ui_hints?.status_mapping;
+    if (
+      statusMap &&
+      (typeof rawValue === "string" || typeof rawValue === "number") &&
+      Object.prototype.hasOwnProperty.call(statusMap, String(rawValue))
+    ) {
+      return (
+        <StatusDot
+          status={resolveStatusDot(kind, rawValue)}
+          label={String(rawValue)}
+        />
+      );
+    }
+    const formatted = formatWithUnitSuffix(kind, fieldName, rawValue);
+    if (isMonospaceFieldType(field?.type, fieldName)) {
+      return <span className="marrow-mono">{formatted}</span>;
+    }
+    return <span>{formatted}</span>;
+  };
+
   const renderPlaneValueWithSlot = (
     plane: "intended" | "observed",
     fieldName: string,
@@ -468,7 +548,7 @@ export function EntityDetailView({
     drifted: boolean,
     owner: string | undefined,
   ): React.ReactNode => {
-    const hostCell = renderFieldCell(kind, desc, fieldName, rawVal);
+    const hostCell = renderFieldCell(desc, fieldName, rawVal);
     const isSecret =
       isSecretRefField(desc, rawVal) ||
       isSecretRefField(desc, entity.intended?.[fieldName]) ||
@@ -506,14 +586,14 @@ export function EntityDetailView({
     );
   };
 
+  const hasObservedContent = observedSections.length > 0;
+  const isRackEntity = nsotMeta.iconKey === "rack";
+
   const hostDetailBody = (
-    <>
+    <div className="space-y-6">
       {summaryCardMounts.length > 0 ? (
-        <div
-          className="marrow-ext-box--bordered marrow-ext-box--padded"
-          aria-label="Entity extension summaries"
-        >
-          <div className="marrow-ext-stack marrow-ext-stack--gap-sm">
+        <Card className="p-4" aria-label="Entity extension summaries">
+          <div className="space-y-3">
             {summaryCardMounts.map((mount, idx) => (
               <DeclarativeWorkerHost
                 key={`${mount.plugin.id}-summary-${idx}`}
@@ -535,28 +615,40 @@ export function EntityDetailView({
               />
             ))}
           </div>
-        </div>
+        </Card>
       ) : null}
 
-      <div className="marrow-split-planes">
-        <div className="marrow-plane-col" aria-label="Intended Plane">
-          <div className="marrow-plane-header">
+      <div
+        className={cn(
+          "grid gap-6",
+          hasObservedContent || isRackEntity
+            ? "grid-cols-1 lg:grid-cols-2"
+            : "grid-cols-1",
+        )}
+      >
+        {/* Configuration Card (Intended) */}
+        <Card className="shadow-2xs" aria-label="Intended Plane">
+          <CardHeader className="flex flex-row items-center justify-between gap-2 space-y-0 border-b border-border pb-3">
+            <CardTitle className="text-sm font-semibold">
+              Configuration
+            </CardTitle>
             <PlaneChip plane="intended" />
-            <span className="marrow-muted-meta marrow-mono">
-              {`Branch ${branch.name} · ${entity.snapshot_id}`}
-            </span>
-          </div>
+          </CardHeader>
 
-          {intendedSections.length === 0 ? (
-            <div className="marrow-empty-state">
-              <span>No Intended Plane fields exist on this Entity.</span>
-            </div>
-          ) : (
-            intendedSections.map((sec) => (
-              <div key={sec.label} className="marrow-kv-section">
-                <table className="marrow-kv-table">
-                  <caption>{sec.label}</caption>
-                  <tbody>
+          <CardContent className="divide-y divide-border p-0">
+            {intendedSections.length === 0 ? (
+              <div className="p-6 text-sm text-muted-foreground">
+                No configuration attributes declared.
+              </div>
+            ) : (
+              intendedSections.map((sec) => (
+                <div key={sec.label}>
+                  {sec.label !== "Intended" ? (
+                    <div className="bg-muted/30 px-4 py-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                      {sec.label}
+                    </div>
+                  ) : null}
+                  <dl className="divide-y divide-border/60">
                     {sec.fields.map((fieldName) => {
                       const desc = fieldByName.get(fieldName);
                       const owner =
@@ -565,101 +657,114 @@ export function EntityDetailView({
                       const drifted = isFieldDrifted(fieldName);
 
                       return (
-                        <tr key={fieldName}>
-                          <th scope="row">
-                            <div className="marrow-kv-key-stack">
-                              <span>{fieldName}</span>
-                              {owner ? <OwnerLock principalId={owner} /> : null}
-                            </div>
-                          </th>
-                          <td>
-                            <div className="marrow-kv-val-row">
-                              {renderPlaneValueWithSlot(
-                                "intended",
-                                fieldName,
-                                desc,
-                                val,
-                                drifted,
-                                owner,
-                              )}
-                              {drifted ? (
-                                <StatusDot status="drift" label="Drift" />
-                              ) : null}
-                            </div>
-                          </td>
-                        </tr>
+                        <div
+                          key={fieldName}
+                          className="grid grid-cols-[minmax(140px,38%)_1fr] items-center gap-3 px-4 py-2.5 text-sm"
+                        >
+                          <dt className="space-y-0.5 text-muted-foreground">
+                            <span className="block font-medium text-foreground/85">
+                              {humanizeFieldLabel(fieldName, desc)}
+                            </span>
+                            {owner && owner !== "intended" ? (
+                              <OwnerLock principalId={owner} />
+                            ) : null}
+                          </dt>
+                          <dd className="flex flex-wrap items-center gap-2 font-medium text-foreground">
+                            {renderPlaneValueWithSlot(
+                              "intended",
+                              fieldName,
+                              desc,
+                              val,
+                              drifted,
+                              owner,
+                            )}
+                            {drifted ? (
+                              <StatusDot status="drift" label="Drift" />
+                            ) : null}
+                          </dd>
+                        </div>
                       );
                     })}
-                  </tbody>
-                </table>
-              </div>
-            ))
-          )}
-        </div>
+                  </dl>
+                </div>
+              ))
+            )}
+          </CardContent>
+        </Card>
 
-        <div className="marrow-plane-col" aria-label="Observed Plane">
-          <div className="marrow-plane-header">
-            <PlaneChip plane="observed" untrustedText />
-            <span className="marrow-muted-meta">
-              {entity.untrusted_redacted
-                ? "Redacted untrusted text"
-                : "Read-only telemetry"}
-            </span>
-          </div>
+        {/* Rack 42U Elevation OR Live Telemetry Card (NEVER an empty "No Observed Plane" box!) */}
+        {isRackEntity && !hasObservedContent ? (
+          <RackElevationCard
+            branchId={branch.branch_id}
+            rackEntity={entity}
+            allKinds={allKinds}
+            refreshTick={refreshTick}
+            onInspectEntity={onInspectEntity}
+          />
+        ) : null}
 
-          {observedSections.length === 0 ? (
-            <div className="marrow-empty-state">
-              <span>No Observed Plane fields exist on this Entity.</span>
-            </div>
-          ) : (
-            observedSections.map((sec) => (
-              <div key={sec.label} className="marrow-kv-section">
-                <table className="marrow-kv-table">
-                  <caption>{sec.label}</caption>
-                  <tbody>
+        {hasObservedContent ? (
+          <Card className="shadow-2xs" aria-label="Observed Plane">
+            <CardHeader className="flex flex-row items-center justify-between gap-2 space-y-0 border-b border-border pb-3">
+              <CardTitle className="text-sm font-semibold">
+                Live Network Telemetry
+              </CardTitle>
+              <PlaneChip plane="observed" untrustedText />
+            </CardHeader>
+
+            <CardContent className="divide-y divide-border p-0">
+              {observedSections.map((sec) => (
+                <div key={sec.label}>
+                  {sec.label !== "Observed" ? (
+                    <div className="bg-muted/30 px-4 py-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                      {sec.label}
+                    </div>
+                  ) : null}
+                  <dl className="divide-y divide-border/60">
                     {sec.fields.map((fieldName) => {
                       const desc = fieldByName.get(fieldName);
                       const val = entity.observed?.[fieldName];
                       const drifted = isFieldDrifted(fieldName);
 
                       return (
-                        <tr key={fieldName}>
-                          <th scope="row">{fieldName}</th>
-                          <td>
-                            <div className="marrow-kv-val-row">
-                              {renderPlaneValueWithSlot(
-                                "observed",
-                                fieldName,
-                                desc,
-                                val,
-                                drifted,
-                                undefined,
-                              )}
-                              {drifted ? (
-                                <StatusDot status="drift" label="Drift" />
-                              ) : null}
-                            </div>
-                          </td>
-                        </tr>
+                        <div
+                          key={fieldName}
+                          className="grid grid-cols-[minmax(140px,38%)_1fr] items-center gap-3 px-4 py-2.5 text-sm"
+                        >
+                          <dt className="font-medium text-foreground/85">
+                            {humanizeFieldLabel(fieldName, desc)}
+                          </dt>
+                          <dd className="flex flex-wrap items-center gap-2 font-medium text-foreground">
+                            {renderPlaneValueWithSlot(
+                              "observed",
+                              fieldName,
+                              desc,
+                              val,
+                              drifted,
+                              undefined,
+                            )}
+                            {drifted ? (
+                              <StatusDot status="drift" label="Drift" />
+                            ) : null}
+                          </dd>
+                        </div>
                       );
                     })}
-                  </tbody>
-                </table>
-              </div>
-            ))
-          )}
-        </div>
+                  </dl>
+                </div>
+              ))}
+            </CardContent>
+          </Card>
+        ) : null}
       </div>
 
       {resolvedSidecarAspects.length > 0 ? (
-        <div aria-label="1:1 Sidecar Aspects">
-          <div className="marrow-section-header">
-            <h3 className="marrow-section-title">1:1 Sidecar Aspects</h3>
-            <span className="marrow-muted-meta">
-              {`${resolvedSidecarAspects.length} attached Schema ${
-                resolvedSidecarAspects.length === 1 ? "Aspect" : "Aspects"
-              }`}
-            </span>
+        <div className="space-y-3" aria-label="1:1 Sidecar Aspects">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-foreground">
+              Attached Network Modules
+            </h2>
+            <span className="marrow-sr-only">1:1 Sidecar Aspects</span>
           </div>
           {resolvedSidecarAspects.map(({ aspect, aspectKind }) => (
             <SidecarAspectPanel
@@ -678,64 +783,83 @@ export function EntityDetailView({
           ))}
         </div>
       ) : null}
-    </>
+    </div>
   );
 
   return (
     <section
-      className="marrow-view-pane"
-      aria-label={`Entity Detail ${entity.entity_id}`}
+      className="space-y-6"
+      aria-label={`Entity Detail ${displayTitle}`}
     >
-      <div className="marrow-view-toolbar">
-        <div className="marrow-view-toolbar-group">
-          <Button variant="ghost" compact onClick={onBackToList}>
-            Back to List
-          </Button>
-          <h2 className="marrow-section-title">{displayTitle}</h2>
-          <span className="marrow-code-uri">{entity.kind_id}</span>
-          <span className="marrow-code-uri">{entity.entity_id}</span>
-          <span className="marrow-code-uri">{entity.snapshot_id}</span>
-          {entity.template_origin_ref &&
-          entity.template_origin_ref.trim().length > 0 ? (
-            <span
-              className="marrow-origin-badge"
-              aria-label="Blueprint Origin"
-            >
-              <span className="marrow-muted-meta">Blueprint Origin</span>
-              <code className="marrow-code-uri">
-                {entity.template_origin_ref.trim()}
-              </code>
-            </span>
-          ) : null}
-          {hasAnyDivergence ? (
-            <StatusDot status="drift" label="Drift" />
-          ) : (
-            <StatusDot status="ok" label="In sync" />
-          )}
-          {badgeMounts.map((mount, idx) => (
-            <DeclarativeWorkerHost
-              key={`${mount.plugin.id}-badge-${idx}`}
-              plugin={mount.plugin}
-              slot={mount.slot}
-              contextEpoch={contextEpoch ?? 0}
-              branch={branchWire}
-              targetEntity={targetEntityWire}
-              renderPayload={{
-                slot_id: "entity.badge",
-                intended: sanitizedIntended,
-                observed: sanitizedObserved,
-                has_drift: hasAnyDivergence,
-              }}
-              principalCanWrite={principalCanWrite ?? false}
-              tokenSync={tokenSync}
-              onProposeMutation={onProposeMutation}
-              onNavigate={onExtensionNavigate}
-              compact
+      {/* Shadcn NSoT Object Detail Header */}
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="space-y-1.5">
+          <UiButton
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="-ml-2 h-7 gap-1.5 px-2 text-xs text-muted-foreground"
+            onClick={onBackToList}
+          >
+            <IconArrowLeft
+              stroke={1.6}
+              className="size-3.5"
+              aria-hidden="true"
             />
-          ))}
+            <span>{`Back to ${nsotMeta.plural}`}</span>
+          </UiButton>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="flex size-8 items-center justify-center rounded-lg border border-border bg-card text-foreground shadow-2xs">
+              <NsotKindIcon iconKey={nsotMeta.iconKey} />
+            </span>
+            <h1 className="text-xl font-semibold tracking-tight text-foreground">
+              {displayTitle}
+            </h1>
+            <Badge variant="secondary">{nsotMeta.singular}</Badge>
+            {hasAnyDivergence ? (
+              <StatusDot status="drift" label="Drift" />
+            ) : (
+              <StatusDot status="ok" label="In sync" />
+            )}
+            {entity.template_origin_ref &&
+            entity.template_origin_ref.trim().length > 0 ? (
+              <Badge
+                variant="outline"
+                className="gap-1.5 font-normal"
+                aria-label="Blueprint Origin"
+              >
+                <span className="text-muted-foreground">Blueprint Origin</span>
+                <code className="marrow-code-uri font-mono text-xs">
+                  {entity.template_origin_ref.trim()}
+                </code>
+              </Badge>
+            ) : null}
+            {badgeMounts.map((mount, idx) => (
+              <DeclarativeWorkerHost
+                key={`${mount.plugin.id}-badge-${idx}`}
+                plugin={mount.plugin}
+                slot={mount.slot}
+                contextEpoch={contextEpoch ?? 0}
+                branch={branchWire}
+                targetEntity={targetEntityWire}
+                renderPayload={{
+                  slot_id: "entity.badge",
+                  intended: sanitizedIntended,
+                  observed: sanitizedObserved,
+                  has_drift: hasAnyDivergence,
+                }}
+                principalCanWrite={principalCanWrite ?? false}
+                tokenSync={tokenSync}
+                onProposeMutation={onProposeMutation}
+                onNavigate={onExtensionNavigate}
+                compact
+              />
+            ))}
+          </div>
         </div>
 
-        <div className="marrow-view-toolbar-group">
+        <div className="flex flex-wrap items-center gap-2">
           {headerActionMounts.map((mount, idx) => (
             <DeclarativeWorkerHost
               key={`${mount.plugin.id}-action-${idx}`}
@@ -758,59 +882,73 @@ export function EntityDetailView({
             />
           ))}
           {firstExternalOwner !== null && onCutoverOwnership ? (
-            <Button
-              variant="secondary"
-              compact
+            <UiButton
+              type="button"
+              variant="outline"
+              size="sm"
               onClick={() => onCutoverOwnership(entity, firstExternalOwner)}
             >
               Cut Over Ownership
-            </Button>
+            </UiButton>
           ) : null}
-          <Button
-            variant="secondary"
-            compact
+          <UiButton
+            type="button"
+            variant="outline"
+            size="sm"
+            className="gap-1.5"
             onClick={() => onOpenRelations(entity)}
           >
-            Inspect Relations
-          </Button>
+            <IconHierarchy2
+              stroke={1.6}
+              className="size-3.5"
+              aria-hidden="true"
+            />
+            <span>Topology</span>
+          </UiButton>
           {kind ? (
-            <Button
-              variant="primary"
-              compact
+            <UiButton
+              type="button"
+              size="sm"
+              className="gap-1.5"
               onClick={() => onEditEntity(kind, entity)}
             >
-              Edit Intended
-            </Button>
+              <IconEdit stroke={1.6} className="size-3.5" aria-hidden="true" />
+              <span>Edit</span>
+            </UiButton>
           ) : null}
         </div>
       </div>
 
       {entityOpenDrifts.length > 0 ? (
-        <div className="marrow-view-banner" role="status">
-          <div className="marrow-view-toolbar-group">
+        <div
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm"
+          role="status"
+        >
+          <div className="flex items-center gap-2.5">
             <StatusDot status="drift" label="Drift" />
             <span>
               {`${entityOpenDrifts.length} ${
                 entityOpenDrifts.length === 1
-                  ? "field diverges"
-                  : "fields diverge"
-              } between Intended and Observed on ${branch.name}.`}
+                  ? "attribute differs"
+                  : "attributes differ"
+              } between NSoT configuration and live telemetry.`}
             </span>
           </div>
-          <Button
-            variant="secondary"
-            compact
+          <UiButton
+            type="button"
+            variant="outline"
+            size="sm"
             onClick={() => onAdoptDrift(entityOpenDrifts)}
           >
             Adopt Observed into Branch
-          </Button>
+          </UiButton>
         </div>
       ) : null}
 
       {entityTabMounts.length > 0 ? (
-        <>
+        <div className="space-y-4">
           <div
-            className="marrow-ext-tab-strip"
+            className="inline-flex h-9 items-center gap-1 rounded-lg border border-border bg-muted/50 p-1"
             role="tablist"
             aria-label="Entity detail views"
           >
@@ -818,18 +956,20 @@ export function EntityDetailView({
               id={`${tabIdPrefix}-tab-host`}
               type="button"
               role="tab"
-              className={
+              className={cn(
+                "rounded-md px-3 py-1 text-xs font-medium transition-colors",
                 activeTabKey === "host"
-                  ? "marrow-ext-tab marrow-ext-tab--active"
-                  : "marrow-ext-tab"
-              }
+                  ? "bg-background text-foreground shadow-2xs"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
               aria-selected={activeTabKey === "host"}
               aria-controls={activeTabKey === "host" ? tabPanelDomId : undefined}
               onClick={() =>
                 setTabSelection({ scopeKey: tabScopeKey, tabKey: "host" })
               }
             >
-              <span>Dual-Plane Detail</span>
+              <span>Overview</span>
+              <span className="marrow-sr-only"> Dual-Plane Detail</span>
             </button>
             {entityTabMounts.map((mount, idx) => {
               const tabKey = getTabKey(mount.plugin.id, idx);
@@ -840,11 +980,12 @@ export function EntityDetailView({
                   id={`${tabIdPrefix}-tab-${idx}`}
                   type="button"
                   role="tab"
-                  className={
+                  className={cn(
+                    "rounded-md px-3 py-1 text-xs font-medium transition-colors",
                     isSelected
-                      ? "marrow-ext-tab marrow-ext-tab--active"
-                      : "marrow-ext-tab"
-                  }
+                      ? "bg-background text-foreground shadow-2xs"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
                   aria-selected={isSelected}
                   aria-controls={isSelected ? tabPanelDomId : undefined}
                   onClick={() =>
@@ -852,7 +993,6 @@ export function EntityDetailView({
                   }
                 >
                   <span>{mount.slot.label ?? mount.plugin.id}</span>
-                  <span className="marrow-kbd-hint">{mount.plugin.id}</span>
                 </button>
               );
             })}
@@ -878,7 +1018,7 @@ export function EntityDetailView({
               hostDetailBody
             )}
           </div>
-        </>
+        </div>
       ) : (
         hostDetailBody
       )}

@@ -1,0 +1,18 @@
+{
+  "$schema": "https://ui.shadcn.com/schema/registry-item.json",
+  "name": "hardware-icons",
+  "title": "Marrow Hardware Icons",
+  "description": "Flat 24x24 technical SVG glyphs for RJ45, SFP+, QSFP28, LC fiber, and 1U rack units.",
+  "registryDependencies": [
+    "utils"
+  ],
+  "files": [
+    {
+      "path": "registry/marrow/icons/hardware.tsx",
+      "content": "import * as React from \"react\";\nimport { cn } from \"@/registry/marrow/lib/utils\";\n\nconst HARDWARE_ICON_SIZES = {\n  xs: 12,\n  sm: 14,\n  md: 16,\n} as const;\n\nexport type HardwareIconSize = keyof typeof HARDWARE_ICON_SIZES;\n\nexport interface HardwareIconProps {\n  size?: HardwareIconSize;\n  stroke?: number;\n  className?: string;\n  \"aria-label\"?: string;\n  \"aria-hidden\"?: boolean | \"true\" | \"false\";\n}\n\nfunction createHardwareIcon(\n  displayName: string,\n  children: React.ReactNode,\n) {\n  function HardwareIcon({\n    size = \"md\",\n    stroke = 1.5,\n    className,\n    \"aria-label\": ariaLabel,\n    \"aria-hidden\": ariaHidden,\n  }: HardwareIconProps): React.JSX.Element {\n    const px = HARDWARE_ICON_SIZES[size];\n    return (\n      <svg\n        width={px}\n        height={px}\n        viewBox=\"0 0 24 24\"\n        fill=\"none\"\n        stroke=\"currentColor\"\n        strokeWidth={stroke}\n        strokeLinecap=\"square\"\n        strokeLinejoin=\"miter\"\n        className={cn(\"shrink-0\", className)}\n        aria-label={ariaLabel}\n        aria-hidden={ariaHidden ?? (ariaLabel ? undefined : true)}\n        role={ariaLabel ? \"img\" : undefined}\n        focusable=\"false\"\n      >\n        {children}\n      </svg>\n    );\n  }\n  HardwareIcon.displayName = displayName;\n  return HardwareIcon;\n}\n\nexport const Rj45PortIcon = createHardwareIcon(\n  \"Rj45PortIcon\",\n  <>\n    <path d=\"M4 7h4V4h8v3h4v13H4V7z\" />\n    <path d=\"M8 14v3M10.67 14v3M13.33 14v3M16 14v3\" />\n  </>,\n);\n\nexport const SfpPortIcon = createHardwareIcon(\n  \"SfpPortIcon\",\n  <>\n    <rect x=\"4\" y=\"6\" width=\"16\" height=\"12\" />\n    <path d=\"M7 10h10v4H7z\" />\n    <path d=\"M9 18v2h6v-2\" />\n  </>,\n);\n\nexport const QsfpPortIcon = createHardwareIcon(\n  \"QsfpPortIcon\",\n  <>\n    <rect x=\"2.5\" y=\"6.5\" width=\"19\" height=\"11\" />\n    <path d=\"M6 10h5v4H6zM13 10h5v4h-5z\" />\n    <path d=\"M8 17.5v2.5h8v-2.5\" />\n  </>,\n);\n\nexport const FiberLcIcon = createHardwareIcon(\n  \"FiberLcIcon\",\n  <>\n    <rect x=\"4\" y=\"6\" width=\"7\" height=\"12\" />\n    <rect x=\"13\" y=\"6\" width=\"7\" height=\"12\" />\n    <circle cx=\"7.5\" cy=\"12\" r=\"1.5\" />\n    <circle cx=\"16.5\" cy=\"12\" r=\"1.5\" />\n    <path d=\"M6 6V4h3v2M15 6V4h3v2\" />\n  </>,\n);\n\nexport const RackUnitIcon = createHardwareIcon(\n  \"RackUnitIcon\",\n  <>\n    <rect x=\"2.5\" y=\"7\" width=\"19\" height=\"10\" />\n    <path d=\"M5.5 7v10M18.5 7v10\" />\n    <path d=\"M8.5 11h5M8.5 13h5\" />\n    <circle cx=\"16\" cy=\"12\" r=\"0.8\" fill=\"currentColor\" stroke=\"none\" />\n  </>,\n);\n",
+      "type": "registry:lib",
+      "target": "lib/marrow-hardware-icons.tsx"
+    }
+  ],
+  "type": "registry:lib"
+}

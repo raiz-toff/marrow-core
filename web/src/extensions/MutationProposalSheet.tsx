@@ -287,26 +287,30 @@ export function MutationProposalSheet({
           <PlaneChip plane="intended" />
         </div>
 
-        <div className="marrow-drawer-meta">
-          <div className="marrow-meta-pair">
-            <p className="marrow-meta-key">Target Branch</p>
-            <p className="marrow-meta-val">
+        <div className="grid grid-cols-2 gap-3 rounded-xl border border-border bg-muted/20 p-3.5 text-xs">
+          <div>
+            <p className="text-muted-foreground">Target Branch</p>
+            <p className="font-medium text-foreground">
               {`${proposal.expectedBranchName} (#${proposal.expectedBranchId})`}
             </p>
           </div>
-          <div className="marrow-meta-pair">
-            <p className="marrow-meta-key">Pinned Snapshot ID</p>
-            <p className="marrow-meta-val">{proposal.expectedSnapshotId}</p>
+          <div>
+            <p className="text-muted-foreground">Pinned Snapshot ID</p>
+            <p className="marrow-mono font-mono text-foreground">
+              {proposal.expectedSnapshotId}
+            </p>
           </div>
-          <div className="marrow-meta-pair">
-            <p className="marrow-meta-key">Context Epoch</p>
-            <p className="marrow-meta-val">
+          <div>
+            <p className="text-muted-foreground">Context Epoch</p>
+            <p className="marrow-mono font-mono text-foreground">
               {String(proposal.expectedContextEpoch)}
             </p>
           </div>
-          <div className="marrow-meta-pair">
-            <p className="marrow-meta-key">Idempotency Key</p>
-            <p className="marrow-meta-val">{proposal.idempotencyKey}</p>
+          <div>
+            <p className="text-muted-foreground">Idempotency Key</p>
+            <p className="marrow-mono truncate font-mono text-foreground">
+              {proposal.idempotencyKey}
+            </p>
           </div>
         </div>
 

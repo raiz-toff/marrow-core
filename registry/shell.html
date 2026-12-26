@@ -1,0 +1,1792 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Marrow — Pajamas Shell Layout</title>
+    <style>
+      /* =====================================================================
+         GITLAB PAJAMAS APPLICATION CHROME + PANEL LAYOUT
+         - Top bar (48px): Brand | Search or go to [/] | Branch + Counters + Avatar
+         - Left sidebar (240px <-> 52px icon rail):
+           1. Namespace / Environment Switcher at top of sidebar
+           2. Pajamas 2-level navigation:
+              - Hovering ANY collapsed group (both in 240px expanded mode AND
+                52px icon rail mode) pops out the Pajamas flyout card to the
+                right, bottom-clamped to the viewport (no redundant header in
+                expanded mode; bold header + divider in 52px collapsed rail).
+              - Clicking a group in 240px expanded mode toggles inline expansion.
+           3. Settings group holds ALL app management, configuration, schema
+              packs, extensions manager, AND a dedicated sub-page for each
+              installed extension.
+           4. Single bottom toggle button (|<- Collapse sidebar <-> ->|).
+         - Panel Workspace Layer:
+           1. Current context panel (Static panel)
+           2. Details panel (Dynamic panel, optional co-primary sibling)
+         ===================================================================== */
+      :root {
+        --chrome-bg: #f0f0f4;
+        --panel-bg: #ffffff;
+        --overlap-bg: #ffffff;
+        --border-default: #dfdfe5;
+        --border-subtle: #ececef;
+        --fg-default: #1f1e24;
+        --fg-item: #3a383f;
+        --fg-subtle: #626168;
+
+        --hover-pill: #e6e6ec;
+        --active-pill: #dedee6;
+        --menu-hover: #f2f2f6;
+        --menu-active: #ececf2;
+        --focus-ring: #1f75cb;
+        --status-ok: #16803c;
+        --status-branch: #1f75cb;
+        --flyout-shadow: 0 4px 18px rgba(24, 24, 27, 0.09), 0 1px 3px rgba(24, 24, 27, 0.05);
+
+        --topbar-h: 48px;
+        --sidebar-expanded-w: 240px;
+        --sidebar-collapsed-w: 52px;
+        --chrome-pad: 8px;
+        --panel-gap: 8px;
+        --dynamic-panel-w: clamp(320px, 35vw, 460px);
+        --radius-panel: 12px;
+        --radius-flyout: 12px;
+        --radius-control: 8px;
+        --ease: cubic-bezier(0.2, 0, 0, 1);
+
+        --z-0: 0;
+        --z-1: 1;
+        --z-2: 2;
+        --z-3: 3;
+        --z-4: 4;
+        --z-200: 200;
+      }
+
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: var(--chrome-bg);
+        color: var(--fg-default);
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+        font-size: 14px;
+        line-height: 1.45;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      button {
+        font: inherit;
+        color: inherit;
+      }
+
+      :focus {
+        outline: none;
+      }
+      html[data-keyboard] :focus-visible {
+        outline: 2px solid var(--focus-ring);
+        outline-offset: 2px;
+      }
+
+      /* =====================================================================
+         PAGE COMPOSITION: APPLICATION CHROME + PANEL STAGE
+         ===================================================================== */
+      .app-chrome {
+        display: grid;
+        grid-template-rows: var(--topbar-h) minmax(0, 1fr);
+        grid-template-columns: var(--sidebar-col, var(--sidebar-expanded-w)) minmax(0, 1fr);
+        grid-template-areas:
+          "topbar  topbar"
+          "sidebar panels";
+        width: 100dvw;
+        height: 100dvh;
+        background: var(--chrome-bg);
+        transition: grid-template-columns 180ms var(--ease);
+      }
+
+      .app-chrome[data-sidebar="collapsed"] {
+        --sidebar-col: var(--sidebar-collapsed-w);
+      }
+
+      /* =====================================================================
+         1. TOP BAR (48px Pajamas Chrome)
+         ===================================================================== */
+      .top-bar {
+        grid-area: topbar;
+        display: grid;
+        grid-template-columns: 1fr minmax(240px, 460px) 1fr;
+        align-items: center;
+        gap: 16px;
+        min-height: var(--topbar-h);
+        padding: 0 12px;
+        z-index: var(--z-2);
+      }
+
+      .top-bar-start {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        min-width: 0;
+        padding-left: 2px;
+      }
+
+      .brand-mark {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 28px;
+        height: 28px;
+        flex-shrink: 0;
+        border-radius: 7px;
+        background: #1f1e24;
+        color: #ffffff;
+      }
+
+      .brand-title {
+        font-size: 14px;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+        color: var(--fg-default);
+        white-space: nowrap;
+      }
+
+      .global-search-btn {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        width: 100%;
+        min-width: 0;
+        min-height: 32px;
+        padding: 0 7px 0 10px;
+        border: 1px solid var(--border-default);
+        border-radius: var(--radius-control);
+        background: var(--panel-bg);
+        color: var(--fg-subtle);
+        cursor: pointer;
+        transition: border-color 140ms ease;
+      }
+
+      .global-search-btn:hover {
+        border-color: #c5c5d0;
+      }
+
+      .global-search-lead {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        min-width: 0;
+        font-size: 13px;
+      }
+
+      .global-search-lead span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .keycap {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 20px;
+        height: 20px;
+        padding: 0 5px;
+        flex-shrink: 0;
+        border: 1px solid var(--border-default);
+        border-radius: 5px;
+        background: #f8f8fa;
+        color: var(--fg-subtle);
+        font-size: 11px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        line-height: 1;
+      }
+
+      .top-bar-end {
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 6px;
+        min-width: 0;
+      }
+
+      .branch-pill-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        min-height: 30px;
+        max-width: 210px;
+        padding: 0 9px;
+        border: 1px solid var(--border-default);
+        border-radius: var(--radius-control);
+        background: var(--panel-bg);
+        color: var(--fg-default);
+        font-size: 12.5px;
+        font-weight: 500;
+        cursor: pointer;
+        transition: border-color 140ms ease, background-color 140ms ease;
+      }
+
+      .branch-pill-btn:hover,
+      .branch-pill-btn[aria-expanded="true"] {
+        border-color: #c5c5d0;
+        background: #fafafa;
+      }
+
+      .branch-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 9999px;
+        flex-shrink: 0;
+        background: var(--status-ok);
+      }
+
+      .branch-pill-btn[data-mode="branch"] .branch-dot {
+        background: var(--status-branch);
+      }
+
+      .branch-pill-name {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+      }
+
+      .chrome-divider-v {
+        width: 1px;
+        height: 18px;
+        margin: 0 2px;
+        flex-shrink: 0;
+        background: var(--border-default);
+      }
+
+      .topbar-counter-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        min-height: 30px;
+        padding: 0 7px;
+        border: 0;
+        border-radius: var(--radius-control);
+        background: transparent;
+        color: var(--fg-item);
+        font-size: 12.5px;
+        font-weight: 500;
+        font-variant-numeric: tabular-nums;
+        cursor: pointer;
+        transition: background-color 140ms ease;
+      }
+
+      .topbar-counter-btn:hover {
+        background: var(--hover-pill);
+      }
+
+      .user-avatar-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 28px;
+        height: 28px;
+        margin-left: 2px;
+        flex-shrink: 0;
+        border: 1px solid var(--border-default);
+        border-radius: 9999px;
+        background: #e4e4ec;
+        color: var(--fg-default);
+        font-size: 11px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+
+      /* =====================================================================
+         2. LEFT SIDEBAR (240px <-> 52px Pajamas Rail)
+         ===================================================================== */
+      .left-sidebar {
+        grid-area: sidebar;
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        min-width: 0;
+        height: 100%;
+        padding: 0 8px var(--chrome-pad) 8px;
+        overflow: hidden;
+        z-index: var(--z-3);
+      }
+
+      .sidebar-context-header {
+        flex-shrink: 0;
+        margin-bottom: 6px;
+      }
+
+      .namespace-switcher-btn {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        width: 100%;
+        min-height: 36px;
+        padding: 4px 6px;
+        border: 0;
+        border-radius: var(--radius-control);
+        background: transparent;
+        color: var(--fg-default);
+        text-align: left;
+        cursor: pointer;
+        transition: background-color 130ms ease;
+      }
+
+      .namespace-switcher-btn:hover,
+      .namespace-switcher-btn[aria-expanded="true"] {
+        background: var(--hover-pill);
+      }
+
+      .namespace-tile {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 28px;
+        height: 28px;
+        flex-shrink: 0;
+        border-radius: 7px;
+        background: #19181d;
+        color: #ffffff;
+        font-size: 12.5px;
+        font-weight: 700;
+        letter-spacing: -0.01em;
+      }
+
+      .namespace-tile[data-tone="prod"] {
+        background: #19181d;
+        color: #c4b5fd;
+      }
+
+      .namespace-tile[data-tone="eu"] {
+        background: #19181d;
+        color: #93c5fd;
+      }
+
+      .namespace-tile[data-tone="default"] {
+        background: #27272a;
+        color: #e4e4e7;
+      }
+
+      .namespace-tile[data-tone="staging"] {
+        background: #19181d;
+        color: #fcd34d;
+      }
+
+      .namespace-label {
+        flex: 1;
+        min-width: 0;
+        font-size: 13.5px;
+        font-weight: 600;
+        color: var(--fg-default);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .namespace-chevron {
+        width: 14px;
+        height: 14px;
+        flex-shrink: 0;
+        color: var(--fg-subtle);
+      }
+
+      .app-chrome[data-sidebar="collapsed"] .namespace-switcher-btn {
+        justify-content: center;
+        width: 36px;
+        height: 36px;
+        min-height: 36px;
+        padding: 0;
+      }
+
+      .app-chrome[data-sidebar="collapsed"] .namespace-label,
+      .app-chrome[data-sidebar="collapsed"] .namespace-chevron {
+        display: none;
+      }
+
+      /* Pajamas 2-Level Sidebar Navigation */
+      .left-sidebar-body {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+        overflow-x: hidden;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        scrollbar-width: thin;
+      }
+
+      .nav-spacer {
+        flex: 1 1 auto;
+        min-height: 8px;
+      }
+
+      .nav-item,
+      .nav-group-trigger {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        width: 100%;
+        min-height: 34px;
+        padding: 0 9px;
+        border: 0;
+        border-radius: var(--radius-control);
+        background: transparent;
+        color: var(--fg-item);
+        font-size: 14px;
+        font-weight: 400;
+        text-align: left;
+        cursor: pointer;
+        transition: background-color 120ms ease, color 120ms ease;
+      }
+
+      .nav-item:hover,
+      .nav-group-trigger:hover,
+      .nav-group-trigger[data-flyout-open="true"] {
+        background: var(--hover-pill);
+        color: var(--fg-default);
+      }
+
+      .nav-item[aria-current="page"] {
+        background: var(--active-pill);
+        color: var(--fg-default);
+        font-weight: 600;
+      }
+
+      .nav-icon {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 18px;
+        height: 18px;
+        flex-shrink: 0;
+        color: #525158;
+      }
+
+      .nav-item[aria-current="page"] .nav-icon,
+      .nav-group[data-has-active="true"] > .nav-group-trigger .nav-icon,
+      .nav-group-trigger[data-flyout-open="true"] .nav-icon {
+        color: var(--fg-default);
+      }
+
+      .nav-group[data-has-active="true"] > .nav-group-trigger {
+        color: var(--fg-default);
+        font-weight: 600;
+      }
+
+      .nav-label {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .nav-count {
+        font-size: 12px;
+        font-weight: 400;
+        color: var(--fg-subtle);
+        font-variant-numeric: tabular-nums;
+        flex-shrink: 0;
+      }
+
+      .nav-group-chevron {
+        width: 14px;
+        height: 14px;
+        flex-shrink: 0;
+        color: var(--fg-subtle);
+        transition: transform 150ms var(--ease);
+      }
+
+      .nav-group[data-expanded="true"] .nav-group-chevron {
+        transform: rotate(90deg);
+      }
+
+      .nav-sublist {
+        display: none;
+        flex-direction: column;
+        gap: 1px;
+        margin: 1px 0 4px 0;
+        padding-left: 26px;
+      }
+
+      .nav-group[data-expanded="true"] .nav-sublist {
+        display: flex;
+      }
+
+      .nav-sublist-section {
+        padding: 6px 10px 2px;
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--fg-subtle);
+      }
+
+      .nav-subitem {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        width: 100%;
+        min-height: 32px;
+        padding: 0 10px;
+        border: 0;
+        border-radius: var(--radius-control);
+        background: transparent;
+        color: var(--fg-item);
+        font-size: 13.5px;
+        font-weight: 400;
+        text-align: left;
+        cursor: pointer;
+        transition: background-color 120ms ease, color 120ms ease;
+      }
+
+      .nav-subitem:hover {
+        background: var(--hover-pill);
+        color: var(--fg-default);
+      }
+
+      .nav-subitem[aria-current="page"] {
+        background: var(--active-pill);
+        color: var(--fg-default);
+        font-weight: 600;
+      }
+
+      .nav-divider {
+        height: 1px;
+        width: calc(100% - 12px);
+        margin: 6px auto;
+        background: #dcdce2;
+        flex-shrink: 0;
+      }
+
+      .app-chrome[data-sidebar="collapsed"] .nav-divider {
+        width: 16px;
+        margin: 6px auto;
+      }
+
+      .app-chrome[data-sidebar="collapsed"] .nav-item,
+      .app-chrome[data-sidebar="collapsed"] .nav-group-trigger {
+        justify-content: center;
+        width: 36px;
+        height: 36px;
+        min-height: 36px;
+        padding: 0;
+      }
+
+      .app-chrome[data-sidebar="collapsed"] .nav-label,
+      .app-chrome[data-sidebar="collapsed"] .nav-count,
+      .app-chrome[data-sidebar="collapsed"] .nav-group-chevron,
+      .app-chrome[data-sidebar="collapsed"] .nav-sublist {
+        display: none !important;
+      }
+
+      .app-chrome[data-sidebar="collapsed"] .nav-group[data-has-active="true"] > .nav-group-trigger {
+        background: var(--active-pill);
+      }
+
+      .left-sidebar-footer {
+        display: flex;
+        flex-direction: column;
+        padding-top: 6px;
+        margin-top: 4px;
+        border-top: 1px solid #dcdce2;
+        flex-shrink: 0;
+      }
+
+      .sidebar-collapse-btn {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        width: 100%;
+        min-height: 34px;
+        padding: 0 9px;
+        border: 0;
+        border-radius: var(--radius-control);
+        background: transparent;
+        color: var(--fg-subtle);
+        font-size: 13px;
+        cursor: pointer;
+        transition: background-color 120ms ease, color 120ms ease;
+      }
+
+      .sidebar-collapse-btn:hover {
+        background: var(--hover-pill);
+        color: var(--fg-default);
+      }
+
+      .app-chrome[data-sidebar="collapsed"] .sidebar-collapse-btn {
+        justify-content: center;
+        width: 36px;
+        height: 36px;
+        min-height: 36px;
+        padding: 0;
+      }
+
+      .collapse-label {
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .app-chrome[data-sidebar="collapsed"] .collapse-label {
+        display: none;
+      }
+
+      .glyph-collapse {
+        display: block;
+        flex-shrink: 0;
+      }
+      .glyph-expand {
+        display: none;
+        flex-shrink: 0;
+      }
+      .app-chrome[data-sidebar="collapsed"] .glyph-collapse {
+        display: none;
+      }
+      .app-chrome[data-sidebar="collapsed"] .glyph-expand {
+        display: block;
+      }
+
+      /* =====================================================================
+         GITLAB PAJAMAS FLYOUT / POPOVER CARD
+         - Hovering any collapsed group (in BOTH 240px expanded sidebar AND
+           52px icon rail) pops out this clean rounded-12px white card to the
+           right of the sidebar, clamped cleanly above the bottom viewport edge.
+         - Expanded sidebar hover: NO redundant header (matches GitLab Settings
+           hover screenshot).
+         - Collapsed 52px rail hover: shows bold 13px header + full-bleed 1px
+           divider (matches GitLab collapsed Pinned hover screenshot).
+         ===================================================================== */
+      .pajamas-flyout {
+        position: fixed;
+        z-index: var(--z-200);
+        display: none;
+        flex-direction: column;
+        min-width: 220px;
+        border: 1px solid #e2e2e8;
+        border-radius: var(--radius-flyout);
+        background: var(--overlap-bg);
+        color: var(--fg-default);
+        box-shadow: var(--flyout-shadow);
+      }
+
+      .pajamas-flyout[data-open="true"] {
+        display: flex;
+      }
+
+      /* Full-height invisible hover bridge across the sidebar-to-flyout seam */
+      .pajamas-flyout[data-side="right"]::before {
+        content: "";
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        left: -18px;
+        width: 18px;
+      }
+
+      .pajamas-flyout-header {
+        padding: 10px 16px;
+        border-bottom: 1px solid var(--border-subtle);
+        font-size: 13px;
+        font-weight: 600;
+        line-height: 1.3;
+        color: var(--fg-default);
+        white-space: nowrap;
+      }
+
+      .pajamas-flyout[data-hide-header="true"] .pajamas-flyout-header {
+        display: none;
+      }
+
+      .pajamas-flyout-list {
+        display: flex;
+        flex-direction: column;
+        gap: 1px;
+        padding: 6px;
+      }
+
+      .pajamas-flyout-divider {
+        height: 1px;
+        margin: 5px -6px;
+        background: var(--border-subtle);
+      }
+
+      .pajamas-flyout-subhead {
+        padding: 4px 10px 2px;
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--fg-subtle);
+        white-space: nowrap;
+      }
+
+      .pajamas-flyout-item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        width: 100%;
+        min-height: 34px;
+        padding: 6px 12px;
+        border: 0;
+        border-radius: 7px;
+        background: transparent;
+        color: var(--fg-item);
+        font-size: 14px;
+        font-weight: 400;
+        text-align: left;
+        white-space: nowrap;
+        cursor: pointer;
+        transition: background-color 110ms ease, color 110ms ease;
+      }
+
+      .pajamas-flyout-item:hover,
+      .pajamas-flyout-item:focus-visible {
+        background: var(--menu-hover);
+        color: var(--fg-default);
+      }
+
+      .pajamas-flyout-item[data-active="true"] {
+        background: var(--menu-active);
+        color: var(--fg-default);
+        font-weight: 600;
+      }
+
+      .pajamas-flyout-meta {
+        font-size: 12.5px;
+        font-weight: 400;
+        color: var(--fg-subtle);
+        font-variant-numeric: tabular-nums;
+        flex-shrink: 0;
+      }
+
+      /* =====================================================================
+         3. PANEL WORKSPACE REGION (Static Panel + Optional Dynamic Details Panel)
+         ===================================================================== */
+      .panel-region {
+        grid-area: panels;
+        position: relative;
+        display: flex;
+        align-items: stretch;
+        gap: var(--panel-gap);
+        min-width: 0;
+        min-height: 0;
+        padding: 0 var(--chrome-pad) var(--chrome-pad) 0;
+      }
+
+      .panel {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        min-height: 0;
+        background: var(--panel-bg);
+        border: 1px solid var(--border-default);
+        border-radius: var(--radius-panel);
+        overflow: hidden;
+        container-type: inline-size;
+      }
+
+      .static-panel {
+        flex: 1 1 0%;
+        container-name: static-panel;
+      }
+
+      .panel-region[data-dynamic="maximized"] .static-panel {
+        display: none;
+      }
+
+      .dynamic-panel {
+        display: none;
+        width: var(--dynamic-panel-w);
+        flex-shrink: 0;
+        container-name: dynamic-panel;
+      }
+
+      .panel-region[data-dynamic="open"] .dynamic-panel {
+        display: flex;
+      }
+
+      .panel-region[data-dynamic="maximized"] .dynamic-panel {
+        display: flex;
+        flex: 1 1 0%;
+        width: auto;
+      }
+
+      .panel-header {
+        position: sticky;
+        top: 0;
+        z-index: var(--z-1);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        min-height: 40px;
+        padding: 0 16px;
+        background: var(--panel-bg);
+        border-bottom: 1px solid var(--border-subtle);
+        flex-shrink: 0;
+      }
+
+      .breadcrumb {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+        font-size: 13px;
+        color: var(--fg-subtle);
+      }
+
+      .breadcrumb span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .breadcrumb-sep {
+        color: #b4b4c0;
+        flex-shrink: 0;
+      }
+
+      .breadcrumb-current {
+        color: var(--fg-default);
+        font-weight: 600;
+      }
+
+      .panel-header-actions {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        flex-shrink: 0;
+      }
+
+      .icon-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 30px;
+        min-width: 30px;
+        padding: 0 7px;
+        border: 0;
+        border-radius: var(--radius-control);
+        background: transparent;
+        color: var(--fg-subtle);
+        cursor: pointer;
+        transition: background-color 120ms ease, color 120ms ease;
+      }
+
+      .icon-btn:hover,
+      .icon-btn[aria-expanded="true"] {
+        background: var(--hover-pill);
+        color: var(--fg-default);
+      }
+
+      .panel-title {
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--fg-default);
+      }
+
+      .panel-body {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+      }
+
+      .glyph-restore {
+        display: none;
+      }
+      .panel-region[data-dynamic="maximized"] .glyph-maximize {
+        display: none;
+      }
+      .panel-region[data-dynamic="maximized"] .glyph-restore {
+        display: block;
+      }
+
+      @media (max-width: 1023px) {
+        .panel-region[data-dynamic="open"] .dynamic-panel {
+          position: absolute;
+          top: 0;
+          right: var(--chrome-pad);
+          bottom: var(--chrome-pad);
+          width: min(420px, calc(100% - var(--chrome-pad)));
+          z-index: var(--z-4);
+          background: var(--overlap-bg);
+          box-shadow: var(--flyout-shadow);
+        }
+      }
+
+      @media (max-width: 767px) {
+        .app-chrome {
+          --sidebar-col: var(--sidebar-collapsed-w) !important;
+        }
+        .app-chrome[data-sidebar="expanded"] .left-sidebar {
+          position: fixed;
+          top: var(--topbar-h);
+          bottom: 0;
+          left: 0;
+          width: var(--sidebar-expanded-w);
+          background: var(--chrome-bg);
+          box-shadow: var(--flyout-shadow);
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="app-chrome" id="appChrome" data-sidebar="expanded">
+      <!-- 1. Top Bar (48px Pajamas Chrome: Brand | Search or go to [/] | Branch + Counters + Avatar) -->
+      <header class="top-bar" aria-label="Top bar">
+        <div class="top-bar-start">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 18V6l8 7 8-7v12" />
+            </svg>
+          </span>
+          <span class="brand-title">Marrow</span>
+        </div>
+
+        <button type="button" class="global-search-btn" id="globalSearchBtn" title="Search or go to (/)">
+          <span class="global-search-lead">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="11" cy="11" r="8" />
+              <path d="m21 21-4.3-4.3" />
+            </svg>
+            <span>Search or go to…</span>
+          </span>
+          <kbd class="keycap">/</kbd>
+        </button>
+
+        <div class="top-bar-end">
+          <button
+            type="button"
+            class="branch-pill-btn"
+            id="branchSwitcherBtn"
+            data-mode="main"
+            aria-haspopup="menu"
+            aria-expanded="false"
+            aria-controls="branchFlyout"
+            title="Switch branch context"
+          >
+            <svg viewBox="0 0 24 24" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="6" x2="6" y1="3" y2="15" />
+              <circle cx="18" cy="6" r="3" />
+              <circle cx="6" cy="18" r="3" />
+              <path d="M18 9a9 9 0 0 1-9 9" />
+            </svg>
+            <span class="branch-dot" aria-hidden="true"></span>
+            <span class="branch-pill-name" id="activeBranchLabel">main</span>
+            <svg viewBox="0 0 24 24" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+              <path d="m6 9 6 6 6-6" />
+            </svg>
+          </button>
+
+          <div class="chrome-divider-v" aria-hidden="true"></div>
+
+          <button
+            type="button"
+            class="topbar-counter-btn"
+            data-jump-group="Assurance"
+            data-jump-page="State drift"
+            title="State drift (3)"
+          >
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M22 12h-4l-3 9L9 3l-3 9H2" />
+            </svg>
+            <span>3</span>
+          </button>
+
+          <button
+            type="button"
+            class="topbar-counter-btn"
+            data-jump-group="Assurance"
+            data-jump-page="Change proposals"
+            title="Change proposals (2)"
+          >
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="18" cy="18" r="3" />
+              <circle cx="6" cy="6" r="3" />
+              <path d="M13 6h3a2 2 0 0 1 2 2v7" />
+              <line x1="6" x2="6" y1="9" y2="21" />
+            </svg>
+            <span>2</span>
+          </button>
+
+          <button type="button" class="user-avatar-btn" title="Operator profile">
+            OP
+          </button>
+        </div>
+      </header>
+
+      <!-- 2. Left Sidebar (240px <-> 52px Pajamas Rail) -->
+      <aside class="left-sidebar" id="leftSidebar" aria-label="Left sidebar">
+        <!-- Top Namespace / Environment Switcher -->
+        <div class="sidebar-context-header">
+          <button
+            type="button"
+            id="sidebar-switcher"
+            class="namespace-switcher-btn"
+            aria-haspopup="menu"
+            aria-expanded="false"
+            aria-controls="namespaceFlyout"
+            title="Switch namespace / environment"
+          >
+            <span class="namespace-tile" id="nsActiveTile" data-tone="prod">U</span>
+            <span class="namespace-label" id="nsActiveLabel">us-east-prod</span>
+            <svg class="namespace-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="m7 15 5 5 5-5" />
+              <path d="m7 9 5-5 5 5" />
+            </svg>
+          </button>
+        </div>
+
+        <!-- Pajamas 2-Level Navigation (Hovering any collapsed group opens flyout right) -->
+        <nav class="left-sidebar-body" aria-label="Namespace navigation">
+          <!-- Pinned -->
+          <div class="nav-group" data-group-name="Pinned" data-expanded="false" data-has-active="false">
+            <button type="button" class="nav-group-trigger" aria-expanded="false" aria-label="Pinned">
+              <span class="nav-icon">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                  <line x1="12" x2="12" y1="17" y2="22" />
+                  <path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0-4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z" />
+                </svg>
+              </span>
+              <span class="nav-label">Pinned</span>
+              <svg class="nav-group-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m9 18 6-6-6-6" />
+              </svg>
+            </button>
+            <div class="nav-sublist">
+              <button type="button" class="nav-subitem" data-nav-leaf="true" data-group="DCIM" data-page="Devices" data-count="148">
+                <span>Devices</span>
+                <span class="nav-count">148</span>
+              </button>
+              <button type="button" class="nav-subitem" data-nav-leaf="true" data-group="IPAM & Routing" data-page="IP prefixes" data-count="64">
+                <span>IP prefixes</span>
+                <span class="nav-count">64</span>
+              </button>
+              <button type="button" class="nav-subitem" data-nav-leaf="true" data-group="Assurance" data-page="State drift" data-count="3">
+                <span>State drift</span>
+                <span class="nav-count">3</span>
+              </button>
+              <button type="button" class="nav-subitem" data-nav-leaf="true" data-group="Assurance" data-page="Change proposals" data-count="2">
+                <span>Change proposals</span>
+                <span class="nav-count">2</span>
+              </button>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            class="nav-item"
+            data-nav-leaf="true"
+            data-group=""
+            data-page="Overview"
+            aria-label="Overview"
+          >
+            <span class="nav-icon">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <rect width="7" height="7" x="3" y="3" rx="1.5" />
+                <rect width="7" height="7" x="14" y="3" rx="1.5" />
+                <rect width="7" height="7" x="14" y="14" rx="1.5" />
+                <rect width="7" height="7" x="3" y="14" rx="1.5" />
+              </svg>
+            </span>
+            <span class="nav-label">Overview</span>
+          </button>
+
+          <div class="nav-divider" aria-hidden="true"></div>
+
+          <!-- DCIM -->
+          <div class="nav-group" data-group-name="DCIM" data-expanded="false" data-has-active="true">
+            <button type="button" class="nav-group-trigger" aria-expanded="false" aria-label="DCIM">
+              <span class="nav-icon">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                  <rect width="20" height="8" x="2" y="2" rx="2" />
+                  <rect width="20" height="8" x="2" y="14" rx="2" />
+                  <line x1="6" x2="6.01" y1="6" y2="6" />
+                  <line x1="6" x2="6.01" y1="18" y2="18" />
+                </svg>
+              </span>
+              <span class="nav-label">DCIM</span>
+              <svg class="nav-group-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m9 18 6-6-6-6" />
+              </svg>
+            </button>
+            <div class="nav-sublist">
+              <button type="button" class="nav-subitem" data-nav-leaf="true" data-group="DCIM" data-page="Devices" data-count="148" aria-current="page">
+                <span>Devices</span>
+                <span class="nav-count">148</span>
+              </button>
+              <button type="button" class="nav-subitem" data-nav-leaf="true" data-group="DCIM" data-page="Racks" data-count="24">
+                <span>Racks</span>
+                <span class="nav-count">24</span>
+              </button>
+              <button type="button" class="nav-subitem" data-nav-leaf="true" data-group="DCIM" data-page="Interfaces" data-count="1.2k">
+                <span>Interfaces</span>
+                <span class="nav-count">1.2k</span>
+              </button>
+              <button type="button" class="nav-subitem" data-nav-leaf="true" data-group="DCIM" data-page="Endpoints" data-count="312">
+                <span>Endpoints</span>
+                <span class="nav-count">312</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- IPAM & Routing -->
+          <div class="nav-group" data-group-name="IPAM & Routing" data-expanded="false" data-has-active="false">
+            <button type="button" class="nav-group-trigger" aria-expanded="false" aria-label="IPAM & Routing">
+              <span class="nav-icon">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="10" />
+                  <path d="M2 12h20" />
+                  <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
+                </svg>
+              </span>
+              <span class="nav-label">IPAM &amp; Routing</span>
+              <svg class="nav-group-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m9 18 6-6-6-6" />
+              </svg>
+            </button>
+            <div class="nav-sublist">
+              <button type="button" class="nav-subitem" data-nav-leaf="true" data-group="IPAM & Routing" data-page="IP prefixes" data-count="64">
+                <span>IP prefixes</span>
+                <span class="nav-count">64</span>
+              </button>
+              <button type="button" class="nav-subitem" data-nav-leaf="true" data-group="IPAM & Routing" data-page="VRFs" data-count="8">
+                <span>VRFs</span>
+                <span class="nav-count">8</span>
+              </button>
+              <button type="button" class="nav-subitem" data-nav-leaf="true" data-group="IPAM & Routing" data-page="BGP sessions" data-count="36">
+                <span>BGP sessions</span>
+                <span class="nav-count">36</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Assurance -->
+          <div class="nav-group" data-group-name="Assurance" data-expanded="false" data-has-active="false">
+            <button type="button" class="nav-group-trigger" aria-expanded="false" aria-label="Assurance">
+              <span class="nav-icon">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="18" cy="18" r="3" />
+                  <circle cx="6" cy="6" r="3" />
+                  <path d="M13 6h3a2 2 0 0 1 2 2v7" />
+                  <line x1="6" x2="6" y1="9" y2="21" />
+                </svg>
+              </span>
+              <span class="nav-label">Assurance</span>
+              <svg class="nav-group-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m9 18 6-6-6-6" />
+              </svg>
+            </button>
+            <div class="nav-sublist">
+              <button type="button" class="nav-subitem" data-nav-leaf="true" data-group="Assurance" data-page="State drift" data-count="3">
+                <span>State drift</span>
+                <span class="nav-count">3</span>
+              </button>
+              <button type="button" class="nav-subitem" data-nav-leaf="true" data-group="Assurance" data-page="Change proposals" data-count="2">
+                <span>Change proposals</span>
+                <span class="nav-count">2</span>
+              </button>
+              <button type="button" class="nav-subitem" data-nav-leaf="true" data-group="Assurance" data-page="Provenance">
+                <span>Provenance</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="nav-spacer" aria-hidden="true"></div>
+
+          <!-- Settings: ALL app management, configuration, packs, extensions, AND per-extension UI sub-pages -->
+          <div class="nav-group" data-group-name="Settings" data-expanded="false" data-has-active="false">
+            <button type="button" class="nav-group-trigger" aria-expanded="false" aria-label="Settings">
+              <span class="nav-icon">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
+                  <circle cx="12" cy="12" r="3" />
+                </svg>
+              </span>
+              <span class="nav-label">Settings</span>
+              <svg class="nav-group-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m9 18 6-6-6-6" />
+              </svg>
+            </button>
+            <div class="nav-sublist">
+              <!-- Core configuration & management pages -->
+              <button type="button" class="nav-subitem" data-nav-leaf="true" data-group="Settings" data-page="General">
+                <span>General</span>
+              </button>
+              <button type="button" class="nav-subitem" data-nav-leaf="true" data-group="Settings" data-page="Appearance & views">
+                <span>Appearance &amp; views</span>
+              </button>
+              <button type="button" class="nav-subitem" data-nav-leaf="true" data-group="Settings" data-page="Access & principals">
+                <span>Access &amp; principals</span>
+              </button>
+              <button type="button" class="nav-subitem" data-nav-leaf="true" data-group="Settings" data-page="Bulk import & export">
+                <span>Bulk import &amp; export</span>
+              </button>
+              <button type="button" class="nav-subitem" data-nav-leaf="true" data-group="Settings" data-page="Schema packs" data-count="2">
+                <span>Schema packs</span>
+                <span class="nav-count">2</span>
+              </button>
+              <button type="button" class="nav-subitem" data-nav-leaf="true" data-group="Settings" data-page="Extensions" data-count="2">
+                <span>Extensions</span>
+                <span class="nav-count">2</span>
+              </button>
+
+              <!-- Dynamic sub-page per installed extension -->
+              <div class="nav-sublist-section" data-flyout-section="Extension settings">Extension settings</div>
+              <button
+                type="button"
+                class="nav-subitem"
+                data-nav-leaf="true"
+                data-group="Settings"
+                data-page="Device webview"
+                data-extension-id="org/device-webview"
+              >
+                <span>Device webview</span>
+              </button>
+              <button
+                type="button"
+                class="nav-subitem"
+                data-nav-leaf="true"
+                data-group="Settings"
+                data-page="Net telemetry card"
+                data-extension-id="org/net-telemetry-card"
+              >
+                <span>Net telemetry card</span>
+              </button>
+            </div>
+          </div>
+        </nav>
+
+        <div class="left-sidebar-footer">
+          <button
+            type="button"
+            class="sidebar-collapse-btn"
+            id="toggleSidebarBtn"
+            aria-label="Toggle left sidebar"
+            title="Toggle left sidebar (Ctrl+B)"
+          >
+            <svg class="glyph-collapse" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="5" y1="5" x2="5" y2="19" />
+              <path d="M19 12H9" />
+              <path d="m13 16-4-4 4-4" />
+            </svg>
+            <svg class="glyph-expand" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="19" y1="5" x2="19" y2="19" />
+              <path d="M5 12h10" />
+              <path d="m11 8 4 4-4 4" />
+            </svg>
+            <span class="collapse-label">Collapse sidebar</span>
+          </button>
+        </div>
+      </aside>
+
+      <!-- 3. Panel Workspace (Static Panel + Optional Co-Primary Dynamic Details Panel) -->
+      <div class="panel-region" id="panelRegion" data-dynamic="closed">
+        <main class="panel static-panel" aria-label="Current context panel">
+          <div class="panel-header">
+            <nav class="breadcrumb" id="panelBreadcrumb" aria-label="Breadcrumb">
+              <span id="crumbNamespace">us-east-prod</span>
+              <span class="breadcrumb-sep" id="crumbGroupSep">/</span>
+              <span id="crumbGroup">DCIM</span>
+              <span class="breadcrumb-sep">/</span>
+              <span class="breadcrumb-current" id="crumbPage">Devices</span>
+            </nav>
+
+            <div class="panel-header-actions">
+              <button
+                type="button"
+                class="icon-btn"
+                id="toggleDetailsBtn"
+                aria-expanded="false"
+                aria-label="Toggle details panel"
+                title="Toggle details panel"
+              >
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                  <rect width="18" height="18" x="3" y="3" rx="2" />
+                  <path d="M15 3v18" />
+                </svg>
+              </button>
+            </div>
+          </div>
+          <div class="panel-body"></div>
+        </main>
+
+        <aside class="panel dynamic-panel" id="dynamicPanel" aria-label="Details panel" tabindex="-1">
+          <div class="panel-header">
+            <span class="panel-title">Details</span>
+            <div class="panel-header-actions">
+              <button
+                type="button"
+                class="icon-btn"
+                id="maximizeDetailsBtn"
+                aria-label="Maximize or restore details panel"
+                title="Maximize / restore panel"
+              >
+                <svg class="glyph-maximize" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="15 3 21 3 21 9" />
+                  <polyline points="9 21 3 21 3 15" />
+                  <line x1="21" y1="3" x2="14" y2="10" />
+                  <line x1="3" y1="21" x2="10" y2="14" />
+                </svg>
+                <svg class="glyph-restore" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="4 14 10 14 10 20" />
+                  <polyline points="20 10 14 10 14 4" />
+                  <line x1="14" y1="10" x2="21" y2="3" />
+                  <line x1="3" y1="21" x2="10" y2="14" />
+                </svg>
+              </button>
+
+              <button
+                type="button"
+                class="icon-btn"
+                id="closeDetailsBtn"
+                aria-label="Close details panel"
+                title="Close details panel"
+              >
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M18 6 6 18" />
+                  <path d="m6 6 12 12" />
+                </svg>
+              </button>
+            </div>
+          </div>
+          <div class="panel-body"></div>
+        </aside>
+      </div>
+    </div>
+
+    <!-- 1. Pajamas Namespace Switcher Card -->
+    <div class="pajamas-flyout" id="namespaceFlyout" role="menu" aria-labelledby="sidebar-switcher">
+      <div class="pajamas-flyout-header">Namespaces</div>
+      <div class="pajamas-flyout-list">
+        <button type="button" role="menuitemradio" aria-checked="true" class="pajamas-flyout-item ns-option" data-ns="us-east-prod" data-letter="U" data-tone="prod" data-active="true">
+          <span>us-east-prod</span>
+          <span class="pajamas-flyout-meta">prod</span>
+        </button>
+        <button type="button" role="menuitemradio" aria-checked="false" class="pajamas-flyout-item ns-option" data-ns="eu-west-prod" data-letter="E" data-tone="eu" data-active="false">
+          <span>eu-west-prod</span>
+          <span class="pajamas-flyout-meta">prod</span>
+        </button>
+        <button type="button" role="menuitemradio" aria-checked="false" class="pajamas-flyout-item ns-option" data-ns="default" data-letter="D" data-tone="default" data-active="false">
+          <span>default</span>
+          <span class="pajamas-flyout-meta">base</span>
+        </button>
+        <button type="button" role="menuitemradio" aria-checked="false" class="pajamas-flyout-item ns-option" data-ns="lab-staging" data-letter="L" data-tone="staging" data-active="false">
+          <span>lab-staging</span>
+          <span class="pajamas-flyout-meta">lab</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- 2. Pajamas Branch Switcher Card -->
+    <div class="pajamas-flyout" id="branchFlyout" role="menu" aria-labelledby="branchSwitcherBtn">
+      <div class="pajamas-flyout-header">Switch branch</div>
+      <div class="pajamas-flyout-list">
+        <button type="button" role="menuitemradio" aria-checked="true" class="pajamas-flyout-item branch-option" data-branch="main" data-mode="main" data-active="true">
+          <span>main</span>
+          <span class="pajamas-flyout-meta">live</span>
+        </button>
+        <button type="button" role="menuitemradio" aria-checked="false" class="pajamas-flyout-item branch-option" data-branch="dc1-spine-upgrade" data-mode="branch" data-active="false">
+          <span>dc1-spine-upgrade</span>
+          <span class="pajamas-flyout-meta">+4</span>
+        </button>
+        <button type="button" role="menuitemradio" aria-checked="false" class="pajamas-flyout-item branch-option" data-branch="adopt-bgp-asn-drift" data-mode="branch" data-active="false">
+          <span>adopt-bgp-asn-drift</span>
+          <span class="pajamas-flyout-meta">+1</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- 3. Pajamas Sidebar Hover Flyout Card (works in BOTH expanded 240px and collapsed 52px modes!) -->
+    <div class="pajamas-flyout" id="railFlyout" data-side="right" role="menu">
+      <div class="pajamas-flyout-header" id="railFlyoutHeader"></div>
+      <div class="pajamas-flyout-list" id="railFlyoutList"></div>
+    </div>
+
+    <script>
+      (() => {
+        const chrome = document.getElementById("appChrome");
+        const leftSidebar = document.getElementById("leftSidebar");
+        const toggleSidebarBtn = document.getElementById("toggleSidebarBtn");
+
+        // Namespace Switcher
+        const switcherBtn = document.getElementById("sidebar-switcher");
+        const nsFlyout = document.getElementById("namespaceFlyout");
+        const nsActiveTile = document.getElementById("nsActiveTile");
+        const nsActiveLabel = document.getElementById("nsActiveLabel");
+        const nsOptions = Array.from(nsFlyout.querySelectorAll(".ns-option"));
+
+        // Branch Switcher
+        const branchBtn = document.getElementById("branchSwitcherBtn");
+        const branchFlyout = document.getElementById("branchFlyout");
+        const activeBranchLabel = document.getElementById("activeBranchLabel");
+        const branchOptions = Array.from(branchFlyout.querySelectorAll(".branch-option"));
+
+        // Sidebar Group Hover Flyout
+        const railFlyout = document.getElementById("railFlyout");
+        const railFlyoutHeader = document.getElementById("railFlyoutHeader");
+        const railFlyoutList = document.getElementById("railFlyoutList");
+        let flyoutCloseTimer = null;
+        let activeFlyoutTrigger = null;
+
+        // Breadcrumb & Panels
+        const crumbNamespace = document.getElementById("crumbNamespace");
+        const crumbGroup = document.getElementById("crumbGroup");
+        const crumbGroupSep = document.getElementById("crumbGroupSep");
+        const crumbPage = document.getElementById("crumbPage");
+        const panelRegion = document.getElementById("panelRegion");
+        const dynamicPanel = document.getElementById("dynamicPanel");
+        const toggleDetailsBtn = document.getElementById("toggleDetailsBtn");
+
+        window.addEventListener("keydown", (e) => {
+          if (e.key === "Tab") document.documentElement.setAttribute("data-keyboard", "");
+        });
+        window.addEventListener("pointerdown", () => {
+          document.documentElement.removeAttribute("data-keyboard");
+        });
+
+        function clearRailFlyout() {
+          clearTimeout(flyoutCloseTimer);
+          railFlyout.setAttribute("data-open", "false");
+          if (activeFlyoutTrigger) {
+            activeFlyoutTrigger.removeAttribute("data-flyout-open");
+            activeFlyoutTrigger = null;
+          }
+        }
+
+        function closeAllMenus() {
+          nsFlyout.setAttribute("data-open", "false");
+          switcherBtn.setAttribute("aria-expanded", "false");
+          branchFlyout.setAttribute("data-open", "false");
+          branchBtn.setAttribute("aria-expanded", "false");
+          clearRailFlyout();
+        }
+
+        // 1. Sidebar Collapse / Expand (240px <-> 52px rail)
+        function toggleSidebar() {
+          closeAllMenus();
+          const collapsed = chrome.getAttribute("data-sidebar") === "collapsed";
+          chrome.setAttribute("data-sidebar", collapsed ? "expanded" : "collapsed");
+        }
+        toggleSidebarBtn.addEventListener("click", toggleSidebar);
+
+        // 2. Namespace Switcher
+        function openNamespaceMenu() {
+          const wasOpen = nsFlyout.getAttribute("data-open") === "true";
+          closeAllMenus();
+          if (wasOpen) return;
+
+          const rect = switcherBtn.getBoundingClientRect();
+          const isCollapsed = chrome.getAttribute("data-sidebar") === "collapsed";
+          if (isCollapsed) {
+            nsFlyout.setAttribute("data-side", "right");
+            nsFlyout.setAttribute("data-hide-header", "false");
+            nsFlyout.style.top = `${rect.top}px`;
+            nsFlyout.style.left = `${rect.right + 10}px`;
+            nsFlyout.style.width = "220px";
+          } else {
+            nsFlyout.removeAttribute("data-side");
+            nsFlyout.setAttribute("data-hide-header", "false");
+            nsFlyout.style.top = `${rect.bottom + 4}px`;
+            nsFlyout.style.left = `${rect.left}px`;
+            nsFlyout.style.width = `${rect.width}px`;
+          }
+          nsFlyout.setAttribute("data-open", "true");
+          switcherBtn.setAttribute("aria-expanded", "true");
+        }
+
+        switcherBtn.addEventListener("mouseenter", clearRailFlyout);
+        switcherBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          openNamespaceMenu();
+        });
+
+        nsOptions.forEach((opt) => {
+          opt.addEventListener("click", () => {
+            const ns = opt.getAttribute("data-ns");
+            const letter = opt.getAttribute("data-letter");
+            const tone = opt.getAttribute("data-tone");
+            nsActiveLabel.textContent = ns;
+            nsActiveTile.textContent = letter;
+            nsActiveTile.setAttribute("data-tone", tone);
+            crumbNamespace.textContent = ns;
+            nsOptions.forEach((item) => {
+              const sel = item === opt;
+              item.setAttribute("data-active", String(sel));
+              item.setAttribute("aria-checked", String(sel));
+            });
+            closeAllMenus();
+          });
+        });
+
+        // 3. Branch Switcher (Top Bar)
+        branchBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const wasOpen = branchFlyout.getAttribute("data-open") === "true";
+          closeAllMenus();
+          if (wasOpen) return;
+          const rect = branchBtn.getBoundingClientRect();
+          branchFlyout.style.top = `${rect.bottom + 6}px`;
+          branchFlyout.style.left = `${Math.min(window.innerWidth - 232, Math.max(8, rect.right - 220))}px`;
+          branchFlyout.style.width = "220px";
+          branchFlyout.setAttribute("data-open", "true");
+          branchBtn.setAttribute("aria-expanded", "true");
+        });
+
+        branchOptions.forEach((opt) => {
+          opt.addEventListener("click", () => {
+            const br = opt.getAttribute("data-branch");
+            const mode = opt.getAttribute("data-mode");
+            activeBranchLabel.textContent = br;
+            branchBtn.setAttribute("data-mode", mode);
+            branchOptions.forEach((item) => {
+              const sel = item === opt;
+              item.setAttribute("data-active", String(sel));
+              item.setAttribute("aria-checked", String(sel));
+            });
+            closeAllMenus();
+          });
+        });
+
+        // 4. Pajamas 2-Level Navigation + Hover Flyout (works in BOTH expanded & collapsed modes!)
+        const allLeafButtons = Array.from(document.querySelectorAll("[data-nav-leaf='true']"));
+        const allGroups = Array.from(document.querySelectorAll(".nav-group"));
+        let activeGroup = "DCIM";
+        let activePage = "Devices";
+
+        function selectNavPage(groupName, pageName) {
+          activeGroup = groupName || "";
+          activePage = pageName;
+
+          allLeafButtons.forEach((btn) => {
+            const isPinnedSub = btn.closest(".nav-group")?.getAttribute("data-group-name") === "Pinned";
+            const match =
+              !isPinnedSub &&
+              (btn.getAttribute("data-group") || "") === activeGroup &&
+              btn.getAttribute("data-page") === activePage;
+            if (match) btn.setAttribute("aria-current", "page");
+            else btn.removeAttribute("aria-current");
+          });
+
+          allGroups.forEach((grp) => {
+            const name = grp.getAttribute("data-group-name");
+            const hasActive = name !== "Pinned" && name === activeGroup;
+            grp.setAttribute("data-has-active", String(hasActive));
+          });
+
+          if (activeGroup) {
+            crumbGroup.textContent = activeGroup;
+            crumbGroup.style.display = "";
+            crumbGroupSep.style.display = "";
+          } else {
+            crumbGroup.style.display = "none";
+            crumbGroupSep.style.display = "none";
+          }
+          crumbPage.textContent = activePage;
+          closeAllMenus();
+        }
+
+        document.querySelectorAll(".nav-item").forEach((item) => {
+          item.addEventListener("mouseenter", clearRailFlyout);
+        });
+        toggleSidebarBtn.addEventListener("mouseenter", clearRailFlyout);
+
+        allLeafButtons.forEach((btn) => {
+          btn.addEventListener("click", () => {
+            selectNavPage(btn.getAttribute("data-group") || "", btn.getAttribute("data-page"));
+          });
+        });
+
+        document.querySelectorAll("[data-jump-page]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            selectNavPage(btn.getAttribute("data-jump-group") || "", btn.getAttribute("data-jump-page"));
+          });
+        });
+
+        function showFlyoutForGroup(grp, trigger) {
+          if (nsFlyout.getAttribute("data-open") === "true") return;
+          const isCollapsed = chrome.getAttribute("data-sidebar") === "collapsed";
+
+          // In expanded mode, only pop out the hover flyout when the group itself is collapsed (chevron >)
+          if (!isCollapsed && grp.getAttribute("data-expanded") === "true") {
+            clearRailFlyout();
+            return;
+          }
+
+          clearTimeout(flyoutCloseTimer);
+          if (activeFlyoutTrigger && activeFlyoutTrigger !== trigger) {
+            activeFlyoutTrigger.removeAttribute("data-flyout-open");
+          }
+          activeFlyoutTrigger = trigger;
+          trigger.setAttribute("data-flyout-open", "true");
+
+          const groupName = grp.getAttribute("data-group-name");
+          const sublistChildren = Array.from(grp.querySelector(".nav-sublist").children);
+
+          // GitLab Pajamas rule:
+          // - Expanded sidebar hover: hide header (label is already visible on the hovered row)
+          // - Collapsed 52px rail hover: show header + full-bleed divider
+          railFlyout.setAttribute("data-hide-header", String(!isCollapsed));
+          railFlyoutHeader.textContent = groupName;
+          railFlyoutList.innerHTML = "";
+
+          sublistChildren.forEach((node) => {
+            if (node.hasAttribute("data-flyout-section")) {
+              const div = document.createElement("div");
+              div.className = "pajamas-flyout-divider";
+              railFlyoutList.appendChild(div);
+
+              const subhead = document.createElement("div");
+              subhead.className = "pajamas-flyout-subhead";
+              subhead.textContent = node.getAttribute("data-flyout-section");
+              railFlyoutList.appendChild(subhead);
+              return;
+            }
+
+            if (!node.classList.contains("nav-subitem")) return;
+            const targetGroup = node.getAttribute("data-group") || groupName;
+            const page = node.getAttribute("data-page");
+            const count = node.getAttribute("data-count");
+
+            const item = document.createElement("button");
+            item.type = "button";
+            item.className = "pajamas-flyout-item";
+            item.setAttribute(
+              "data-active",
+              String(targetGroup === activeGroup && page === activePage)
+            );
+
+            const labelSpan = document.createElement("span");
+            labelSpan.textContent = page;
+            item.appendChild(labelSpan);
+
+            if (count) {
+              const countSpan = document.createElement("span");
+              countSpan.className = "pajamas-flyout-meta";
+              countSpan.textContent = count;
+              item.appendChild(countSpan);
+            }
+
+            item.addEventListener("click", () => selectNavPage(targetGroup, page));
+            railFlyoutList.appendChild(item);
+          });
+
+          // Show first so we can measure exact height and clamp cleanly above bottom edge (for Settings!)
+          railFlyout.style.visibility = "hidden";
+          railFlyout.setAttribute("data-open", "true");
+
+          const triggerRect = trigger.getBoundingClientRect();
+          const sidebarRect = leftSidebar.getBoundingClientRect();
+          const flyoutHeight = railFlyout.offsetHeight;
+          const maxTop = Math.max(52, window.innerHeight - flyoutHeight - 12);
+          const clampedTop = Math.max(52, Math.min(triggerRect.top - 4, maxTop));
+
+          railFlyout.style.top = `${clampedTop}px`;
+          railFlyout.style.left = `${sidebarRect.right + 2}px`;
+          railFlyout.style.visibility = "visible";
+        }
+
+        function scheduleCloseRailFlyout() {
+          clearTimeout(flyoutCloseTimer);
+          flyoutCloseTimer = setTimeout(clearRailFlyout, 150);
+        }
+
+        allGroups.forEach((grp) => {
+          const trigger = grp.querySelector(".nav-group-trigger");
+
+          trigger.addEventListener("mouseenter", () => {
+            showFlyoutForGroup(grp, trigger);
+          });
+
+          trigger.addEventListener("mouseleave", () => {
+            scheduleCloseRailFlyout();
+          });
+
+          trigger.addEventListener("click", (e) => {
+            e.stopPropagation();
+            if (chrome.getAttribute("data-sidebar") === "collapsed") {
+              showFlyoutForGroup(grp, trigger);
+              return;
+            }
+            const willExpand = grp.getAttribute("data-expanded") !== "true";
+            grp.setAttribute("data-expanded", String(willExpand));
+            trigger.setAttribute("aria-expanded", String(willExpand));
+            if (willExpand) clearRailFlyout();
+          });
+        });
+
+        railFlyout.addEventListener("mouseenter", () => clearTimeout(flyoutCloseTimer));
+        railFlyout.addEventListener("mouseleave", scheduleCloseRailFlyout);
+
+        window.addEventListener("click", (e) => {
+          if (
+            !nsFlyout.contains(e.target) &&
+            !switcherBtn.contains(e.target) &&
+            !branchFlyout.contains(e.target) &&
+            !branchBtn.contains(e.target) &&
+            !railFlyout.contains(e.target)
+          ) {
+            closeAllMenus();
+          }
+        });
+
+        // 5. Dynamic Details Panel open/close + focus return
+        function openDetailsPanel() {
+          panelRegion.setAttribute("data-dynamic", "open");
+          toggleDetailsBtn.setAttribute("aria-expanded", "true");
+          requestAnimationFrame(() => dynamicPanel.focus());
+        }
+
+        function closeDetailsPanel() {
+          panelRegion.setAttribute("data-dynamic", "closed");
+          toggleDetailsBtn.setAttribute("aria-expanded", "false");
+          toggleDetailsBtn.focus();
+        }
+
+        toggleDetailsBtn.addEventListener("click", () => {
+          const state = panelRegion.getAttribute("data-dynamic");
+          if (state === "closed") openDetailsPanel();
+          else closeDetailsPanel();
+        });
+
+        document.getElementById("maximizeDetailsBtn").addEventListener("click", () => {
+          const state = panelRegion.getAttribute("data-dynamic");
+          panelRegion.setAttribute("data-dynamic", state === "maximized" ? "open" : "maximized");
+        });
+
+        document.getElementById("closeDetailsBtn").addEventListener("click", closeDetailsPanel);
+
+        window.addEventListener("keydown", (e) => {
+          if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
+            e.preventDefault();
+            toggleSidebar();
+          } else if (e.key === "/" && document.activeElement === document.body) {
+            e.preventDefault();
+            document.getElementById("globalSearchBtn").focus();
+          } else if (e.key === "Escape") {
+            if (
+              nsFlyout.getAttribute("data-open") === "true" ||
+              branchFlyout.getAttribute("data-open") === "true" ||
+              railFlyout.getAttribute("data-open") === "true"
+            ) {
+              closeAllMenus();
+            } else if (panelRegion.getAttribute("data-dynamic") !== "closed") {
+              closeDetailsPanel();
+            }
+          }
+        });
+      })();
+    </script>
+  </body>
+</html>

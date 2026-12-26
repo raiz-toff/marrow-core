@@ -1,4 +1,5 @@
 import React from "react";
+import { IconPlus, IconSearch, IconX } from "@tabler/icons-react";
 import {
   Button,
   HairlineTable,
@@ -7,6 +8,10 @@ import {
   StatusDot,
 } from "@marrow/ui-primitives";
 import type { HairlineColumn } from "@marrow/ui-primitives";
+import { Badge } from "@/components/ui/badge";
+import { Button as UiButton } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Input as UiInput } from "@/components/ui/input";
 import { listEntities } from "../api/client";
 import {
   formatEmptyEntityListMessage,
@@ -25,6 +30,7 @@ import {
   type KindViewOverride,
   type SchemaKindRecord,
 } from "../api/types";
+import { NsotKindIcon } from "../components/nsot/NsotBadges";
 import {
   DeclarativeWorkerHost,
   resolveTierASlotMounts,
@@ -33,7 +39,13 @@ import {
   type TargetEntityWire,
   type TokenSyncService,
 } from "../extensions";
-import "../styles/views.css";
+import {
+  describeNsotKind,
+  formatShortId,
+  humanizeFieldLabel,
+  isUuidLike,
+} from "../lib/nsotCatalog";
+import { useEntityDirectory } from "../lib/useEntityDirectory";
 import {
   arePlaneValuesEqual,
   formatWithUnitSuffix,
@@ -49,6 +61,7 @@ export interface ListViewProps {
   branch: BranchRecord;
   kind: KindDescriptor | null;
   fallbackKind: SchemaKindRecord | null;
+  allKinds?: ReadonlyArray<KindDescriptor>;
   viewOverride?: KindViewOverride;
   driftItems: ReadonlyArray<DriftRecord>;
   selectedRowIndex: number;
@@ -98,6 +111,8 @@ function coerceFilterScalar(
     (fieldType === "int" ||
       fieldType === "int4" ||
       fieldType === "int8" ||
+      fieldType === "int32" ||
+      fieldType === "int64" ||
       fieldType === "integer") &&
     /^-?\d+$/.test(trimmed)
   ) {
@@ -208,6 +223,7 @@ export function ListView({
   branch,
   kind,
   fallbackKind,
+  allKinds,
   viewOverride,
   driftItems,
   selectedRowIndex,
@@ -229,6 +245,7 @@ export function ListView({
   const activeKindId = kind?.kind_id ?? fallbackKind?.kind_id ?? "";
   const pageSizeSelectId = React.useId();
   const filterFieldSelectId = React.useId();
+  const quickSearchId = React.useId();
 
   const [pageLimit, setPageLimit] = React.useState<number>(DEFAULT_PAGE_LIMIT);
   const [currentCursor, setCurrentCursor] = React.useState<string | null>(null);
@@ -240,8 +257,50 @@ export function ListView({
   >({});
   const [draftFilterField, setDraftFilterField] = React.useState<string>("");
   const [draftFilterValue, setDraftFilterValue] = React.useState<string>("");
+  const [quickSearch, setQuickSearch] = React.useState<string>("");
   const [page, setPage] = React.useState<EntityListPage | null>(null);
   const [loading, setLoading] = React.useState<boolean>(false);
+
+  const nsotMeta = React.useMemo(() => {
+    if (kind) {
+      return describeNsotKind(kind);
+    }
+    if (fallbackKind) {
+      return describeNsotKind(fallbackKind);
+    }
+    return null;
+  }, [kind, fallbackKind]);
+
+  const kindById = React.useMemo(() => {
+    const map = new Map<string, KindDescriptor>();
+    for (const k of allKinds ?? []) {
+      map.set(k.kind_id, k);
+    }
+    if (kind) {
+      map.set(kind.kind_id, kind);
+    }
+    return map;
+  }, [allKinds, kind]);
+
+  const referencedKindIds = React.useMemo(() => {
+    if (!allKinds || !kind) {
+      return [];
+    }
+    const refs: string[] = [];
+    for (const f of kind.fields) {
+      if (f.type === "entity_ref" && f.target_kind) {
+        refs.push(f.target_kind);
+      }
+    }
+    return refs;
+  }, [allKinds, kind]);
+
+  const entityDirectory = useEntityDirectory(
+    branch.branch_id,
+    referencedKindIds,
+    kindById,
+    refreshTick,
+  );
 
   const fieldByName = React.useMemo(() => {
     const map = new Map<string, FieldDescriptor>();
@@ -286,6 +345,7 @@ export function ListView({
     setPreviousCursors([]);
     setActiveFilters({});
     setDraftFilterValue("");
+    setQuickSearch("");
   }, [activeKindId, branch.branch_id]);
 
   React.useEffect(() => {
@@ -374,21 +434,49 @@ export function ListView({
 
   const sortedRows = React.useMemo(() => {
     const items = page?.items ?? [];
-    if (defaultSort.field === "entity_id" && defaultSort.dir === "asc") {
-      return items;
+    let ordered = items;
+    if (!(defaultSort.field === "entity_id" && defaultSort.dir === "asc")) {
+      const copy = [...items];
+      const dirFactor = defaultSort.dir === "desc" ? -1 : 1;
+      copy.sort((a, b) => {
+        const ka = readEntitySortKey(a, defaultSort.field);
+        const kb = readEntitySortKey(b, defaultSort.field);
+        if (typeof ka === "number" && typeof kb === "number") {
+          return (ka - kb) * dirFactor;
+        }
+        return String(ka).localeCompare(String(kb)) * dirFactor;
+      });
+      ordered = copy;
     }
-    const copy = [...items];
-    const dirFactor = defaultSort.dir === "desc" ? -1 : 1;
-    copy.sort((a, b) => {
-      const ka = readEntitySortKey(a, defaultSort.field);
-      const kb = readEntitySortKey(b, defaultSort.field);
-      if (typeof ka === "number" && typeof kb === "number") {
-        return (ka - kb) * dirFactor;
+
+    const needle = quickSearch.trim().toLowerCase();
+    if (needle.length === 0) {
+      return ordered;
+    }
+    return ordered.filter((row) => {
+      for (const col of resolvedColumns) {
+        const val = row.intended?.[col] ?? row.observed?.[col];
+        if (val !== undefined && val !== null && !isSecretRefField(fieldByName.get(col), val)) {
+          const text = String(val).toLowerCase();
+          if (text.includes(needle)) {
+            return true;
+          }
+          const resolvedRef = entityDirectory.resolveRef(val);
+          if (resolvedRef && resolvedRef.label.toLowerCase().includes(needle)) {
+            return true;
+          }
+        }
       }
-      return String(ka).localeCompare(String(kb)) * dirFactor;
+      return false;
     });
-    return copy;
-  }, [page, defaultSort]);
+  }, [
+    page,
+    defaultSort,
+    quickSearch,
+    resolvedColumns,
+    fieldByName,
+    entityDirectory,
+  ]);
 
   const rowHasDivergence = React.useCallback(
     (entity: EntityRecord): boolean => {
@@ -434,10 +522,27 @@ export function ListView({
       rawValue: unknown,
     ): React.ReactNode => {
       if (rawValue === undefined || rawValue === null) {
-        return <span className="marrow-mono">—</span>;
+        return <span className="marrow-mono text-muted-foreground">—</span>;
       }
       if (isSecretRefField(field, rawValue)) {
         return <SecretPill value={String(rawValue)} />;
+      }
+      if (field?.type === "entity_ref" && typeof rawValue === "string") {
+        const resolved = entityDirectory.resolveRef(rawValue);
+        if (resolved !== undefined) {
+          return (
+            <Badge variant="secondary" className="font-medium">
+              {resolved.label}
+            </Badge>
+          );
+        }
+        if (isUuidLike(rawValue)) {
+          return (
+            <span className="marrow-mono text-xs text-muted-foreground">
+              {formatShortId(rawValue)}
+            </span>
+          );
+        }
       }
       const statusMap = kind?.ui_hints?.status_mapping;
       if (
@@ -456,9 +561,9 @@ export function ListView({
       if (isMonospaceFieldType(field?.type, colName)) {
         return <span className="marrow-mono">{formatted}</span>;
       }
-      return <span>{formatted}</span>;
+      return <span className="font-medium">{formatted}</span>;
     },
-    [kind],
+    [kind, entityDirectory],
   );
 
   const branchWire = React.useMemo(
@@ -487,11 +592,20 @@ export function ListView({
         const field = fieldByName.get(colName);
         return {
           key: colName,
-          header: colName,
-          mono: isMonospaceFieldType(field?.type, colName),
+          header:
+            colName === "entity_id"
+              ? "Object"
+              : humanizeFieldLabel(colName, field),
+          mono:
+            field?.type !== "entity_ref" &&
+            isMonospaceFieldType(field?.type, colName),
           render: (row: EntityRecord) => {
             if (colName === "entity_id") {
-              return <span className="marrow-mono">{row.entity_id}</span>;
+              return (
+                <span className="marrow-mono text-xs text-muted-foreground">
+                  {formatShortId(row.entity_id)}
+                </span>
+              );
             }
             const openDrift = openDriftMap.byEntityField.get(
               `${row.entity_id}::${colName}`,
@@ -619,9 +733,9 @@ export function ListView({
 
     dataCols.push({
       key: "__row_status",
-      header: "State",
+      header: "Compliance",
       render: (row: EntityRecord) => (
-        <div className="marrow-kv-val-row">
+        <div className="flex items-center justify-between gap-3">
           {rowHasDivergence(row) ? (
             <StatusDot status="drift" label="Drift" />
           ) : (
@@ -662,18 +776,16 @@ export function ListView({
 
   if (activeKindId.length === 0) {
     return (
-      <section className="marrow-view-pane" aria-label="Entity List">
-        <div className="marrow-empty-state">
-          <span>Select a Schema Kind to list Entities.</span>
-        </div>
-      </section>
+      <Card className="p-8 text-center text-sm text-muted-foreground">
+        Select an inventory module from the sidebar.
+      </Card>
     );
   }
 
   const effectiveSnapshot = page?.snapshot_id ?? branch.snapshot_id;
   const emptyMessage = formatEmptyEntityListMessage(
-    activeKindId,
-    effectiveSnapshot,
+    nsotMeta?.plural ?? activeKindId,
+    branch.branch_id === 0 ? "Production" : branch.name,
   );
   const truncatedMessage = page?.truncated
     ? formatTruncatedListMessage(
@@ -704,49 +816,45 @@ export function ListView({
   }
 
   return (
-    <section className="marrow-view-pane" aria-label={`${activeKindId} List`}>
-      <div className="marrow-view-toolbar">
-        <div className="marrow-view-toolbar-group">
-          <h2 className="marrow-section-title">{activeKindId}</h2>
-          <span className="marrow-code-uri">{effectiveSnapshot}</span>
-          <span className="marrow-muted-meta marrow-mono">
-            {`sort: ${defaultSort.field} ${defaultSort.dir}`}
-          </span>
-          {loading ? (
-            <span className="marrow-muted-meta" role="status">
-              Loading Entities...
-            </span>
+    <section
+      className="space-y-5"
+      aria-label={`${nsotMeta?.plural ?? activeKindId} List`}
+    >
+      {/* Shadcn NSoT Page Header */}
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2.5">
+            {nsotMeta ? (
+              <span className="flex size-8 items-center justify-center rounded-lg border border-border bg-card text-foreground shadow-2xs">
+                <NsotKindIcon iconKey={nsotMeta.iconKey} />
+              </span>
+            ) : null}
+            <h1 className="text-xl font-semibold tracking-tight text-foreground">
+              {nsotMeta?.plural ?? activeKindId}
+            </h1>
+            <Badge variant="secondary" className="font-mono text-xs">
+              {sortedRows.length}
+            </Badge>
+            {loading ? (
+              <span className="text-xs text-muted-foreground" role="status">
+                Syncing…
+              </span>
+            ) : null}
+          </div>
+          {nsotMeta ? (
+            <p className="text-sm text-muted-foreground">{nsotMeta.subtitle}</p>
           ) : null}
         </div>
-        <div className="marrow-view-toolbar-group">
-          <label htmlFor={pageSizeSelectId} className="marrow-muted-meta">
-            Rows
-          </label>
-          <select
-            id={pageSizeSelectId}
-            className="marrow-select marrow-select--inline"
-            value={pageLimit}
-            onChange={(event) => {
-              const nextLimit = Math.min(
-                Number(event.target.value) || DEFAULT_PAGE_LIMIT,
-                MAX_PAGE_LIMIT,
-              );
-              setPageLimit(nextLimit);
-              setCurrentCursor(null);
-              setPreviousCursors([]);
-              onSelectRowIndex(0);
-            }}
-          >
-            {PAGE_LIMIT_OPTIONS.map((opt) => (
-              <option key={opt} value={opt}>
-                {opt}
-              </option>
-            ))}
-          </select>
-          {kind && onCutoverKindOwnership ? (
-            <Button
-              variant="secondary"
-              compact
+
+        <div className="flex flex-wrap items-center gap-2">
+          {kind &&
+          onCutoverKindOwnership &&
+          (detectedExternalOwner !== undefined ||
+            activeFilterEntries.length > 0) ? (
+            <UiButton
+              type="button"
+              variant="outline"
+              size="sm"
               onClick={() => {
                 const hasFilter = activeFilterEntries.length > 0;
                 onCutoverKindOwnership(
@@ -757,61 +865,86 @@ export function ListView({
               }}
             >
               Cut Over Ownership
-            </Button>
+            </UiButton>
           ) : null}
           {kind &&
           primaryBlueprint !== undefined &&
           onCreateFromBlueprint ? (
-            <Button
-              variant="secondary"
-              compact
+            <UiButton
+              type="button"
+              variant="outline"
+              size="sm"
               onClick={() => onCreateFromBlueprint(primaryBlueprint)}
             >
               Create from Blueprint
-            </Button>
+            </UiButton>
           ) : null}
           {kind ? (
-            <Button
-              variant="primary"
-              compact
+            <UiButton
+              type="button"
+              size="sm"
+              className="gap-1.5"
               onClick={() => onCreateEntity(kind)}
             >
-              Create Entity
-            </Button>
+              <IconPlus stroke={1.8} className="size-3.5" aria-hidden="true" />
+              <span>{`Add ${nsotMeta?.singular ?? "Record"}`}</span>
+            </UiButton>
           ) : null}
         </div>
       </div>
 
-      {filterableFields.length > 0 ? (
-        <form
-          className="marrow-filter-bar"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const trimmedVal = draftFilterValue.trim();
-            if (!draftFilterField || trimmedVal.length === 0) {
-              return;
-            }
-            const coerced = coerceFilterScalar(
-              trimmedVal,
-              fieldByName.get(draftFilterField),
-            );
-            setActiveFilters((prev) => ({
-              ...prev,
-              [draftFilterField]: coerced,
-            }));
-            setDraftFilterValue("");
-            setCurrentCursor(null);
-            setPreviousCursors([]);
-            onSelectRowIndex(0);
-          }}
-        >
-          <div className="marrow-form-row">
-            <label htmlFor={filterFieldSelectId} className="marrow-field__label">
+      {/* Single-Row Shadcn Search & Attribute Filter Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="relative w-full max-w-xs">
+          <label htmlFor={quickSearchId} className="marrow-sr-only sr-only">
+            Search records
+          </label>
+          <IconSearch
+            stroke={1.6}
+            className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground"
+            aria-hidden="true"
+          />
+          <UiInput
+            id={quickSearchId}
+            value={quickSearch}
+            onChange={(e) => setQuickSearch(e.target.value)}
+            placeholder={`Filter ${(nsotMeta?.plural ?? "records").toLowerCase()}…`}
+            className="h-8 bg-card pl-8 text-xs"
+          />
+        </div>
+
+        {filterableFields.length > 0 ? (
+          <form
+            className="marrow-filter-bar flex flex-wrap items-center gap-2 border-0 bg-transparent p-0"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const trimmedVal = draftFilterValue.trim();
+              if (!draftFilterField || trimmedVal.length === 0) {
+                return;
+              }
+              const coerced = coerceFilterScalar(
+                trimmedVal,
+                fieldByName.get(draftFilterField),
+              );
+              setActiveFilters((prev) => ({
+                ...prev,
+                [draftFilterField]: coerced,
+              }));
+              setDraftFilterValue("");
+              setCurrentCursor(null);
+              setPreviousCursors([]);
+              onSelectRowIndex(0);
+            }}
+          >
+            <label
+              htmlFor={filterFieldSelectId}
+              className="marrow-sr-only sr-only"
+            >
               Filter field
             </label>
             <select
               id={filterFieldSelectId}
-              className="marrow-select marrow-select--inline marrow-mono"
+              className="h-8 rounded-lg border border-input bg-card px-2.5 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               value={draftFilterField}
               onChange={(event) => setDraftFilterField(event.target.value)}
             >
@@ -821,27 +954,40 @@ export function ListView({
                 </option>
               ))}
             </select>
-          </div>
 
-          <Input
-            label="Exact value"
-            value={draftFilterValue}
-            placeholder="Match exact value"
-            onChange={(event) => setDraftFilterValue(event.target.value)}
-            mono
-          />
+            <Input
+              label="Exact value"
+              hideLabel
+              value={draftFilterValue}
+              placeholder="Exact match…"
+              onChange={(event) => setDraftFilterValue(event.target.value)}
+              className="h-8 w-36 text-xs"
+            />
 
-          <Button type="submit" variant="secondary" compact>
-            Apply Filter
-          </Button>
+            <UiButton type="submit" variant="outline" size="sm" className="h-8">
+              Apply Filter
+            </UiButton>
+          </form>
+        ) : null}
+      </div>
 
+      {activeFilterEntries.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-2">
           {activeFilterEntries.map(([fieldKey, val]) => (
-            <span key={fieldKey} className="marrow-filter-chip">
-              <span>{`eq.${fieldKey}=${String(val)}`}</span>
-              <Button
-                variant="ghost"
-                compact
+            <Badge
+              key={fieldKey}
+              variant="secondary"
+              className="gap-1.5 px-2.5 py-1 text-xs"
+            >
+              <span>
+                {`${humanizeFieldLabel(fieldKey, fieldByName.get(fieldKey))}: `}
+                <span className="marrow-mono font-semibold">{String(val)}</span>
+                <span className="marrow-sr-only">{` eq.${fieldKey}=${String(val)}`}</span>
+              </span>
+              <button
+                type="button"
                 aria-label={`Remove filter eq.${fieldKey}`}
+                className="rounded hover:text-foreground"
                 onClick={() => {
                   setActiveFilters((prev) => {
                     const next = { ...prev };
@@ -853,52 +999,77 @@ export function ListView({
                   onSelectRowIndex(0);
                 }}
               >
-                Remove
-              </Button>
-            </span>
+                <IconX stroke={1.8} className="size-3" aria-hidden="true" />
+              </button>
+            </Badge>
           ))}
+          <UiButton
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-7 text-xs"
+            onClick={() => {
+              setActiveFilters({});
+              setCurrentCursor(null);
+              setPreviousCursors([]);
+              onSelectRowIndex(0);
+            }}
+          >
+            Clear Filters
+          </UiButton>
+        </div>
+      ) : null}
 
-          {activeFilterEntries.length > 0 ? (
-            <Button
-              variant="ghost"
-              compact
-              onClick={() => {
-                setActiveFilters({});
+      {/* Clean Shadcn Table Card */}
+      <div className="overflow-hidden rounded-xl border border-border bg-card shadow-2xs">
+        <HairlineTable
+          caption={`${nsotMeta?.plural ?? activeKindId} inventory on ${effectiveSnapshot}`}
+          columns={tableColumns}
+          rows={sortedRows}
+          getRowKey={(row) => row.entity_id}
+          selectedIndex={selectedRowIndex}
+          onSelectRow={(index, row) => {
+            onSelectRowIndex(index);
+            onInspectEntity(row);
+          }}
+          onActivateRow={(row) => onInspectEntity(row)}
+          emptyMessage={emptyMessage}
+          truncatedMessage={truncatedMessage}
+        />
+
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-muted/20 px-4 py-2.5 text-xs text-muted-foreground">
+          <div className="flex items-center gap-2">
+            <label htmlFor={pageSizeSelectId}>Rows per page</label>
+            <select
+              id={pageSizeSelectId}
+              className="h-7 rounded-md border border-input bg-background px-2 font-mono text-xs text-foreground"
+              value={pageLimit}
+              onChange={(event) => {
+                const nextLimit = Math.min(
+                  Number(event.target.value) || DEFAULT_PAGE_LIMIT,
+                  MAX_PAGE_LIMIT,
+                );
+                setPageLimit(nextLimit);
                 setCurrentCursor(null);
                 setPreviousCursors([]);
                 onSelectRowIndex(0);
               }}
             >
-              Clear Filters
-            </Button>
-          ) : null}
-        </form>
-      ) : null}
-
-      <HairlineTable
-        caption={`${activeKindId} Entities on ${effectiveSnapshot}`}
-        columns={tableColumns}
-        rows={sortedRows}
-        getRowKey={(row) => row.entity_id}
-        selectedIndex={selectedRowIndex}
-        onSelectRow={(index) => onSelectRowIndex(index)}
-        onActivateRow={(row) => onInspectEntity(row)}
-        emptyMessage={emptyMessage}
-        truncatedMessage={truncatedMessage}
-      />
-
-      {previousCursors.length > 0 || page?.next_cursor ? (
-        <div className="marrow-view-toolbar">
-          <div className="marrow-view-toolbar-group">
-            <span className="marrow-muted-meta marrow-mono">
-              {`Page ${previousCursors.length + 1} · ${sortedRows.length} rows`}
-            </span>
+              {PAGE_LIMIT_OPTIONS.map((opt) => (
+                <option key={opt} value={opt}>
+                  {opt}
+                </option>
+              ))}
+            </select>
           </div>
-          <div className="marrow-view-toolbar-group">
+
+          <div className="flex items-center gap-2">
             {previousCursors.length > 0 ? (
-              <Button
-                variant="secondary"
-                compact
+              <UiButton
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 text-xs"
                 onClick={() => {
                   const nextHistory = previousCursors.slice(0, -1);
                   const prevCursor =
@@ -909,12 +1080,14 @@ export function ListView({
                 }}
               >
                 Previous page
-              </Button>
+              </UiButton>
             ) : null}
             {page?.next_cursor ? (
-              <Button
-                variant="secondary"
-                compact
+              <UiButton
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 text-xs"
                 onClick={() => {
                   if (!page.next_cursor) {
                     return;
@@ -925,11 +1098,11 @@ export function ListView({
                 }}
               >
                 Load next page
-              </Button>
+              </UiButton>
             ) : null}
           </div>
         </div>
-      ) : null}
+      </div>
     </section>
   );
 }

@@ -1,0 +1,17 @@
+{
+  "$schema": "https://ui.shadcn.com/schema/registry-item.json",
+  "name": "status-dot",
+  "title": "Status Dot",
+  "description": "Flat 6px dot or diamond status indicator always paired with required text.",
+  "registryDependencies": [
+    "utils"
+  ],
+  "files": [
+    {
+      "path": "registry/marrow/blocks/status-dot.tsx",
+      "content": "import * as React from \"react\";\nimport { cn } from \"@/registry/marrow/lib/utils\";\n\nconst GLYPH_CLASSES = {\n  ok: \"rounded-full bg-status-ok\",\n  drift: \"rounded-full bg-status-drift\",\n  muted: \"rounded-full bg-muted-foreground\",\n  error: \"rotate-45 rounded-[1px] bg-status-error\",\n} as const;\n\nexport interface StatusDotProps {\n  status: keyof typeof GLYPH_CLASSES;\n  label: string;\n  mono?: boolean;\n  className?: string;\n}\n\nexport function StatusDot({\n  status,\n  label,\n  mono = false,\n  className,\n}: StatusDotProps): React.JSX.Element {\n  return (\n    <span\n      data-slot=\"status-dot\"\n      className={cn(\n        \"inline-flex items-center gap-2 text-xs font-medium text-foreground\",\n        className,\n      )}\n    >\n      <span\n        aria-hidden=\"true\"\n        className={cn(\"inline-block size-1.5 shrink-0\", GLYPH_CLASSES[status])}\n      />\n      <span className={cn(mono && \"font-mono tabular-nums\")}>{label}</span>\n    </span>\n  );\n}\n",
+      "type": "registry:component"
+    }
+  ],
+  "type": "registry:block"
+}

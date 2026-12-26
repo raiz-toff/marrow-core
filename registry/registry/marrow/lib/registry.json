@@ -1,0 +1,30 @@
+{
+  "$schema": "https://ui.shadcn.com/schema/registry.json",
+  "items": [
+    {
+      "name": "utils",
+      "type": "registry:lib",
+      "title": "Class Name Utility",
+      "description": "Combines conditional class names with clsx and tailwind-merge.",
+      "dependencies": ["clsx", "tailwind-merge"],
+      "files": [
+        {
+          "path": "utils.ts",
+          "type": "registry:lib"
+        }
+      ]
+    },
+    {
+      "name": "secret-mask",
+      "type": "registry:lib",
+      "title": "Secret Reference Mask",
+      "description": "Validates and masks vault, env, sops, and k8s-secret URIs without exposing paths.",
+      "files": [
+        {
+          "path": "secret-mask.ts",
+          "type": "registry:lib"
+        }
+      ]
+    }
+  ]
+}

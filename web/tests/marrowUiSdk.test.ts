@@ -207,11 +207,11 @@ describe("Slice 6D Frozen @marrow/ui-sdk Client Helper & HostExtensionModal", ()
     expect(hostTokensEl).not.toBeNull();
     expect(hostTokensEl?.tagName.toLowerCase()).toBe("style");
     // Malformed accent token falls back safely to canonical light accent.
-    expect(hostTokensEl?.textContent).toContain("--marrow-accent: #1d4ed8;");
-    expect(hostTokensEl?.textContent).toContain("--wb-bg-canvas: #f4f4f5;");
-    expect(hostTokensEl?.textContent).toContain("--wb-border-subtle: #d4d4d8;");
+    expect(hostTokensEl?.textContent).toContain("--marrow-accent: #18181b;");
+    expect(hostTokensEl?.textContent).toContain("--wb-bg-canvas: #ffffff;");
+    expect(hostTokensEl?.textContent).toContain("--wb-border-subtle: #e4e4e7;");
     expect(hostTokensEl?.textContent).toContain("--wb-status-warn: #b45309;");
-    expect(hostTokensEl?.textContent).toContain("--wb-status-crit: #b91c1c;");
+    expect(hostTokensEl?.textContent).toContain("--wb-status-crit: #dc2626;");
 
     // Push live dark theme.sync over MessagePort.
     hostPort.postMessage({
@@ -231,7 +231,7 @@ describe("Slice 6D Frozen @marrow/ui-sdk Client Helper & HostExtensionModal", ()
     expect(themeEvents[0]?.scheme).toBe("dark");
     expect(themeEvents[0]?.tokens["--marrow-bg-canvas"]).toBe("#09090b");
     expect(themeEvents[0]?.tokens["--wb-bg-canvas"]).toBe("#09090b");
-    expect(themeEvents[0]?.tokens["--wb-accent"]).toBe("#60a5fa");
+    expect(themeEvents[0]?.tokens["--wb-accent"]).toBe("#fafafa");
     expect(hostTokensEl?.textContent).toContain("color-scheme: dark;");
     expect(hostTokensEl?.textContent).toContain("--wb-status-crit: #f87171;");
     expect(document.documentElement.dataset.theme).toBe("dark");

@@ -152,7 +152,7 @@ func ExtractSafeTarGz(archivePath string) (map[string][]byte, error) {
 		if hdr.Typeflag == tar.TypeSymlink || hdr.Typeflag == tar.TypeLink {
 			return nil, fmt.Errorf("link entry %q forbidden in bundle", hdr.Name)
 		}
-		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
+		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != 0 {
 			return nil, fmt.Errorf("unsupported tar entry type %d for %q", hdr.Typeflag, hdr.Name)
 		}
 		clean := path.Clean(strings.TrimSpace(hdr.Name))

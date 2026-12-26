@@ -35,18 +35,18 @@ type SchemaScope struct {
 
 // Capability holds signed least-privilege permissions for one principal.
 type Capability struct {
-	CapVersion        string        `json:"cap_version"`
-	TokenID           string        `json:"token_id"`
-	PrincipalID       string        `json:"principal_id"`
-	ActorID           string        `json:"actor_id,omitempty"`
-	PrincipalType     string        `json:"principal_type"`
-	IssuedAt          time.Time     `json:"iat"`
-	NotBefore         *time.Time    `json:"nbf,omitempty"`
-	ExpiresAt         time.Time     `json:"exp"`
-	AllowedNamespaces []string      `json:"allowed_namespaces"`
-	AllowedBranches   []string      `json:"allowed_branches"`
-	AllowedPlanes     []string      `json:"allowed_planes"`
-	AllowedOperations []string      `json:"allowed_operations"`
+	CapVersion            string        `json:"cap_version"`
+	TokenID               string        `json:"token_id"`
+	PrincipalID           string        `json:"principal_id"`
+	ActorID               string        `json:"actor_id,omitempty"`
+	PrincipalType         string        `json:"principal_type"`
+	IssuedAt              time.Time     `json:"iat"`
+	NotBefore             *time.Time    `json:"nbf,omitempty"`
+	ExpiresAt             time.Time     `json:"exp"`
+	AllowedNamespaces     []string      `json:"allowed_namespaces"`
+	AllowedBranches       []string      `json:"allowed_branches"`
+	AllowedPlanes         []string      `json:"allowed_planes"`
+	AllowedOperations     []string      `json:"allowed_operations"`
 	SchemaScopes          []SchemaScope `json:"schema_scopes"`
 	MaxEntitiesBatch      int           `json:"max_entities_per_batch"`
 	MaxMutationsPerMinute int           `json:"max_mutations_per_minute,omitempty"`

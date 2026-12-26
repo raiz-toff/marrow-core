@@ -29,19 +29,19 @@ The Host SDK sends these exact 13 tokens and `color_scheme` (`"light" | "dark"`)
 
 | Token | Light Mode | Dark Mode | Use |
 | :--- | :--- | :--- | :--- |
-| `--marrow-bg-canvas` | `#f4f4f5` | `#09090b` | App backdrop |
+| `--marrow-bg-canvas` | `#ffffff` | `#09090b` | App backdrop |
 | `--marrow-bg-surface` | `#ffffff` | `#18181b` | Tables, drawers, cards, forms |
-| `--marrow-fg-primary` | `#09090b` | `#f4f4f5` | Values, titles, headings |
-| `--marrow-fg-muted` | `#52525b` | `#a1a1aa` | Labels, timestamps, read-only locks |
-| `--marrow-border-default` | `#d4d4d8` | `#27272a` | `1px` hairlines, grid cells, dividers |
-| `--marrow-accent` | `#1d4ed8` | `#60a5fa` | Focus ring, primary button, active Branch pill |
+| `--marrow-fg-primary` | `#09090b` | `#fafafa` | Values, titles, headings |
+| `--marrow-fg-muted` | `#71717a` | `#a1a1aa` | Labels, timestamps, read-only locks |
+| `--marrow-border-default` | `#e4e4e7` | `#27272a` | `1px` hairlines, grid cells, dividers |
+| `--marrow-accent` | `#18181b` | `#fafafa` | Focus ring, primary button, active Branch pill |
 | `--marrow-status-ok` | `#15803d` | `#4ade80` | Passing checks, synced state |
 | `--marrow-status-drift` | `#b45309` | `#fbbf24` | Open Drift, stale check |
-| `--marrow-status-error` | `#b91c1c` | `#f87171` | Violations, failures, conflicts |
-| `--marrow-font-sans` | `Inter, ui-sans-serif, system-ui` | `Inter, ui-sans-serif, system-ui` | Chrome and labels |
-| `--marrow-font-mono` | `JetBrains Mono, ui-monospace, monospace` | `JetBrains Mono, ui-monospace, monospace` | IDs, CIDRs, ranges, snapshots |
-| `--marrow-radius-sm` | `3px` | `3px` | Chips, inputs, badges |
-| `--marrow-radius-md` | `6px` | `6px` | Cards, modals, drawers |
+| `--marrow-status-error` | `#dc2626` | `#f87171` | Violations, failures, conflicts |
+| `--marrow-font-sans` | `Geist, Inter, ui-sans-serif, system-ui` | `Geist, Inter, ui-sans-serif, system-ui` | Chrome and labels |
+| `--marrow-font-mono` | `Geist Mono, JetBrains Mono, ui-monospace, monospace` | `Geist Mono, JetBrains Mono, ui-monospace, monospace` | IDs, CIDRs, ranges, snapshots |
+| `--marrow-radius-sm` | `6px` | `6px` | Chips, inputs, badges |
+| `--marrow-radius-md` | `10px` | `10px` | Cards, modals, drawers |
 
 Components must reference `--marrow-*` tokens, not raw hex colors.
 Body text contrast must stay `>= 4.5:1`. Border and focus contrast must stay `>= 3:1`.

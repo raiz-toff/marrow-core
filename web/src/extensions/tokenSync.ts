@@ -17,36 +17,36 @@ import type {
 export const DEFAULT_LIGHT_TOKENS: Readonly<
   Record<CanonicalTokenName, string>
 > = {
-  "--marrow-bg-canvas": "#f4f4f5",
+  "--marrow-bg-canvas": "#ffffff",
   "--marrow-bg-surface": "#ffffff",
   "--marrow-fg-primary": "#09090b",
-  "--marrow-fg-muted": "#52525b",
-  "--marrow-border-default": "#d4d4d8",
-  "--marrow-accent": "#1d4ed8",
+  "--marrow-fg-muted": "#71717a",
+  "--marrow-border-default": "#e4e4e7",
+  "--marrow-accent": "#18181b",
   "--marrow-status-ok": "#15803d",
   "--marrow-status-drift": "#b45309",
-  "--marrow-status-error": "#b91c1c",
-  "--marrow-font-sans": "Inter, ui-sans-serif, system-ui",
-  "--marrow-font-mono": "JetBrains Mono, ui-monospace, monospace",
-  "--marrow-radius-sm": "3px",
-  "--marrow-radius-md": "6px",
+  "--marrow-status-error": "#dc2626",
+  "--marrow-font-sans": "Geist, Inter, ui-sans-serif, system-ui",
+  "--marrow-font-mono": "Geist Mono, JetBrains Mono, ui-monospace, monospace",
+  "--marrow-radius-sm": "6px",
+  "--marrow-radius-md": "10px",
 };
 
 export const DEFAULT_DARK_TOKENS: Readonly<Record<CanonicalTokenName, string>> =
   {
     "--marrow-bg-canvas": "#09090b",
     "--marrow-bg-surface": "#18181b",
-    "--marrow-fg-primary": "#f4f4f5",
+    "--marrow-fg-primary": "#fafafa",
     "--marrow-fg-muted": "#a1a1aa",
     "--marrow-border-default": "#27272a",
-    "--marrow-accent": "#60a5fa",
+    "--marrow-accent": "#fafafa",
     "--marrow-status-ok": "#4ade80",
     "--marrow-status-drift": "#fbbf24",
     "--marrow-status-error": "#f87171",
-    "--marrow-font-sans": "Inter, ui-sans-serif, system-ui",
-    "--marrow-font-mono": "JetBrains Mono, ui-monospace, monospace",
-    "--marrow-radius-sm": "3px",
-    "--marrow-radius-md": "6px",
+    "--marrow-font-sans": "Geist, Inter, ui-sans-serif, system-ui",
+    "--marrow-font-mono": "Geist Mono, JetBrains Mono, ui-monospace, monospace",
+    "--marrow-radius-sm": "6px",
+    "--marrow-radius-md": "10px",
   };
 
 export type McpAppsWbTokenName =

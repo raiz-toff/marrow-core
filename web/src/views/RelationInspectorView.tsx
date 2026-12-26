@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { IconArrowLeft } from "@tabler/icons-react";
 import {
   Button,
   HairlineTable,
@@ -6,6 +7,15 @@ import {
   StatusDot,
   type HairlineColumn,
 } from "@marrow/ui-primitives";
+import { Badge } from "@/components/ui/badge";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { cn } from "cn";
 import { queryNeighborhood } from "../api/client";
 import { maskSecretsInText } from "../api/secretMask";
 import type {
@@ -24,6 +34,7 @@ import {
   type TargetEntityWire,
   type TokenSyncService,
 } from "../extensions";
+import { describeNsotKind, formatShortId } from "../lib/nsotCatalog";
 
 export interface RelationInspectorViewProps {
   branch: BranchRecord;
@@ -249,18 +260,38 @@ export function RelationInspectorView({
       },
       {
         key: "neighbor_kind",
-        header: "Neighbor Schema Kind",
+        header: "Connected Type",
         mono: true,
-        render: (row) => row.neighborKind,
+        render: (row) => {
+          const meta = describeNsotKind({
+            kind_id: row.neighborKind,
+            pack_id: "core",
+            name: row.neighborKind,
+          });
+          return (
+            <span>
+              <span className="font-sans font-medium">{meta.singular}</span>
+              <span className="marrow-sr-only sr-only">{` ${row.neighborKind}`}</span>
+            </span>
+          );
+        },
       },
       {
         key: "neighbor_id",
-        header: "Neighbor Entity",
+        header: "Neighbor Object",
         mono: true,
         render: (row) =>
-          row.neighborLabel.length > 0
-            ? `${row.neighborLabel} (${row.neighborId})`
-            : row.neighborId,
+          row.neighborLabel.length > 0 ? (
+            <span>
+              <span className="font-sans font-semibold text-foreground">
+                {row.neighborLabel}
+              </span>{" "}
+              <span className="text-muted-foreground">{`(${formatShortId(row.neighborId)})`}</span>
+              <span className="marrow-sr-only sr-only">{` ${row.neighborId}`}</span>
+            </span>
+          ) : (
+            row.neighborId
+          ),
       },
       {
         key: "hop_note",
@@ -294,7 +325,8 @@ export function RelationInspectorView({
   const branchWire = useMemo<ActiveBranchContextWire>(() => {
     const isWritableBranch =
       branch.branch_id !== 0 &&
-      (branch.status === "open" || branch.status === "conflict_requires_rebase");
+      (branch.status === "open" ||
+        branch.status === "conflict_requires_rebase");
     return {
       branch_id: branch.branch_id,
       branch_name: branch.name,
@@ -307,6 +339,7 @@ export function RelationInspectorView({
       can_mutate_main: false,
     };
   }, [branch, principalCanWrite]);
+
   const topologyTabMounts = useMemo(
     () =>
       plugins && plugins.length > 0
@@ -333,6 +366,19 @@ export function RelationInspectorView({
     }
     return out;
   }, [entityById, rootEntityId, rootKindId]);
+
+  const rootMeta = useMemo(
+    () =>
+      describeNsotKind({
+        kind_id: rootKindId,
+        pack_id: "core",
+        name: rootKindId,
+      }),
+    [rootKindId],
+  );
+  const rootLabel =
+    deriveEntityDisplayLabel(entityById.get(rootEntityId)) ||
+    formatShortId(rootEntityId);
 
   const tabScopeKey = `${rootKindId}::${rootEntityId}::${defaultPluginId ?? ""}`;
   const getTabKey = (pluginId: string, index: number): string =>
@@ -372,16 +418,20 @@ export function RelationInspectorView({
   const tabPanelDomId = `${tabIdPrefix}-tabpanel`;
 
   const hostInspectorBody = (
-    <>
+    <div className="space-y-6">
       {page?.truncated ? (
-        <div className="marrow-status-banner" data-tone="drift" role="status">
-          <div className="marrow-status-banner-main">
+        <div
+          className="marrow-status-banner rounded-xl border border-amber-500/30 bg-amber-500/5 p-4"
+          data-tone="drift"
+          role="status"
+        >
+          <div className="flex flex-wrap items-center gap-3">
             <StatusDot status="drift" label="Truncated" />
-            <p className="marrow-status-banner-text">
+            <p className="text-sm text-foreground">
               {`Showing ${totalEntities} Entities and ${totalRelations} Relations within ${boundedHops} hops. The kernel capped ${frontierIds.length} frontier Entities.`}
             </p>
             {frontierIds.length > 0 ? (
-              <span className="marrow-view-meta">
+              <span className="marrow-mono font-mono text-xs text-muted-foreground">
                 Frontier IDs: {frontierIds.slice(0, 6).join(", ")}
                 {frontierIds.length > 6
                   ? ` (+${frontierIds.length - 6} more)`
@@ -393,127 +443,145 @@ export function RelationInspectorView({
       ) : null}
 
       {totalRelations === 0 ? (
-        <HairlineTable
-          caption={`Adjacency neighborhood for ${rootKindId} ${rootEntityId}`}
-          columns={adjacencyColumns}
-          rows={[]}
-          getRowKey={(row) => row.key}
-          emptyMessage={
-            loading
-              ? "Querying bounded neighborhood relations."
-              : `No Relations connect to ${rootEntityId} within ${boundedHops} hops on ${branch.snapshot_id}.`
-          }
-        />
+        <Card className="overflow-hidden py-0">
+          <HairlineTable
+            caption={`Adjacency neighborhood for ${rootKindId} ${rootEntityId}`}
+            columns={adjacencyColumns}
+            rows={[]}
+            getRowKey={(row) => row.key}
+            emptyMessage={
+              loading
+                ? "Querying bounded neighborhood relations."
+                : `No Relations connect to ${rootEntityId} within ${boundedHops} hops on ${branch.snapshot_id}.`
+            }
+          />
+        </Card>
       ) : (
-        <div>
-          <section
-            className="marrow-adj-group"
+        <div className="space-y-6">
+          <Card
             aria-label="Outbound adjacency relations"
+            className="overflow-hidden py-0"
           >
-            <div className="marrow-adj-card">
-              <h3 className="marrow-section-title">Outbound Relations</h3>
-              <span className="marrow-view-meta">
-                Source: {rootKindId} · {rootEntityId}
-              </span>
-            </div>
-            {outboundGroups.length === 0 ? (
-              <HairlineTable
-                caption={`Outbound Relations from ${rootEntityId}`}
-                columns={adjacencyColumns}
-                rows={[]}
-                getRowKey={(row) => row.key}
-                emptyMessage={`No outbound Relations start at ${rootEntityId}.`}
-              />
-            ) : (
-              outboundGroups.map((group) => (
+            <CardHeader className="border-b border-border py-4">
+              <CardTitle className="text-base">Outbound Connections</CardTitle>
+              <CardDescription>{`From ${rootMeta.singular} · ${rootLabel}`}</CardDescription>
+            </CardHeader>
+            <CardContent className="p-0">
+              {outboundGroups.length === 0 ? (
                 <HairlineTable
-                  key={`out-group-${group.relType}`}
-                  caption={`Outbound ${group.relType} (${group.items.length})`}
+                  caption={`Outbound Relations from ${rootEntityId}`}
                   columns={adjacencyColumns}
-                  rows={group.items}
+                  rows={[]}
                   getRowKey={(row) => row.key}
-                  emptyMessage={`No outbound ${group.relType} Relations exist.`}
+                  emptyMessage={`No outbound Relations start at ${rootEntityId}.`}
                 />
-              ))
-            )}
-          </section>
+              ) : (
+                outboundGroups.map((group) => (
+                  <HairlineTable
+                    key={`out-group-${group.relType}`}
+                    caption={`Outbound ${group.relType} (${group.items.length})`}
+                    columns={adjacencyColumns}
+                    rows={group.items}
+                    getRowKey={(row) => row.key}
+                    emptyMessage={`No outbound ${group.relType} Relations exist.`}
+                  />
+                ))
+              )}
+            </CardContent>
+          </Card>
 
-          <section
-            className="marrow-adj-group"
+          <Card
             aria-label="Inbound adjacency relations"
+            className="overflow-hidden py-0"
           >
-            <div className="marrow-adj-card">
-              <h3 className="marrow-section-title">Inbound Relations</h3>
-              <span className="marrow-view-meta">
-                Target: {rootKindId} · {rootEntityId}
-              </span>
-            </div>
-            {inboundGroups.length === 0 ? (
-              <HairlineTable
-                caption={`Inbound Relations into ${rootEntityId}`}
-                columns={adjacencyColumns}
-                rows={[]}
-                getRowKey={(row) => row.key}
-                emptyMessage={`No inbound Relations point to ${rootEntityId}.`}
-              />
-            ) : (
-              inboundGroups.map((group) => (
+            <CardHeader className="border-b border-border py-4">
+              <CardTitle className="text-base">Inbound Connections</CardTitle>
+              <CardDescription>{`Pointing to ${rootMeta.singular} · ${rootLabel}`}</CardDescription>
+            </CardHeader>
+            <CardContent className="p-0">
+              {inboundGroups.length === 0 ? (
                 <HairlineTable
-                  key={`in-group-${group.relType}`}
-                  caption={`Inbound ${group.relType} (${group.items.length})`}
+                  caption={`Inbound Relations into ${rootEntityId}`}
                   columns={adjacencyColumns}
-                  rows={group.items}
+                  rows={[]}
                   getRowKey={(row) => row.key}
-                  emptyMessage={`No inbound ${group.relType} Relations exist.`}
+                  emptyMessage={`No inbound Relations point to ${rootEntityId}.`}
                 />
-              ))
-            )}
-          </section>
+              ) : (
+                inboundGroups.map((group) => (
+                  <HairlineTable
+                    key={`in-group-${group.relType}`}
+                    caption={`Inbound ${group.relType} (${group.items.length})`}
+                    columns={adjacencyColumns}
+                    rows={group.items}
+                    getRowKey={(row) => row.key}
+                    emptyMessage={`No inbound ${group.relType} Relations exist.`}
+                  />
+                ))
+              )}
+            </CardContent>
+          </Card>
 
           {transitGroups.length > 0 ? (
-            <section
-              className="marrow-adj-group"
+            <Card
               aria-label="Second-hop transit relations"
+              className="overflow-hidden py-0"
             >
-              <div className="marrow-adj-card">
-                <h3 className="marrow-section-title">2-Hop Transit Relations</h3>
-                <span className="marrow-view-meta">
-                  Bounded at max_hops &lt;= 2
-                </span>
-              </div>
-              {transitGroups.map((group) => (
-                <HairlineTable
-                  key={`hop2-group-${group.relType}`}
-                  caption={`2-hop ${group.relType} (${group.items.length})`}
-                  columns={adjacencyColumns}
-                  rows={group.items}
-                  getRowKey={(row) => row.key}
-                  emptyMessage={`No 2-hop ${group.relType} Relations exist.`}
-                />
-              ))}
-            </section>
+              <CardHeader className="border-b border-border py-4">
+                <CardTitle className="text-base">
+                  2-Hop Transit Connections
+                </CardTitle>
+                <CardDescription>
+                  Indirect neighbors within two hops
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="p-0">
+                {transitGroups.map((group) => (
+                  <HairlineTable
+                    key={`hop2-group-${group.relType}`}
+                    caption={`2-hop ${group.relType} (${group.items.length})`}
+                    columns={adjacencyColumns}
+                    rows={group.items}
+                    getRowKey={(row) => row.key}
+                    emptyMessage={`No 2-hop ${group.relType} Relations exist.`}
+                  />
+                ))}
+              </CardContent>
+            </Card>
           ) : null}
         </div>
       )}
-    </>
+    </div>
   );
 
   return (
-    <div className="marrow-view-pane">
-      <div className="marrow-view-toolbar">
-        <div className="marrow-view-toolbar-group">
-          <Button variant="secondary" compact onClick={onBack}>
-            Back to Entity
-          </Button>
-          <h2 className="marrow-view-title">Relation Inspector</h2>
-          <span className="marrow-view-meta">
-            {rootKindId} · {rootEntityId} · {branch.snapshot_id} ·{" "}
-            {totalEntities} Entities · {totalRelations} Relations
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Button variant="secondary" compact onClick={onBack}>
+              <IconArrowLeft
+                stroke={1.6}
+                className="size-3.5"
+                aria-hidden="true"
+              />
+              <span>Back to Entity</span>
+            </Button>
+            <h1 className="text-xl font-semibold tracking-tight text-foreground">
+              Topology &amp; Relations
+            </h1>
+            <Badge variant="secondary">{`${rootMeta.singular} · ${rootLabel}`}</Badge>
+            <Badge variant="outline">
+              {`${totalEntities} Objects · ${totalRelations} Links`}
+            </Badge>
+          </div>
+          <span className="marrow-sr-only sr-only">
+            {`${rootKindId} · ${rootEntityId} · ${branch.snapshot_id}`}
           </span>
         </div>
 
         <div
-          className="marrow-view-toolbar-group"
+          className="flex items-center gap-1.5"
           role="group"
           aria-label="Neighborhood hop bound"
         >
@@ -537,9 +605,9 @@ export function RelationInspectorView({
       </div>
 
       {topologyTabMounts.length > 0 ? (
-        <>
+        <div className="space-y-4">
           <div
-            className="marrow-ext-tab-strip"
+            className="inline-flex flex-wrap items-center gap-1 rounded-lg bg-muted p-1"
             role="tablist"
             aria-label="Topology and relation views"
           >
@@ -547,11 +615,12 @@ export function RelationInspectorView({
               id={`${tabIdPrefix}-tab-host`}
               type="button"
               role="tab"
-              className={
+              className={cn(
+                "inline-flex h-8 items-center gap-2 rounded-md px-3 text-xs font-medium transition-colors",
                 activeTabKey === "host"
-                  ? "marrow-ext-tab marrow-ext-tab--active"
-                  : "marrow-ext-tab"
-              }
+                  ? "bg-background text-foreground shadow-2xs"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
               aria-selected={activeTabKey === "host"}
               aria-controls={activeTabKey === "host" ? tabPanelDomId : undefined}
               onClick={() =>
@@ -569,11 +638,12 @@ export function RelationInspectorView({
                   id={`${tabIdPrefix}-tab-${idx}`}
                   type="button"
                   role="tab"
-                  className={
+                  className={cn(
+                    "inline-flex h-8 items-center gap-2 rounded-md px-3 text-xs font-medium transition-colors",
                     isSelected
-                      ? "marrow-ext-tab marrow-ext-tab--active"
-                      : "marrow-ext-tab"
-                  }
+                      ? "bg-background text-foreground shadow-2xs"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
                   aria-selected={isSelected}
                   aria-controls={isSelected ? tabPanelDomId : undefined}
                   onClick={() =>
@@ -581,7 +651,9 @@ export function RelationInspectorView({
                   }
                 >
                   <span>{mount.slot.label ?? mount.plugin.id}</span>
-                  <span className="marrow-kbd-hint">{mount.plugin.id}</span>
+                  <Badge variant="outline" className="font-mono text-[10px]">
+                    {mount.plugin.id}
+                  </Badge>
                 </button>
               );
             })}
@@ -607,7 +679,7 @@ export function RelationInspectorView({
               hostInspectorBody
             )}
           </div>
-        </>
+        </div>
       ) : (
         hostInspectorBody
       )}

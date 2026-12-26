@@ -6,6 +6,8 @@ import {
   OwnerLock,
   StatusDot,
 } from "@marrow/ui-primitives";
+import { Badge } from "@/components/ui/badge";
+import { Label } from "@/components/ui/label";
 import { createBranch, expandBlueprint, listEntities } from "../api/client";
 import { MarrowApiError } from "../api/errors";
 import type {
@@ -15,7 +17,7 @@ import type {
   EntityRecord,
   RejectedFieldOwnership,
 } from "../api/types";
-import "../styles/views.css";
+import { cleanBranchName, describeNsotKind } from "../lib/nsotCatalog";
 import { generateUuidV7, isValidSecretRefUri } from "./schemaHints";
 
 export interface BlueprintExpandDrawerProps {
@@ -31,6 +33,9 @@ export interface BlueprintExpandDrawerProps {
     rootEntityId: string,
   ) => void;
 }
+
+const SELECT_CLASS =
+  "flex h-9 w-full rounded-lg border border-input bg-background px-3 py-1 text-sm text-foreground shadow-2xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50";
 
 interface ParsedBlueprintWitness {
   summary: string;
@@ -97,7 +102,7 @@ function parseBlueprintWitness(err: unknown): ParsedBlueprintWitness {
   const rawCycle = witness?.cycle_witness_path ?? witness?.path;
   if (typeof rawCycle === "string" && rawCycle.trim().length > 0) {
     cyclePath = rawCycle.trim();
-  } else if (Array.isArray(rawCycle) && Array.isArray(rawCycle) && rawCycle.length > 0) {
+  } else if (Array.isArray(rawCycle) && rawCycle.length > 0) {
     cyclePath = rawCycle.map((node) => String(node)).join(" -> ");
   }
 
@@ -475,8 +480,13 @@ export function BlueprintExpandDrawer({
   };
 
   const blueprintSelectId = `${idPrefix}-blueprint-select`;
-  const drawerTitle = `Create ${activeBlueprint.root_kind} from Blueprint`;
-  const drawerSubtitle = `${branch.name} (${branch.snapshot_id}) · ${activeBlueprint.pack_id}@${activeBlueprint.pack_version}`;
+  const rootMeta = describeNsotKind({
+    kind_id: activeBlueprint.root_kind,
+    pack_id: activeBlueprint.pack_id,
+    name: activeBlueprint.root_kind,
+  });
+  const drawerTitle = `Create ${rootMeta.singular} from Blueprint`;
+  const drawerSubtitle = `${cleanBranchName(branch.name, branch.branch_id)} · ${activeBlueprint.pack_id}@${activeBlueprint.pack_version}`;
 
   return (
     <Drawer
@@ -485,33 +495,40 @@ export function BlueprintExpandDrawer({
       subtitle={drawerSubtitle}
       onClose={onClose}
     >
-      <form className="marrow-form-grid" onSubmit={handleSubmit} noValidate>
+      <form className="space-y-5" onSubmit={handleSubmit} noValidate>
         {branch.branch_id === 0 ? (
-          <div className="marrow-view-banner" role="status">
-            <span className="marrow-muted-meta">
-              Branch main rejects direct writes. Submitting creates a staging
-              Branch automatically.
-            </span>
+          <div
+            className="rounded-lg border border-border bg-muted/40 px-3.5 py-2.5 text-xs text-muted-foreground"
+            role="status"
+          >
+            Branch main rejects direct writes. Submitting creates a staging
+            Branch automatically.
           </div>
         ) : null}
 
         {witnessError ? (
-          <div className="marrow-witness-box" role="alert">
+          <div
+            className="marrow-witness-box space-y-2.5 rounded-xl border border-destructive/30 bg-destructive/5 p-4"
+            role="alert"
+          >
             <StatusDot status="error" label={witnessError.summary} mono />
-            <ul className="marrow-witness-list">
+            <ul className="space-y-1.5 text-xs text-foreground">
               {witnessError.collidingEntityId ? (
                 <li>
                   <span>Colliding Entity: </span>
-                  <code className="marrow-code-uri">
+                  <code className="marrow-code-uri rounded bg-muted px-1.5 py-0.5 font-mono">
                     {witnessError.collidingEntityId}
                   </code>
                 </li>
               ) : null}
               {witnessError.freeGaps.length > 0 ? (
-                <li>
+                <li className="flex flex-wrap items-center gap-1.5">
                   <span>Free gaps: </span>
                   {witnessError.freeGaps.map((gap) => (
-                    <code key={gap} className="marrow-code-uri">
+                    <code
+                      key={gap}
+                      className="marrow-code-uri rounded bg-muted px-1.5 py-0.5 font-mono"
+                    >
                       {gap}
                     </code>
                   ))}
@@ -520,7 +537,7 @@ export function BlueprintExpandDrawer({
               {witnessError.cyclePath ? (
                 <li>
                   <span>Cycle path: </span>
-                  <code className="marrow-code-uri">
+                  <code className="marrow-code-uri rounded bg-muted px-1.5 py-0.5 font-mono">
                     {witnessError.cyclePath}
                   </code>
                 </li>
@@ -545,21 +562,16 @@ export function BlueprintExpandDrawer({
           </div>
         ) : null}
 
-        <div className="marrow-form-row">
-          <div className="marrow-field-header">
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             {matchingBlueprints.length > 1 ? (
-              <label
-                htmlFor={blueprintSelectId}
-                className="marrow-field__label"
-              >
-                Blueprint
-              </label>
+              <Label htmlFor={blueprintSelectId}>Blueprint</Label>
             ) : (
-              <span className="marrow-field__label">
+              <span className="text-xs font-medium text-foreground">
                 {`Blueprint: ${activeBlueprint.id}`}
               </span>
             )}
-            <code className="marrow-code-uri">
+            <code className="marrow-code-uri rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
               {activeBlueprint.template_origin_ref}
             </code>
           </div>
@@ -567,13 +579,17 @@ export function BlueprintExpandDrawer({
             <select
               id={blueprintSelectId}
               aria-label="Blueprint"
-              className="marrow-select marrow-mono"
+              className={`${SELECT_CLASS} marrow-mono font-mono`}
               value={activeBlueprint.id}
               disabled={submitting}
               onChange={(event) => handleSelectBlueprint(event.target.value)}
             >
               {matchingBlueprints.map((bp) => (
-                <option key={bp.id} value={bp.id}>
+                <option
+                  key={bp.id}
+                  value={bp.id}
+                  className="bg-popover text-popover-foreground"
+                >
                   {`${bp.id} (${bp.pack_id}@${bp.pack_version})`}
                 </option>
               ))}
@@ -582,19 +598,23 @@ export function BlueprintExpandDrawer({
         </div>
 
         <div
-          className="marrow-blueprint-summary"
+          className="space-y-2.5 rounded-xl border border-border bg-muted/30 p-3.5"
           aria-label="Blueprint expansion summary"
         >
-          <span className="marrow-section-title">
+          <p className="text-xs font-semibold text-foreground">
             {`Emits ${activeBlueprint.total_entities} Intended ${
               activeBlueprint.total_entities === 1 ? "Entity" : "Entities"
             } atomically`}
-          </span>
-          <div className="marrow-blueprint-emit-list">
+          </p>
+          <div className="flex flex-wrap gap-1.5">
             {activeBlueprint.emitted_kinds.map((item) => (
-              <code key={item.kind_id} className="marrow-code-uri">
-                {`${item.count} ${item.kind_id}`}
-              </code>
+              <Badge
+                key={item.kind_id}
+                variant="outline"
+                className="font-mono text-xs"
+              >
+                <code className="marrow-code-uri">{`${item.count} ${item.kind_id}`}</code>
+              </Badge>
             ))}
           </div>
         </div>
@@ -609,29 +629,31 @@ export function BlueprintExpandDrawer({
 
           if (isBoolParamType(param.type)) {
             return (
-              <div key={param.name} className="marrow-form-row">
-                <div className="marrow-field-header">
-                  <label htmlFor={controlId} className="marrow-checkbox-row">
-                    <input
-                      id={controlId}
-                      type="checkbox"
-                      checked={Boolean(formValues[param.name])}
-                      disabled={submitting}
-                      onChange={(event) => {
-                        const checked = event.target.checked;
-                        setFormValues((prev) => ({
-                          ...prev,
-                          [param.name]: checked,
-                        }));
-                      }}
-                    />
-                    <span>{param.name}</span>
-                  </label>
-                </div>
+              <div key={param.name} className="space-y-1.5">
+                <label
+                  htmlFor={controlId}
+                  className="inline-flex cursor-pointer items-center gap-2 text-sm font-medium text-foreground"
+                >
+                  <input
+                    id={controlId}
+                    type="checkbox"
+                    className="size-4 rounded border-input accent-primary"
+                    checked={Boolean(formValues[param.name])}
+                    disabled={submitting}
+                    onChange={(event) => {
+                      const checked = event.target.checked;
+                      setFormValues((prev) => ({
+                        ...prev,
+                        [param.name]: checked,
+                      }));
+                    }}
+                  />
+                  <span>{param.name}</span>
+                </label>
                 {fieldError ? (
-                  <div className="marrow-field__error" role="alert">
+                  <p className="text-xs font-medium text-destructive" role="alert">
                     {fieldError}
-                  </div>
+                  </p>
                 ) : null}
               </div>
             );
@@ -639,13 +661,11 @@ export function BlueprintExpandDrawer({
 
           if (isEnumParam(param)) {
             return (
-              <div key={param.name} className="marrow-form-row">
-                <label htmlFor={controlId} className="marrow-field__label">
-                  {labelText}
-                </label>
+              <div key={param.name} className="space-y-1.5">
+                <Label htmlFor={controlId}>{labelText}</Label>
                 <select
                   id={controlId}
-                  className="marrow-select"
+                  className={SELECT_CLASS}
                   value={String(formValues[param.name] ?? "")}
                   disabled={submitting}
                   aria-invalid={fieldError ? true : undefined}
@@ -658,15 +678,19 @@ export function BlueprintExpandDrawer({
                   }}
                 >
                   {(param.values ?? []).map((opt) => (
-                    <option key={opt} value={opt}>
+                    <option
+                      key={opt}
+                      value={opt}
+                      className="bg-popover text-popover-foreground"
+                    >
                       {opt}
                     </option>
                   ))}
                 </select>
                 {fieldError ? (
-                  <div className="marrow-field__error" role="alert">
+                  <p className="text-xs font-medium text-destructive" role="alert">
                     {fieldError}
-                  </div>
+                  </p>
                 ) : null}
               </div>
             );
@@ -688,13 +712,11 @@ export function BlueprintExpandDrawer({
               !targetCandidates.some((c) => c.entity_id === currentVal);
 
             return (
-              <div key={param.name} className="marrow-form-row">
-                <label htmlFor={controlId} className="marrow-field__label">
-                  {labelText}
-                </label>
+              <div key={param.name} className="space-y-1.5">
+                <Label htmlFor={controlId}>{labelText}</Label>
                 <select
                   id={controlId}
-                  className="marrow-select marrow-mono"
+                  className={`${SELECT_CLASS} marrow-mono font-mono`}
                   value={currentVal}
                   disabled={submitting}
                   aria-invalid={fieldError ? true : undefined}
@@ -706,26 +728,37 @@ export function BlueprintExpandDrawer({
                     }));
                   }}
                 >
-                  <option value="">{`Select ${param.target_kind}`}</option>
+                  <option
+                    value=""
+                    className="bg-popover text-popover-foreground"
+                  >
+                    {`Select ${param.target_kind}`}
+                  </option>
                   {hasCustomCurrent ? (
-                    <option value={currentVal}>{currentVal}</option>
+                    <option
+                      value={currentVal}
+                      className="bg-popover text-popover-foreground"
+                    >
+                      {currentVal}
+                    </option>
                   ) : null}
                   {targetCandidates.map((candidate) => (
                     <option
                       key={candidate.entity_id}
                       value={candidate.entity_id}
+                      className="bg-popover text-popover-foreground"
                     >
                       {formatCandidateOptionLabel(candidate)}
                     </option>
                   ))}
                 </select>
-                <span className="marrow-muted-meta">
+                <p className="text-xs text-muted-foreground">
                   {`Target Schema Kind: ${param.target_kind}`}
-                </span>
+                </p>
                 {fieldError ? (
-                  <div className="marrow-field__error" role="alert">
+                  <p className="text-xs font-medium text-destructive" role="alert">
                     {fieldError}
-                  </div>
+                  </p>
                 ) : null}
               </div>
             );
@@ -778,7 +811,7 @@ export function BlueprintExpandDrawer({
           }
 
           return (
-            <div key={param.name} className="marrow-form-row">
+            <div key={param.name}>
               <Input
                 id={controlId}
                 label={labelText}
@@ -808,7 +841,7 @@ export function BlueprintExpandDrawer({
           );
         })}
 
-        <div className="marrow-form-actions">
+        <div className="flex items-center justify-end gap-2 border-t border-border pt-4">
           <Button variant="secondary" onClick={onClose} disabled={submitting}>
             Cancel
           </Button>

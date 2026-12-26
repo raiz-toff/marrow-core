@@ -745,10 +745,10 @@ describe("Slice 5B Operational Schema Views & Drawers", () => {
     );
     expect(codeUris).toContain("javascript:alert(1)");
 
-    // Agent principal must not see Merge to main button
+    // Agent principal must not see Apply to Production button
     const mergeButton = Array.from(
       host.querySelectorAll<HTMLButtonElement>("button"),
-    ).find((btn) => btn.textContent === "Merge to main");
+    ).find((btn) => btn.textContent === "Apply to Production");
     expect(mergeButton).toBeUndefined();
     expect(host.textContent).toContain("DIRECT_MAIN_WRITE_FORBIDDEN");
   });

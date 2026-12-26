@@ -1,0 +1,21 @@
+{
+  "$schema": "https://ui.shadcn.com/schema/registry-item.json",
+  "name": "icons",
+  "title": "Marrow Icons",
+  "description": "Semantic Tabler icon wrappers locked to 1.5px stroke and xs/sm/md optical sizes.",
+  "dependencies": [
+    "@tabler/icons-react"
+  ],
+  "registryDependencies": [
+    "utils"
+  ],
+  "files": [
+    {
+      "path": "registry/marrow/icons/index.tsx",
+      "content": "import {\n  IconAdjustmentsHorizontal,\n  IconAlertCircle,\n  IconAlertTriangle,\n  IconCheck,\n  IconChevronDown,\n  IconChevronRight,\n  IconCopy,\n  IconEyeOff,\n  IconGitBranch,\n  IconLock,\n  IconNetwork,\n  IconPlug,\n  IconPlugConnected,\n  IconSearch,\n  IconServer,\n  IconX,\n  type Icon,\n} from \"@tabler/icons-react\";\nimport * as React from \"react\";\nimport { cn } from \"@/registry/marrow/lib/utils\";\n\nexport const ICON_SIZES = {\n  xs: 12,\n  sm: 14,\n  md: 16,\n} as const;\n\nexport type IconSize = keyof typeof ICON_SIZES;\n\nexport const DEFAULT_ICON_STROKE = 1.5;\n\nexport interface MarrowIconProps {\n  size?: IconSize;\n  stroke?: number;\n  className?: string;\n  \"aria-label\"?: string;\n  \"aria-hidden\"?: boolean | \"true\" | \"false\";\n}\n\nfunction createMarrowIcon(TablerIcon: Icon, displayName: string) {\n  function MarrowIcon({\n    size = \"sm\",\n    stroke = DEFAULT_ICON_STROKE,\n    className,\n    \"aria-label\": ariaLabel,\n    \"aria-hidden\": ariaHidden,\n  }: MarrowIconProps): React.JSX.Element {\n    const px = ICON_SIZES[size];\n    return (\n      <TablerIcon\n        size={px}\n        stroke={stroke}\n        className={cn(\"shrink-0\", className)}\n        aria-label={ariaLabel}\n        aria-hidden={ariaHidden ?? (ariaLabel ? undefined : true)}\n        role={ariaLabel ? \"img\" : undefined}\n        focusable=\"false\"\n      />\n    );\n  }\n  MarrowIcon.displayName = displayName;\n  return MarrowIcon;\n}\n\nexport const CloseIcon = createMarrowIcon(IconX, \"CloseIcon\");\nexport const SearchIcon = createMarrowIcon(IconSearch, \"SearchIcon\");\nexport const LockIcon = createMarrowIcon(IconLock, \"LockIcon\");\nexport const BranchIcon = createMarrowIcon(IconGitBranch, \"BranchIcon\");\nexport const DriftIcon = createMarrowIcon(IconAlertTriangle, \"DriftIcon\");\nexport const CheckIcon = createMarrowIcon(IconCheck, \"CheckIcon\");\nexport const AlertIcon = createMarrowIcon(IconAlertCircle, \"AlertIcon\");\nexport const ServerIcon = createMarrowIcon(IconServer, \"ServerIcon\");\nexport const NetworkIcon = createMarrowIcon(IconNetwork, \"NetworkIcon\");\nexport const CableIcon = createMarrowIcon(IconPlugConnected, \"CableIcon\");\nexport const PlugIcon = createMarrowIcon(IconPlug, \"PlugIcon\");\nexport const CopyIcon = createMarrowIcon(IconCopy, \"CopyIcon\");\nexport const ChevronRightIcon = createMarrowIcon(\n  IconChevronRight,\n  \"ChevronRightIcon\",\n);\nexport const ChevronDownIcon = createMarrowIcon(\n  IconChevronDown,\n  \"ChevronDownIcon\",\n);\nexport const SlidersIcon = createMarrowIcon(\n  IconAdjustmentsHorizontal,\n  \"SlidersIcon\",\n);\nexport const EyeOffIcon = createMarrowIcon(IconEyeOff, \"EyeOffIcon\");\n",
+      "type": "registry:lib",
+      "target": "lib/marrow-icons.tsx"
+    }
+  ],
+  "type": "registry:lib"
+}

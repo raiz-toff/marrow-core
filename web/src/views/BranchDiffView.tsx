@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { IconGitPullRequest, IconHistory, IconPlus } from "@tabler/icons-react";
 import {
   Button,
   HairlineTable,
@@ -6,9 +7,26 @@ import {
   PlaneChip,
   SecretPill,
   StatusDot,
-  Surface,
   type HairlineColumn,
 } from "@marrow/ui-primitives";
+import { Badge } from "@/components/ui/badge";
+import { Button as UiButton } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { NsotStatusBadge } from "../components/nsot/NsotBadges";
+import {
+  cleanBranchName,
+  describeNsotKind,
+  formatShortId,
+  humanizeBranchStatus,
+  humanizeFieldLabel,
+  isUuidLike,
+} from "../lib/nsotCatalog";
 import {
   abortBranch,
   createBranch,
@@ -504,61 +522,46 @@ export function BranchDiffView({
   >(
     () => [
       {
-        key: "branch_id",
-        header: "Branch ID",
-        mono: true,
-        render: (row) => String(row.branch_id),
-      },
-      {
         key: "name",
-        header: "Branch Name",
-        render: (row) => row.name,
-      },
-      {
-        key: "snapshot_id",
-        header: "Head Snapshot",
-        mono: true,
-        render: (row) => row.snapshot_id,
-      },
-      {
-        key: "base_snapshot_seq",
-        header: "Base Seq",
-        mono: true,
-        render: (row) => String(row.base_snapshot_seq),
+        header: "Workspace / Change Request",
+        render: (row) => (
+          <div className="flex items-center gap-2 font-semibold text-foreground">
+            <span>{cleanBranchName(row.name, row.branch_id)}</span>
+            {row.branch_id === 0 ? (
+              <Badge variant="outline" className="text-[11px] font-normal">
+                Default
+              </Badge>
+            ) : null}
+          </div>
+        ),
       },
       {
         key: "status",
         header: "Status",
-        render: (row) => (
-          <StatusDot
-            status={
-              row.status === "conflict_requires_rebase"
-                ? "drift"
-                : row.status === "open"
-                  ? "ok"
-                  : "muted"
-            }
-            label={row.branch_id === 0 ? "In sync" : row.status}
-          />
-        ),
+        render: (row) => {
+          const meta = humanizeBranchStatus(row.status, row.branch_id);
+          return <NsotStatusBadge tone={meta.tone} label={meta.label} />;
+        },
       },
       {
         key: "switch",
-        header: "Context",
+        header: "Action",
         render: (row) =>
           row.branch_id === branch.branch_id ? (
-            <StatusDot status="ok" label="Active" />
+            <Badge variant="secondary">Active Workspace</Badge>
           ) : (
-            <Button
-              variant="secondary"
-              compact
+            <UiButton
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-7 text-xs"
               onClick={(event) => {
                 event.stopPropagation();
                 onSelectBranch(row.branch_id);
               }}
             >
-              Switch Branch
-            </Button>
+              {row.branch_id === 0 ? "Switch to Production" : "Open Change"}
+            </UiButton>
           ),
       },
     ],
@@ -638,51 +641,95 @@ export function BranchDiffView({
   >(
     () => [
       {
-        key: "op",
-        header: "Operation",
-        mono: true,
-        render: (row) => (
-          <span
-            className="marrow-inline-chips"
-            data-diff-active={row === activeDiffRow ? "true" : undefined}
-          >
-            <span className="marrow-mono">{row.op}</span>
-            <PlaneChip
-              plane={row.plane === "observed" ? "observed" : "intended"}
-            />
-          </span>
-        ),
+        key: "entity_id",
+        header: "Network Object",
+        render: (row) => {
+          const candidateKeys = [
+            "hostname",
+            "name",
+            "slug",
+            "cidr",
+            "router_id",
+            "rd",
+            "u_span",
+          ];
+          let humanLabel = "";
+          for (const key of candidateKeys) {
+            const val = row.after?.[key] ?? row.before?.[key];
+            if (
+              (typeof val === "string" || typeof val === "number") &&
+              String(val).trim().length > 0 &&
+              !isSecretRefUri(val) &&
+              !isUuidLike(String(val))
+            ) {
+              humanLabel = String(val).trim();
+              break;
+            }
+          }
+          if (!humanLabel) {
+            humanLabel = isUuidLike(row.entity_id)
+              ? formatShortId(row.entity_id)
+              : row.entity_id;
+          }
+          return (
+            <span
+              className="font-semibold text-foreground"
+              data-diff-active={row === activeDiffRow ? "true" : undefined}
+            >
+              {humanLabel}
+            </span>
+          );
+        },
       },
       {
         key: "kind_id",
-        header: "Schema Kind",
-        mono: true,
-        render: (row) => row.kind_id,
+        header: "Category",
+        render: (row) => {
+          const meta = describeNsotKind({
+            kind_id: row.kind_id,
+            pack_id: "core",
+            name: row.kind_id,
+          });
+          return <Badge variant="secondary">{meta.singular}</Badge>;
+        },
       },
       {
-        key: "entity_id",
-        header: "Entity ID",
-        mono: true,
-        render: (row) => row.entity_id,
+        key: "op",
+        header: "Change",
+        render: (row) => (
+          <Badge variant="outline" className="capitalize">
+            {row.op}
+          </Badge>
+        ),
       },
       {
         key: "changes",
-        header: "Before vs After",
+        header: "Modified Attributes",
         render: (row) => {
           const fields = collectChangedFields(row);
           if (fields.length === 0) {
-            return <span className="marrow-mono">{row.op}</span>;
+            return <span className="capitalize">{row.op}</span>;
           }
           return (
-            <div className="marrow-field-list">
+            <div className="space-y-1">
               {fields.map((fieldName) => (
-                <div key={fieldName} className="marrow-inline-chips">
-                  <span className="marrow-field-name">{fieldName}:</span>
+                <div
+                  key={fieldName}
+                  className="flex flex-wrap items-center gap-2 text-xs"
+                >
+                  <span className="font-medium text-muted-foreground">
+                    {`${humanizeFieldLabel(fieldName)}:`}
+                  </span>
                   <span className="marrow-diff-before">
                     {renderDiffValueNode(row.before?.[fieldName])}
                   </span>
-                  <span aria-hidden="true">-&gt;</span>
-                  <span className="marrow-diff-after">
+                  <span
+                    className="text-muted-foreground"
+                    aria-hidden="true"
+                  >
+                    {"->"}
+                  </span>
+                  <span className="marrow-diff-after font-semibold">
                     {renderDiffValueNode(row.after?.[fieldName])}
                   </span>
                 </div>
@@ -865,48 +912,88 @@ export function BranchDiffView({
   }, [branch, principalCanWrite]);
 
   if (isMainBranch) {
+    const activeRows = branches.filter(
+      (b) =>
+        b.branch_id === 0 ||
+        b.status === "open" ||
+        b.status === "pending_human_approval" ||
+        b.status === "conflict_requires_rebase",
+    );
     return (
-      <div className="marrow-view-pane">
-        <div className="marrow-view-toolbar">
-          <div className="marrow-view-toolbar-group">
-            <h2 className="marrow-view-title">Branches</h2>
-            <span className="marrow-view-meta">
-              main · {branch.snapshot_id} · {branches.length} listed
-            </span>
+      <section className="space-y-5" aria-label="Change Requests">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2.5">
+              <span className="flex size-8 items-center justify-center rounded-lg border border-border bg-card text-foreground shadow-2xs">
+                <IconGitPullRequest
+                  stroke={1.6}
+                  className="size-4"
+                  aria-hidden="true"
+                />
+              </span>
+              <h1 className="text-xl font-semibold tracking-tight text-foreground">
+                Change Requests
+              </h1>
+              <Badge variant="secondary" className="font-mono text-xs">
+                {activeRows.length}
+              </Badge>
+            </div>
+            <p className="text-sm text-muted-foreground">
+              Stage network modifications in an isolated draft before applying
+              them to Production.
+            </p>
           </div>
 
-          <div className="marrow-view-toolbar-group">
+          <div className="flex flex-wrap items-center gap-2">
             <Input
-              label="New Branch Name"
+              label="New Draft Name"
               hideLabel
-              placeholder="New Branch name"
+              placeholder="New change request name…"
               value={newBranchName}
-              mono
               onChange={(event) => setNewBranchName(event.target.value)}
+              className="h-8 w-56 text-xs"
             />
-            <Button
-              variant="primary"
+            <UiButton
+              type="button"
+              size="sm"
+              className="gap-1.5"
               disabled={busyAction !== null}
               onClick={() => {
                 void handleCreateBranch();
               }}
             >
-              {busyAction === "create" ? "Creating..." : "Create Branch"}
-            </Button>
-            <Button variant="secondary" onClick={onOpenProvenance}>
-              Open Provenance / Revert
-            </Button>
+              <IconPlus stroke={1.8} className="size-3.5" aria-hidden="true" />
+              <span>
+                {busyAction === "create" ? "Creating…" : "Create Draft"}
+              </span>
+            </UiButton>
+            <UiButton
+              type="button"
+              variant="outline"
+              size="sm"
+              className="gap-1.5"
+              onClick={onOpenProvenance}
+            >
+              <IconHistory
+                stroke={1.6}
+                className="size-3.5"
+                aria-hidden="true"
+              />
+              <span>Change History</span>
+            </UiButton>
           </div>
         </div>
 
-        <HairlineTable
-          caption={`Branches visible from main (${branch.snapshot_id})`}
-          columns={branchSummaryColumns}
-          rows={branches}
-          getRowKey={(row) => String(row.branch_id)}
-          emptyMessage="No open Branches exist. Create a Branch to stage Intended Plane Mutations."
-        />
-      </div>
+        <div className="overflow-hidden rounded-xl border border-border bg-card shadow-2xs">
+          <HairlineTable
+            caption="Active network workspaces and change requests"
+            columns={branchSummaryColumns}
+            rows={activeRows}
+            getRowKey={(row) => String(row.branch_id)}
+            emptyMessage="No open change requests exist."
+          />
+        </div>
+      </section>
     );
   }
 
@@ -978,249 +1065,348 @@ export function BranchDiffView({
       : `${tabIdPrefix}-tab-host`;
   const tabPanelDomId = `${tabIdPrefix}-tabpanel`;
 
+  const branchStatusMeta = humanizeBranchStatus(
+    branch.status,
+    branch.branch_id,
+  );
+
   const hostDiffBody = (
-    <>
-      <Surface
-        as="section"
-        border="bottom"
-        padded
+    <div className="space-y-6">
+      {/* KPI Summary Strip */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <Card className="p-4 shadow-2xs">
+          <p className="text-xs font-medium text-muted-foreground">
+            Modified Objects
+          </p>
+          <p className="mt-1 text-2xl font-semibold tracking-tight">
+            {mutations.length}
+          </p>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            {touchedKindsCount > 0
+              ? `Across ${touchedKindsCount} network ${touchedKindsCount === 1 ? "category" : "categories"}`
+              : "No staged edits"}
+          </p>
+        </Card>
+
+        <Card className="p-4 shadow-2xs">
+          <p className="text-xs font-medium text-muted-foreground">
+            Conflict Check
+          </p>
+          <p className="mt-1 text-2xl font-semibold tracking-tight">
+            {conflicts.length === 0
+              ? "Clean"
+              : `${conflicts.length} ${conflicts.length === 1 ? "Conflict" : "Conflicts"}`}
+          </p>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            {conflicts.length === 0
+              ? "No conflicting changes on Production"
+              : "Sync or edit conflicting attributes"}
+          </p>
+        </Card>
+
+        <Card className="p-4 shadow-2xs">
+          <p className="text-xs font-medium text-muted-foreground">
+            Validation &amp; Review
+          </p>
+          <p className="mt-1 text-2xl font-semibold tracking-tight">
+            {checks.length === 0
+              ? proposal !== null
+                ? "Submitted"
+                : "Draft"
+              : `${checks.filter((c) => c.status === "pass" && !c.stale).length}/${checks.length} Passed`}
+          </p>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            {proposal !== null
+              ? `Status: ${proposal.status}`
+              : "Add a summary below to submit for review"}
+          </p>
+        </Card>
+      </div>
+
+      {/* Full-Width Change Description Card (NEVER clipped at 180px!) */}
+      <Card
+        className="shadow-2xs"
         aria-label="Mutation blast radius and Proposal context"
       >
-        <div className="marrow-drawer-meta">
-          <div className="marrow-meta-pair">
-            <span className="marrow-meta-key">Blast Radius</span>
-            <span className="marrow-meta-val">
-              {mutations.length} Entity Mutations across {touchedKindsCount}{" "}
-              Schema Kinds (+{relationsAdded} / -{relationsRemoved} Relations)
-            </span>
+        <CardHeader className="pb-3">
+          <CardTitle className="text-sm font-semibold">
+            Change Summary
+          </CardTitle>
+          <CardDescription className="text-xs">
+            Describe why these network configuration updates are being staged.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <div className="w-full">
+            <Input
+              label="Change Rationale"
+              hideLabel
+              placeholder="e.g. Align leaf BGP ASN and uplink MTU with NYC-DC1 spine standard…"
+              value={proposalRationale}
+              disabled={busyAction !== null}
+              onChange={(event) => setProposalRationale(event.target.value)}
+              className="w-full"
+            />
           </div>
-          <div className="marrow-meta-pair">
-            <span className="marrow-meta-key">Active Proposal</span>
-            <span className="marrow-meta-val">
-              {proposal !== null
-                ? `${proposal.proposal_id} · ${proposal.status} (${proposal.snapshot_id})`
-                : "No Proposal submitted for this Branch."}
-            </span>
-          </div>
-        </div>
-
-        <div className="marrow-filter-bar">
-          <Input
-            label="Proposal Rationale"
-            placeholder="Describe Branch intent for review"
-            value={proposalRationale}
-            disabled={busyAction !== null}
-            onChange={(event) => setProposalRationale(event.target.value)}
-          />
-        </div>
-      </Surface>
+        </CardContent>
+      </Card>
 
       {traceADeltas.length > 0 ? (
-        <Surface
-          as="section"
-          border="bottom"
-          padded
-          aria-label="Trace A schema deltas"
-        >
-          <div className="marrow-inline-chips">
-            <StatusDot status="drift" label="Trace A Schema Deltas" />
+        <Card className="p-4 shadow-2xs" aria-label="Trace A schema deltas">
+          <div className="mb-2 flex items-center gap-2">
+            <StatusDot status="drift" label="Schema Model Updates" />
           </div>
-          <ul className="marrow-witness-list">
+          <ul className="space-y-1 text-xs">
             {traceADeltas.map((delta) => (
               <li key={delta} className="marrow-mono">
                 {maskSecretsInText(delta)}
               </li>
             ))}
           </ul>
-        </Surface>
+        </Card>
       ) : null}
 
-      <HairlineTable
-        caption={`Merge conflict check for Branch ${branch.name} (${branch.snapshot_id})`}
-        columns={conflictColumns}
-        rows={conflicts}
-        getRowKey={(row) =>
-          `${row.kind}-${row.kind_id ?? ""}-${row.entity_id ?? ""}-${row.field ?? ""}`
-        }
-        emptyMessage={
-          loading
-            ? "Validating merge conflicts against main."
-            : "No merge conflicts exist against main."
-        }
-        truncatedMessage={
-          mergeReport?.truncated_witnesses
-            ? formatTruncatedListMessage(
-                conflicts.length,
-                conflicts.length + 1,
-                "conflict witness cap",
-              )
-            : undefined
-        }
-      />
+      {/* Conflicts Table — ONLY rendered when conflicts actually exist! */}
+      {conflicts.length > 0 ? (
+        <Card className="overflow-hidden shadow-2xs">
+          <CardHeader className="border-b border-border pb-3">
+            <CardTitle className="text-sm font-semibold text-destructive">
+              {`Conflicts Against Production (${conflicts.length})`}
+            </CardTitle>
+          </CardHeader>
+          <HairlineTable
+            caption={`Conflicts on ${branch.name}`}
+            columns={conflictColumns}
+            rows={conflicts}
+            getRowKey={(row) =>
+              `${row.kind}-${row.kind_id ?? ""}-${row.entity_id ?? ""}-${row.field ?? ""}`
+            }
+            emptyMessage="No conflicts."
+            truncatedMessage={
+              mergeReport?.truncated_witnesses
+                ? formatTruncatedListMessage(
+                    conflicts.length,
+                    conflicts.length + 1,
+                    "conflict witness cap",
+                  )
+                : undefined
+            }
+          />
+        </Card>
+      ) : null}
 
-      {useCanvasDiffGrid ? (
-        <section
-          aria-label={`Changed Entities on Branch ${branch.name}`}
-          data-diff-grid-mode="canvas"
-        >
-          <div className="marrow-section-header">
-            <h3 className="marrow-section-title">
-              Changed Entities on Branch {branch.name} ({entityDiffRows.length}{" "}
-              Mutations)
-            </h3>
-            <span className="marrow-muted-meta">
-              Change {clampedDiffRowIdx + 1} of {entityDiffRows.length}
-            </span>
+      {/* Primary Staged Network Changes Card */}
+      <Card className="overflow-hidden shadow-2xs">
+        <CardHeader className="flex flex-row items-center justify-between gap-3 space-y-0 border-b border-border pb-3">
+          <div>
+            <CardTitle className="text-sm font-semibold">
+              {`Staged Network Changes (${entityDiffRows.length})`}
+            </CardTitle>
+            <CardDescription className="text-xs">
+              Configuration differences relative to Production
+            </CardDescription>
           </div>
-          <CanvasDataGrid
-            ariaLabel={`Changed Entities on Branch ${branch.name} (${entityDiffRows.length} Mutations)`}
-            tokens={resolvedTokenSync}
-            columns={canvasMutationColumns}
+          {entityDiffRows.length > 1 ? (
+            <div className="flex items-center gap-1.5">
+              <span
+                className="text-xs text-muted-foreground"
+                aria-live="polite"
+              >
+                {`${clampedDiffRowIdx + 1} / ${entityDiffRows.length}`}
+              </span>
+              <UiButton
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 px-2 text-xs"
+                disabled={clampedDiffRowIdx <= 0}
+                onClick={() => stepDiffRow(-1)}
+              >
+                Prev
+              </UiButton>
+              <UiButton
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 px-2 text-xs"
+                disabled={clampedDiffRowIdx >= entityDiffRows.length - 1}
+                onClick={() => stepDiffRow(1)}
+              >
+                Next
+              </UiButton>
+            </div>
+          ) : null}
+        </CardHeader>
+
+        {useCanvasDiffGrid ? (
+          <div
+            aria-label={`Changed Entities on Branch ${branch.name}`}
+            data-diff-grid-mode="canvas"
+          >
+            <CanvasDataGrid
+              ariaLabel={`Changed Entities on Branch ${branch.name} (${entityDiffRows.length} Mutations)`}
+              tokens={resolvedTokenSync}
+              columns={canvasMutationColumns}
+              rows={entityDiffRows}
+              selectedRowIndex={clampedDiffRowIdx}
+              getRowKey={(row) =>
+                `${row.op}-${row.plane ?? "intended"}-${row.kind_id}-${row.entity_id}`
+              }
+              onSelectRow={(_row, rowIndex) => {
+                setSelectedDiffRowIdx(rowIndex);
+              }}
+              onActivateRow={(row) => {
+                onExtensionNavigate?.({
+                  route: "entity",
+                  id: row.entity_id,
+                  kindId: row.kind_id,
+                });
+              }}
+            />
+          </div>
+        ) : (
+          <HairlineTable
+            caption={`Staged network changes on ${branch.name}`}
+            columns={mutationColumns}
             rows={entityDiffRows}
-            selectedRowIndex={clampedDiffRowIdx}
             getRowKey={(row) =>
               `${row.op}-${row.plane ?? "intended"}-${row.kind_id}-${row.entity_id}`
             }
-            onSelectRow={(_row, rowIndex) => {
-              setSelectedDiffRowIdx(rowIndex);
-            }}
-            onActivateRow={(row) => {
-              onExtensionNavigate?.({
-                route: "entity",
-                id: row.entity_id,
-                kindId: row.kind_id,
-              });
-            }}
+            emptyMessage={
+              loading
+                ? "Comparing draft against Production…"
+                : "No network changes staged in this draft yet."
+            }
           />
-        </section>
-      ) : (
-        <HairlineTable
-          caption={`Changed Entities on Branch ${branch.name} (${entityDiffRows.length} Mutations)`}
-          columns={mutationColumns}
-          rows={entityDiffRows}
-          getRowKey={(row) =>
-            `${row.op}-${row.plane ?? "intended"}-${row.kind_id}-${row.entity_id}`
-          }
-          emptyMessage={
-            loading
-              ? "Loading Branch diff against main."
-              : `No Entity Mutations exist on ${branch.name} relative to main.`
-          }
-        />
-      )}
+        )}
+      </Card>
 
-      <section
-        aria-label={`External Proposal checks for Branch ${branch.name}`}
-      >
-        <div className="marrow-section-header">
-          <h3 className="marrow-section-title">
-            External Proposal Checks ({checks.length})
-          </h3>
-          {proposal !== null ? (
-            <Button
-              variant="secondary"
-              compact
-              disabled={refreshingChecks}
-              onClick={() => {
-                void handleRefreshChecks();
-              }}
-            >
-              {refreshingChecks ? "Refreshing..." : "Refresh Checks"}
-            </Button>
-          ) : null}
-        </div>
-        <HairlineTable
-          caption={`External Proposal checks for Branch ${branch.name}`}
-          columns={externalCheckColumns}
-          rows={checks}
-          getRowKey={(chk) => chk.check_id}
-          emptyMessage="No external checks exist for this Branch. Submit a Proposal to attach CI or reconciler checks."
-        />
-      </section>
-    </>
+      {/* External Validation Checks — ONLY rendered as a table when checks or an active proposal exist! */}
+      {checks.length > 0 || proposal !== null ? (
+        <Card
+          className="overflow-hidden shadow-2xs"
+          aria-label={`External Proposal checks for Branch ${branch.name}`}
+        >
+          <CardHeader className="flex flex-row items-center justify-between gap-3 space-y-0 border-b border-border pb-3">
+            <CardTitle className="text-sm font-semibold">
+              {`Automated Validation Checks (${checks.length})`}
+            </CardTitle>
+            {proposal !== null ? (
+              <UiButton
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 text-xs"
+                disabled={refreshingChecks}
+                onClick={() => {
+                  void handleRefreshChecks();
+                }}
+              >
+                {refreshingChecks ? "Refreshing…" : "Refresh Checks"}
+              </UiButton>
+            ) : null}
+          </CardHeader>
+          <HairlineTable
+            caption={`Validation checks for ${branch.name}`}
+            columns={externalCheckColumns}
+            rows={checks}
+            getRowKey={(chk) => chk.check_id}
+            emptyMessage="Waiting for external validation pipelines to report results."
+          />
+        </Card>
+      ) : null}
+    </div>
   );
 
   return (
-    <div
-      className="marrow-view-pane"
+    <section
+      className="space-y-6"
       data-selected-diff-row={
         entityDiffRows.length > 0 ? String(clampedDiffRowIdx) : undefined
       }
     >
-      <div className="marrow-view-toolbar">
-        <div className="marrow-view-toolbar-group">
-          <h2 className="marrow-view-title">Branch Diff: {branch.name}</h2>
-          <span className="marrow-view-meta">
-            {branch.snapshot_id} -&gt; main (base seq{" "}
-            {diffReport?.base_snapshot_seq ?? branch.base_snapshot_seq})
-          </span>
-          <StatusDot
-            status={
-              conflicts.length > 0
-                ? "error"
-                : mergeReady
-                  ? "ok"
-                  : "drift"
-            }
-            label={
-              conflicts.length > 0
-                ? `${conflicts.length} conflicts`
-                : mergeReady
-                  ? "In sync · mergeable"
-                  : mergeReport?.status ?? branch.status
-            }
-          />
-          {entityDiffRows.length > 0 ? (
-            <>
-              <span className="marrow-view-meta" aria-live="polite">
-                Change {clampedDiffRowIdx + 1} of {entityDiffRows.length}
-              </span>
-              <Button
-                variant="secondary"
-                compact
-                disabled={clampedDiffRowIdx <= 0}
-                onClick={() => {
-                  stepDiffRow(-1);
-                }}
-              >
-                Prev Change ([c)
-              </Button>
-              <Button
-                variant="secondary"
-                compact
-                disabled={clampedDiffRowIdx >= entityDiffRows.length - 1}
-                onClick={() => {
-                  stepDiffRow(1);
-                }}
-              >
-                Next Change (]c)
-              </Button>
-            </>
-          ) : null}
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="flex size-8 items-center justify-center rounded-lg border border-border bg-card text-foreground shadow-2xs">
+              <IconGitPullRequest
+                stroke={1.6}
+                className="size-4"
+                aria-hidden="true"
+              />
+            </span>
+            <h1 className="text-xl font-semibold tracking-tight text-foreground">
+              {cleanBranchName(branch.name, branch.branch_id)}
+            </h1>
+            <NsotStatusBadge
+              tone={
+                conflicts.length > 0
+                  ? "error"
+                  : mergeReady
+                    ? "ok"
+                    : branchStatusMeta.tone
+              }
+              label={
+                conflicts.length > 0
+                  ? `${conflicts.length} Conflicts`
+                  : mergeReady
+                    ? "Ready to Apply"
+                    : branchStatusMeta.label
+              }
+            />
+          </div>
+          <p className="text-sm text-muted-foreground">
+            Review staged network configuration updates before applying them to
+            Production.
+          </p>
         </div>
 
-        <div className="marrow-view-toolbar-group">
-          <Button
-            variant="secondary"
+        <div className="flex flex-wrap items-center gap-2">
+          <UiButton
+            type="button"
+            variant="outline"
+            size="sm"
             disabled={busyAction !== null || !isBranchOpen}
             onClick={() => {
               void handleRebase();
             }}
           >
-            {busyAction === "rebase" ? "Rebasing..." : "Rebase Branch"}
-          </Button>
-          <Button
-            variant="secondary"
+            {busyAction === "rebase" ? "Syncing…" : "Sync with Production"}
+          </UiButton>
+          <UiButton
+            type="button"
+            variant="outline"
+            size="sm"
             disabled={busyAction !== null || !isBranchOpen}
             onClick={() => {
               void handleSubmitProposal();
             }}
           >
-            {busyAction === "proposal" ? "Submitting..." : "Submit Proposal"}
-          </Button>
+            {busyAction === "proposal" ? "Submitting…" : "Submit for Review"}
+          </UiButton>
+          <UiButton
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={onOpenProvenance}
+          >
+            History
+          </UiButton>
+          <UiButton
+            type="button"
+            variant="destructive"
+            size="sm"
+            disabled={busyAction !== null || !isBranchOpen}
+            onClick={() => {
+              void handleAbortBranch();
+            }}
+          >
+            {busyAction === "abort" ? "Discarding…" : "Discard"}
+          </UiButton>
           {!isAgentPrincipal ? (
-            <Button
-              variant="primary"
+            <UiButton
+              type="button"
+              size="sm"
               disabled={
                 busyAction !== null ||
                 !isBranchOpen ||
@@ -1232,8 +1418,8 @@ export function BranchDiffView({
                 void handleMergeToMain();
               }}
             >
-              {busyAction === "merge" ? "Merging..." : "Merge to main"}
-            </Button>
+              {busyAction === "merge" ? "Applying…" : "Apply to Production"}
+            </UiButton>
           ) : (
             <StatusDot
               status="muted"
@@ -1241,18 +1427,6 @@ export function BranchDiffView({
               mono
             />
           )}
-          <Button variant="secondary" onClick={onOpenProvenance}>
-            Provenance / Revert
-          </Button>
-          <Button
-            variant="danger"
-            disabled={busyAction !== null || !isBranchOpen}
-            onClick={() => {
-              void handleAbortBranch();
-            }}
-          >
-            {busyAction === "abort" ? "Aborting..." : "Abort Branch"}
-          </Button>
         </div>
       </div>
 
@@ -1333,6 +1507,6 @@ export function BranchDiffView({
       ) : (
         hostDiffBody
       )}
-    </div>
+    </section>
   );
 }

@@ -1,0 +1,12 @@
+{
+  "$schema": "https://ui.shadcn.com/schema/registry.json",
+  "name": "marrow",
+  "homepage": "https://marrow.dev",
+  "include": [
+    "registry/marrow/theme/registry.json",
+    "registry/marrow/lib/registry.json",
+    "registry/marrow/icons/registry.json",
+    "registry/marrow/ui/registry.json",
+    "registry/marrow/blocks/registry.json"
+  ]
+}

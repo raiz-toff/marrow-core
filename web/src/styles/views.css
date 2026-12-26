@@ -10,7 +10,9 @@
     background-color: var(--marrow-bg-surface);
     color: var(--marrow-fg-primary);
     border: 1px solid var(--marrow-border-default);
-    box-shadow: none;
+    border-radius: var(--ui-radius-lg);
+    box-shadow: var(--ui-shadow-card);
+    overflow: hidden;
   }
 
   .marrow-view-toolbar {
@@ -20,10 +22,10 @@
     flex-wrap: wrap;
     gap: 12px;
     margin: 0;
-    padding: 8px 12px;
+    padding: 10px 14px;
     background-color: var(--marrow-bg-surface);
     color: var(--marrow-fg-primary);
-    border-bottom: 1px solid var(--marrow-border-default);
+    border-bottom: 1px solid var(--ui-border-subtle);
     box-shadow: none;
   }
 
@@ -47,10 +49,10 @@
     flex-wrap: wrap;
     gap: 8px;
     margin: 0;
-    padding: 8px 12px;
-    background-color: var(--marrow-bg-canvas);
+    padding: 8px 14px;
+    background-color: var(--ui-surface-muted);
     color: var(--marrow-fg-primary);
-    border-bottom: 1px solid var(--marrow-border-default);
+    border-bottom: 1px solid var(--ui-border-subtle);
     box-shadow: none;
   }
 
@@ -91,10 +93,10 @@
     flex-wrap: wrap;
     gap: 8px;
     margin: 0;
-    padding: 8px 12px;
-    background-color: var(--marrow-bg-canvas);
+    padding: 10px 14px;
+    background-color: var(--ui-surface-muted);
     color: var(--marrow-fg-primary);
-    border-bottom: 1px solid var(--marrow-border-default);
+    border-bottom: 1px solid var(--ui-border-subtle);
     box-shadow: none;
   }
 
@@ -123,12 +125,12 @@
   .marrow-kv-table th,
   .marrow-kv-table td {
     min-height: var(--ui-row-height, 32px);
-    padding: var(--ui-cell-pad-y, 4px) var(--ui-cell-pad-x, 12px);
+    padding: var(--ui-cell-pad-y, 6px) var(--ui-cell-pad-x, 12px);
     text-align: left;
     vertical-align: top;
     font-size: 13px;
     line-height: 20px;
-    border-bottom: 1px solid var(--marrow-border-default);
+    border-bottom: 1px solid var(--ui-border-subtle);
   }
 
   .marrow-kv-table th {
@@ -139,6 +141,10 @@
     font-weight: 500;
     color: var(--marrow-fg-muted);
     background-color: var(--marrow-bg-surface);
+    border-right: none;
+  }
+
+  [data-style="blueprint"] .marrow-kv-table th {
     border-right: 1px solid var(--marrow-border-default);
   }
 
@@ -162,11 +168,12 @@
     flex-direction: column;
     gap: 8px;
     margin: 0;
-    padding: 8px 12px;
-    background-color: var(--marrow-bg-surface);
+    padding: 10px 14px;
+    background-color: var(--ui-status-error-tint);
     color: var(--marrow-fg-primary);
     border: 1px solid var(--marrow-border-default);
-    border-left: 4px solid var(--marrow-status-error);
+    border-left: 3px solid var(--marrow-status-error);
+    border-radius: var(--ui-radius-md);
     box-shadow: none;
     font-size: 12px;
     line-height: 16px;

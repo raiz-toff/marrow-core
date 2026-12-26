@@ -789,14 +789,7 @@ describe("Slice 6A Design System, 7-Layer Cascade & Governance Parity", () => {
       CANONICAL_LAYER_ORDER_STATEMENT,
     );
 
-    const styleImports = Array.from(
-      mainTsx.matchAll(/import\s+["'](\.\/styles\/[^"']+\.css)["']/g),
-      (m) => m[1] ?? "",
-    );
-    const layersImportIdx = styleImports.indexOf("./styles/layers.css");
-    const tokensImportIdx = styleImports.indexOf("./styles/tokens.css");
-    expect(layersImportIdx).toBe(0);
-    expect(tokensImportIdx).toBeGreaterThan(layersImportIdx);
+    expect(mainTsx).toContain('import "./tailwind.css"');
 
     const stylesDir = resolveFromTests("../src/styles");
     const cssFiles = listFilesRecursive(fs, stylesDir).filter((f) =>
@@ -909,14 +902,27 @@ describe("Slice 6A Design System, 7-Layer Cascade & Governance Parity", () => {
     const deps = pkg.dependencies ?? {};
     const devDeps = pkg.devDependencies ?? {};
 
-    expect(Object.keys(deps).sort()).toEqual(["react", "react-dom"]);
+    expect(Object.keys(deps).sort()).toEqual([
+      "@base-ui/react",
+      "@tabler/icons-react",
+      "class-variance-authority",
+      "clsx",
+      "cmdk",
+      "react",
+      "react-dom",
+      "tailwind-merge",
+    ]);
     expect(Object.keys(devDeps).sort()).toEqual([
+      "@tailwindcss/vite",
       "@types/react",
       "@types/react-dom",
       "@vitejs/plugin-react",
       "axe-core",
       "jsdom",
+      "shadcn",
       "stylelint",
+      "tailwindcss",
+      "tw-animate-css",
       "typescript",
       "vite",
       "vitest",

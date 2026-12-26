@@ -20,13 +20,20 @@ import {
   type PrincipalSummary,
   type RejectedFieldOwnership,
 } from "../api/types";
-import "../styles/views.css";
+import {
+  cleanBranchName,
+  describeNsotKind,
+  humanizeFieldLabel,
+  resolveEntityHumanLabel,
+} from "../lib/nsotCatalog";
+import { useEntityDirectory } from "../lib/useEntityDirectory";
 import { generateUuidV7, isValidSecretRefUri } from "./schemaHints";
 
 export interface TypedFormDrawerProps {
   open: boolean;
   branch: BranchRecord;
   kind: KindDescriptor | null;
+  allKinds?: ReadonlyArray<KindDescriptor>;
   existingEntity: EntityRecord | null;
   lockedJoinField?: { field: string; entityId: string } | null;
   principal?: PrincipalSummary;
@@ -187,6 +194,7 @@ export function TypedFormDrawer({
   open,
   branch,
   kind,
+  allKinds,
   existingEntity,
   lockedJoinField,
   principal,
@@ -195,6 +203,37 @@ export function TypedFormDrawer({
   onCommitted,
 }: TypedFormDrawerProps): React.JSX.Element | null {
   const idPrefix = React.useId();
+
+  const kindById = React.useMemo(() => {
+    const map = new Map<string, KindDescriptor>();
+    for (const k of allKinds ?? []) {
+      map.set(k.kind_id, k);
+    }
+    if (kind) {
+      map.set(kind.kind_id, kind);
+    }
+    return map;
+  }, [allKinds, kind]);
+
+  const refTargetKinds = React.useMemo(() => {
+    if (!open || !allKinds || !kind) {
+      return [];
+    }
+    const out: string[] = [];
+    for (const f of kind.fields) {
+      if (f.type === "entity_ref" && f.target_kind) {
+        out.push(f.target_kind);
+      }
+    }
+    return out;
+  }, [open, allKinds, kind]);
+
+  const entityDirectory = useEntityDirectory(
+    branch.branch_id,
+    refTargetKinds,
+    kindById,
+    0,
+  );
 
   const [entityId, setEntityId] = React.useState<string>("");
   const [formValues, setFormValues] = React.useState<
@@ -506,13 +545,17 @@ export function TypedFormDrawer({
     }
   };
 
+  const nsotMeta = describeNsotKind(kind);
   const drawerTitle = existingEntity
-    ? `Edit ${kind.kind_id}`
+    ? `Edit ${resolveEntityHumanLabel(existingEntity, kind, null)}`
     : lockedJoinField
-      ? `Attach ${kind.kind_id}`
-      : `Create ${kind.kind_id}`;
+      ? `Attach ${nsotMeta.singular}`
+      : `Add ${nsotMeta.singular}`;
 
-  const drawerSubtitle = `${branch.name} (${branch.snapshot_id}) · ${entityId}`;
+  const drawerSubtitle =
+    branch.branch_id === 0
+      ? "Production · stages change in an isolated draft"
+      : `Draft workspace: ${cleanBranchName(branch.name, branch.branch_id)}`;
 
   return (
     <Drawer
@@ -716,6 +759,11 @@ export function TypedFormDrawer({
             hintText = "Enter range bounds such as [100,200).";
           }
 
+          const refCandidates =
+            field.type === "entity_ref" && field.target_kind
+              ? (entityDirectory.byKind.get(field.target_kind) ?? [])
+              : [];
+
           return (
             <div key={field.name} className="marrow-form-row">
               {ownerLockedBy || existingSecretPreview ? (
@@ -729,6 +777,38 @@ export function TypedFormDrawer({
                       value={existingSecretPreview}
                     />
                   ) : null}
+                </div>
+              ) : null}
+
+              {refCandidates.length > 0 && !isLocked ? (
+                <div className="space-y-1 pb-1">
+                  <label
+                    htmlFor={`${controlId}-picker`}
+                    className="text-xs font-medium text-muted-foreground"
+                  >
+                    {`Choose ${humanizeFieldLabel(field.name, field)}`}
+                  </label>
+                  <select
+                    id={`${controlId}-picker`}
+                    className="marrow-select"
+                    value={String(formValues[field.name] ?? "")}
+                    onChange={(event) => {
+                      const nextVal = event.target.value;
+                      setFormValues((prev) => ({
+                        ...prev,
+                        [field.name]: nextVal,
+                      }));
+                    }}
+                  >
+                    <option value="">
+                      {`Select ${humanizeFieldLabel(field.name, field)}…`}
+                    </option>
+                    {refCandidates.map((cand) => (
+                      <option key={cand.entityId} value={cand.entityId}>
+                        {cand.label}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               ) : null}
 

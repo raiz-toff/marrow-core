@@ -1,0 +1,186 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+@custom-variant dark (&:is(.dark *, [data-theme="dark"] *));
+
+@layer base {
+  :root {
+    color-scheme: light;
+    /* Official shadcn v4 Zinc palette (Light) */
+    --background: #ffffff;
+    --foreground: #09090b;
+    --card: #ffffff;
+    --card-foreground: #09090b;
+    --popover: #ffffff;
+    --popover-foreground: #09090b;
+    --primary: #18181b;
+    --primary-foreground: #fafafa;
+    --secondary: #f4f4f5;
+    --secondary-foreground: #18181b;
+    --muted: #f4f4f5;
+    --muted-foreground: #52525b;
+    --accent: #e6e6ec;
+    --accent-foreground: #18181b;
+    --destructive: #dc2626;
+    --destructive-foreground: #fafafa;
+    --border: #dfdfe5;
+    --input: #dfdfe5;
+    --ring: #1f75cb;
+    --radius: 0.625rem;
+
+    /* Pajamas Application Chrome & Sidebar variables */
+    --sidebar-width: 15rem;
+    --sidebar-width-icon: 3.25rem;
+    --sidebar: #f0f0f4;
+    --sidebar-foreground: #18181b;
+    --sidebar-primary: #18181b;
+    --sidebar-primary-foreground: #fafafa;
+    --sidebar-accent: #e2e2e9;
+    --sidebar-accent-foreground: #18181b;
+    --sidebar-border: #dcdce2;
+    --sidebar-ring: #1f75cb;
+
+    /* Canonical 13 --marrow-* tokens synced to shadcn Zinc */
+    --marrow-bg-canvas: #ffffff;
+    --marrow-bg-surface: #ffffff;
+    --marrow-fg-primary: #09090b;
+    --marrow-fg-muted: #52525b;
+    --marrow-border-default: #e4e4e7;
+    --marrow-accent: #18181b;
+    --marrow-status-ok: #15803d;
+    --marrow-status-drift: #b45309;
+    --marrow-status-error: #dc2626;
+    --marrow-font-sans: "Geist", Inter, ui-sans-serif, system-ui, sans-serif;
+    --marrow-font-mono: "Geist Mono", "JetBrains Mono", ui-monospace, monospace;
+    --marrow-radius-sm: 6px;
+    --marrow-radius-md: 10px;
+  }
+
+  .dark,
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    /* Official shadcn v4 Zinc palette (Dark) */
+    --background: #09090b;
+    --foreground: #fafafa;
+    --card: #121215;
+    --card-foreground: #fafafa;
+    --popover: #18181b;
+    --popover-foreground: #fafafa;
+    --primary: #fafafa;
+    --primary-foreground: #18181b;
+    --secondary: #27272a;
+    --secondary-foreground: #fafafa;
+    --muted: #1f1f23;
+    --muted-foreground: #a1a1aa;
+    --accent: #27272a;
+    --accent-foreground: #fafafa;
+    --destructive: #f87171;
+    --destructive-foreground: #09090b;
+    --border: #27272a;
+    --input: #27272a;
+    --ring: #71717a;
+
+    --sidebar: #111114;
+    --sidebar-foreground: #fafafa;
+    --sidebar-primary: #fafafa;
+    --sidebar-primary-foreground: #18181b;
+    --sidebar-accent: #222226;
+    --sidebar-accent-foreground: #fafafa;
+    --sidebar-border: #242429;
+    --sidebar-ring: #71717a;
+
+    --marrow-bg-canvas: #09090b;
+    --marrow-bg-surface: #18181b;
+    --marrow-fg-primary: #fafafa;
+    --marrow-fg-muted: #a1a1aa;
+    --marrow-border-default: #27272a;
+    --marrow-accent: #fafafa;
+    --marrow-status-ok: #4ade80;
+    --marrow-status-drift: #fbbf24;
+    --marrow-status-error: #f87171;
+  }
+
+  * {
+    border-color: var(--border);
+  }
+
+  html,
+  body {
+    margin: 0;
+    padding: 0;
+    background-color: var(--background);
+    color: var(--foreground);
+    font-family: var(--marrow-font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+}
+
+/* Screen-reader-only helper also recognized by test contrast walkers */
+.marrow-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.marrow-mono {
+  font-family: var(--marrow-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Extension iframe sandbox container */
+.marrow-ext-iframe {
+  display: block;
+  width: 100%;
+  min-height: 360px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background-color: var(--card);
+}
+
+@theme inline {
+  --font-sans: var(--marrow-font-sans);
+  --font-mono: var(--marrow-font-mono);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-status-ok: var(--marrow-status-ok);
+  --color-status-drift: var(--marrow-status-drift);
+  --color-status-error: var(--marrow-status-error);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --radius-2xl: calc(var(--radius) + 8px);
+}

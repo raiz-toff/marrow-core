@@ -6,6 +6,8 @@ import {
   OwnerLock,
   StatusDot,
 } from "@marrow/ui-primitives";
+import { Badge } from "@/components/ui/badge";
+import { Label } from "@/components/ui/label";
 import { cutoverOwnership } from "../api/client";
 import { MarrowApiError } from "../api/errors";
 import {
@@ -16,7 +18,7 @@ import {
   type OwnershipCutoverResponse,
   type PrincipalSummary,
 } from "../api/types";
-import "../styles/views.css";
+import { describeNsotKind, formatShortId } from "../lib/nsotCatalog";
 import { resolveDisplayField } from "./schemaHints";
 
 export interface OwnershipCutoverDrawerProps {
@@ -39,6 +41,8 @@ interface LockedFieldEntry {
 
 const UTF8_ENCODER = new TextEncoder();
 const DEFAULT_EXTERNAL_OWNER = "rcn_netbox";
+const SELECT_CLASS =
+  "flex h-9 w-full rounded-lg border border-input bg-background px-3 py-1 text-sm text-foreground shadow-2xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50";
 
 export function isExternalManagedOwner(
   owner: string | undefined,
@@ -325,14 +329,15 @@ export function OwnershipCutoverDrawer({
     }
   };
 
+  const nsotMeta = describeNsotKind(kind);
   const drawerTitle = targetEntity
-    ? `Cut Over Entity Ownership`
-    : `Cut Over ${kind.kind_id} Ownership`;
+    ? `Cut Over ${nsotMeta.singular} Ownership`
+    : `Cut Over ${nsotMeta.plural} Ownership`;
   const drawerSubtitle = targetEntity
-    ? `${kind.kind_id} · ${targetEntity.entity_id} on main`
+    ? `${entityDisplayTitle ?? formatShortId(targetEntity.entity_id)} · Production`
     : filterEntries.length > 0
-      ? `${kind.kind_id} · ${filterEntries.length} active filter${filterEntries.length === 1 ? "" : "s"} on main`
-      : `${kind.kind_id} · All matching Entities on main`;
+      ? `${nsotMeta.plural} · ${filterEntries.length} active filter${filterEntries.length === 1 ? "" : "s"}`
+      : `All matching ${nsotMeta.plural} on Production`;
 
   const targetSelectId = `${idPrefix}-authority-target`;
   const allFieldsCheckboxId = `${idPrefix}-all-fields`;
@@ -344,40 +349,54 @@ export function OwnershipCutoverDrawer({
       subtitle={drawerSubtitle}
       onClose={onClose}
     >
-      <form className="marrow-form-grid" onSubmit={handleSubmit} noValidate>
-        <div className="marrow-cutover-scope" aria-label="Cutover scope">
-          <div className="marrow-field-header">
-            <span className="marrow-section-title">
+      <form className="space-y-5" onSubmit={handleSubmit} noValidate>
+        <div
+          className="space-y-2 rounded-xl border border-border bg-muted/20 p-3.5"
+          aria-label="Cutover scope"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-sm font-semibold text-foreground">
               {targetEntity
-                ? `Entity: ${entityDisplayTitle ?? targetEntity.entity_id}`
-                : `Schema Kind: ${kind.kind_id}`}
+                ? `${nsotMeta.singular}: ${entityDisplayTitle ?? targetEntity.entity_id}`
+                : `${nsotMeta.plural}`}
             </span>
-            <code className="marrow-code-uri">{kind.kind_id}</code>
+            <code className="marrow-code-uri rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
+              {kind.kind_id}
+            </code>
           </div>
           {targetEntity ? (
-            <div className="marrow-view-toolbar-group">
-              <span className="marrow-muted-meta">Entity ID</span>
-              <code className="marrow-code-uri">{targetEntity.entity_id}</code>
+            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              <span>Object ID</span>
+              <code className="marrow-code-uri font-mono">
+                {formatShortId(targetEntity.entity_id)}
+              </code>
             </div>
           ) : filterEntries.length > 0 ? (
-            <div className="marrow-view-toolbar-group">
-              <span className="marrow-muted-meta">Equality Filters</span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-xs text-muted-foreground">Filters:</span>
               {filterEntries.map(([fieldKey, val]) => (
-                <span key={fieldKey} className="marrow-filter-chip">
+                <Badge
+                  key={fieldKey}
+                  variant="secondary"
+                  className="font-mono text-xs"
+                >
                   {`eq.${fieldKey}=${String(val)}`}
-                </span>
+                </Badge>
               ))}
             </div>
           ) : (
-            <p className="marrow-muted-meta">
-              Applies across all Entities of this Schema Kind on main owned by
-              the source Principal.
+            <p className="text-xs text-muted-foreground">
+              Applies across all objects of this type on Production owned by the
+              source Principal.
             </p>
           )}
         </div>
 
         {submitError ? (
-          <div className="marrow-witness-box" role="alert">
+          <div
+            className="marrow-witness-box rounded-xl border border-destructive/30 bg-destructive/5 p-3.5"
+            role="alert"
+          >
             <StatusDot status="error" label={submitError} mono />
           </div>
         ) : null}
@@ -394,14 +413,12 @@ export function OwnershipCutoverDrawer({
           onChange={(event) => setFromPrincipal(event.target.value)}
         />
 
-        <div className="marrow-form-row">
-          <label htmlFor={targetSelectId} className="marrow-field__label">
-            Authority Target
-          </label>
+        <div className="space-y-2">
+          <Label htmlFor={targetSelectId}>Authority Target</Label>
           <select
             id={targetSelectId}
             aria-label="Authority Target"
-            className="marrow-select"
+            className={SELECT_CLASS}
             value={targetChoice}
             disabled={submitting}
             onChange={(event) => {
@@ -409,34 +426,46 @@ export function OwnershipCutoverDrawer({
               setTargetChoice(val);
             }}
           >
-            <option value="transfer_marrow">
+            <option
+              value="transfer_marrow"
+              className="bg-popover text-popover-foreground"
+            >
               Transfer to Marrow Operators (@marrow)
             </option>
             {hasCurrentOperator ? (
-              <option value="transfer_self">
+              <option
+                value="transfer_self"
+                className="bg-popover text-popover-foreground"
+              >
                 Transfer to Current Operator
               </option>
             ) : null}
-            <option value="release">Release Lock Rows</option>
+            <option
+              value="release"
+              className="bg-popover text-popover-foreground"
+            >
+              Release Lock Rows
+            </option>
           </select>
-          <span className="marrow-muted-meta">
+          <p className="text-xs text-muted-foreground">
             {describeAuthorityTarget(targetChoice)}
-          </span>
+          </p>
         </div>
 
         {selectableFieldNames.length > 0 ? (
-          <div className="marrow-form-row">
-            <div className="marrow-field-header">
-              <span className="marrow-field__label">
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-foreground">
                 {targetEntity ? "Locked Intended Fields" : "Intended Fields"}
               </span>
               <label
                 htmlFor={allFieldsCheckboxId}
-                className="marrow-checkbox-row"
+                className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-muted-foreground"
               >
                 <input
                   id={allFieldsCheckboxId}
                   type="checkbox"
+                  className="size-3.5 rounded border-input accent-primary"
                   checked={selectAllFields}
                   disabled={submitting}
                   onChange={(event) =>
@@ -449,19 +478,23 @@ export function OwnershipCutoverDrawer({
               </label>
             </div>
 
-            <div className="marrow-cutover-fields">
+            <div className="max-h-52 divide-y divide-border overflow-y-auto rounded-xl border border-border">
               {selectableFieldNames.map((fieldName) => {
                 const fieldCheckboxId = `${idPrefix}-field-${fieldName}`;
                 const fieldOwner = ownerByField.get(fieldName);
                 return (
-                  <div key={fieldName} className="marrow-cutover-field-item">
+                  <div
+                    key={fieldName}
+                    className="flex items-center justify-between gap-2 px-3 py-2"
+                  >
                     <label
                       htmlFor={fieldCheckboxId}
-                      className="marrow-checkbox-row"
+                      className="inline-flex cursor-pointer items-center gap-2 text-xs text-foreground"
                     >
                       <input
                         id={fieldCheckboxId}
                         type="checkbox"
+                        className="size-3.5 rounded border-input accent-primary"
                         checked={Boolean(selectedFields[fieldName])}
                         disabled={submitting}
                         onChange={(event) =>
@@ -471,7 +504,7 @@ export function OwnershipCutoverDrawer({
                           )
                         }
                       />
-                      <span className="marrow-mono">{fieldName}</span>
+                      <span className="marrow-mono font-mono">{fieldName}</span>
                     </label>
                     {fieldOwner ? (
                       <OwnerLock principalId={fieldOwner} />
@@ -490,12 +523,12 @@ export function OwnershipCutoverDrawer({
           maxLength={512}
           disabled={submitting}
           placeholder="Record brownfield cutover ticket or reason"
-          hint="Recorded in Provenance on main (<= 512 bytes)."
+          hint="Recorded in Provenance on Production (<= 512 bytes)."
           error={rationaleError}
           onChange={(event) => setRationale(event.target.value)}
         />
 
-        <div className="marrow-form-actions">
+        <div className="flex items-center justify-end gap-2 border-t border-border pt-4">
           <Button variant="secondary" onClick={onClose} disabled={submitting}>
             Cancel
           </Button>

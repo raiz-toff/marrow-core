@@ -1,7 +1,12 @@
 import React from "react";
-import "../styles/primitives.css";
+import { Input as ShadcnInput } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { cn } from "cn";
 
-export type InputProps = Omit<React.InputHTMLAttributes<HTMLInputElement>, "style"> & {
+export type InputProps = Omit<
+  React.InputHTMLAttributes<HTMLInputElement>,
+  "style"
+> & {
   label: string;
   hint?: string;
   error?: string;
@@ -34,39 +39,42 @@ export function Input({
     .filter(Boolean)
     .join(" ");
 
-  const inputClasses = [
-    "marrow-field__input",
-    mono ? "marrow-mono" : "",
-    error ? "marrow-field__input--error" : "",
-    className ?? "",
-  ]
-    .filter(Boolean)
-    .join(" ");
-
   return (
-    <div className="marrow-field">
-      <label
+    <div className="space-y-1.5">
+      <Label
         htmlFor={inputId}
-        className={hideLabel ? "marrow-sr-only" : "marrow-field__label"}
+        className={
+          hideLabel
+            ? "marrow-sr-only sr-only"
+            : "text-xs font-medium text-foreground"
+        }
       >
         {label}
-      </label>
-      <input
+      </Label>
+      <ShadcnInput
         id={inputId}
-        className={inputClasses}
+        className={cn(
+          mono && "marrow-mono font-mono tabular-nums",
+          error && "border-destructive focus-visible:ring-destructive/30",
+          className,
+        )}
         aria-describedby={describedBy || undefined}
         aria-invalid={error ? true : ariaInvalid}
         {...rest}
       />
       {hint ? (
-        <div id={hintId} className="marrow-field__hint">
+        <p id={hintId} className="text-xs text-muted-foreground">
           {hint}
-        </div>
+        </p>
       ) : null}
       {error ? (
-        <div id={errorId} className="marrow-field__error" role="alert">
+        <p
+          id={errorId}
+          className="text-xs font-medium text-destructive"
+          role="alert"
+        >
           {error}
-        </div>
+        </p>
       ) : null}
     </div>
   );

@@ -544,12 +544,15 @@ func parseJWK(k JWK) (crypto.PublicKey, string, error) {
 		if err != nil || len(yb) != 32 {
 			return nil, "", errors.New("invalid EC JWK y coordinate")
 		}
-		x := new(big.Int).SetBytes(xb)
-		y := new(big.Int).SetBytes(yb)
-		if !elliptic.P256().IsOnCurve(x, y) {
+		var uncompressed [65]byte
+		uncompressed[0] = 0x04
+		copy(uncompressed[1:33], xb)
+		copy(uncompressed[33:65], yb)
+		pub, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), uncompressed[:])
+		if err != nil {
 			return nil, "", errors.New("EC JWK point is not on P-256 curve")
 		}
-		return &ecdsa.PublicKey{Curve: elliptic.P256(), X: x, Y: y}, "ES256", nil
+		return pub, "ES256", nil
 	case "OKP":
 		if k.Crv != "Ed25519" || (k.Alg != "" && k.Alg != "EdDSA") {
 			return nil, "", errors.New("only Ed25519 EdDSA OKP JWKs are supported")

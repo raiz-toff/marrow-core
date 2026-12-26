@@ -10,19 +10,34 @@ import {
   StatusDot,
   type HairlineColumn,
 } from "@marrow/ui-primitives";
+import { Card } from "@/components/ui/card";
+import { Label } from "@/components/ui/label";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import { adoptDrift, createBranch } from "../api/client";
 import {
   MarrowApiError,
   extractCycleWitnessPath,
   extractFreeGapsHint,
 } from "../api/errors";
-import { isSecretRefUri, maskSecretUri, maskSecretsInText } from "../api/secretMask";
+import {
+  isSecretRefUri,
+  maskSecretUri,
+  maskSecretsInText,
+} from "../api/secretMask";
 import type {
   ApiErrorPayload,
   BranchRecord,
   DriftRecord,
   RejectedFieldOwnership,
 } from "../api/types";
+import { cleanBranchName } from "../lib/nsotCatalog";
 
 export interface AdoptDriftDrawerProps {
   open: boolean;
@@ -32,6 +47,9 @@ export interface AdoptDriftDrawerProps {
   onClose: () => void;
   onAdopted: (targetBranchId: number) => void;
 }
+
+const SELECT_CLASS =
+  "flex h-9 w-full rounded-lg border border-input bg-background px-3 py-1 text-sm text-foreground shadow-2xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50";
 
 function formatDriftValueText(value: unknown): string {
   if (value === null || value === undefined) {
@@ -54,7 +72,11 @@ function renderDriftPlaneValue(value: unknown): React.ReactNode {
   if (isSecretRefUri(value)) {
     return <SecretPill value={maskSecretUri(value)} />;
   }
-  return <span className="marrow-mono">{formatDriftValueText(value)}</span>;
+  return (
+    <span className="marrow-mono font-mono text-xs">
+      {formatDriftValueText(value)}
+    </span>
+  );
 }
 
 function readWitnessScalar(
@@ -87,7 +109,8 @@ export function AdoptDriftDrawer({
 }: AdoptDriftDrawerProps): React.JSX.Element | null {
   const selectId = useId();
   const openBranches = useMemo(
-    () => branches.filter((item) => item.branch_id > 0 && item.status === "open"),
+    () =>
+      branches.filter((item) => item.branch_id > 0 && item.status === "open"),
     [branches],
   );
 
@@ -120,7 +143,7 @@ export function AdoptDriftDrawer({
     () => [
       {
         key: "target",
-        header: "Entity and Field",
+        header: "Object & Field",
         mono: true,
         render: (row) => `${row.kind_id} · ${row.entity_id} · ${row.field_name}`,
       },
@@ -128,7 +151,7 @@ export function AdoptDriftDrawer({
         key: "intended",
         header: "Current Intended",
         render: (row) => (
-          <span className="marrow-inline-chips">
+          <span className="inline-flex flex-wrap items-center gap-1.5">
             <PlaneChip plane="intended" />
             {renderDriftPlaneValue(row.intended_value)}
           </span>
@@ -138,7 +161,7 @@ export function AdoptDriftDrawer({
         key: "observed",
         header: "Observed to Stage",
         render: (row) => (
-          <span className="marrow-inline-chips">
+          <span className="inline-flex flex-wrap items-center gap-1.5">
             <PlaneChip plane="observed" untrustedText={row.untrusted_observed} />
             {renderDriftPlaneValue(row.observed_value)}
           </span>
@@ -213,23 +236,22 @@ export function AdoptDriftDrawer({
   return (
     <Drawer
       open={open}
-      title="Adopt Observed into Branch"
-      subtitle={`${activeBranch.name} · ${activeBranch.snapshot_id} · ${records.length} Drift records`}
+      title="Adopt Live Telemetry into Change Request"
+      subtitle={`${cleanBranchName(activeBranch.name, activeBranch.branch_id)} · ${records.length} drift ${records.length === 1 ? "item" : "items"}`}
       onClose={onClose}
     >
-      <div className="marrow-drawer-stack">
-        <p className="marrow-status-banner-text">
-          Stage {records.length} observed values onto the Intended Plane. The
-          Observed Plane stays unchanged.
+      <div className="space-y-5">
+        <p className="text-sm text-muted-foreground">
+          Stage {records.length} observed telemetry{" "}
+          {records.length === 1 ? "value" : "values"} onto the desired
+          configuration plane. Live telemetry stays untouched.
         </p>
 
-        <div className="marrow-field">
-          <label htmlFor={selectId} className="marrow-field__label">
-            Target Branch
-          </label>
+        <div className="space-y-2">
+          <Label htmlFor={selectId}>Target Change Request</Label>
           <select
             id={selectId}
-            className="marrow-select"
+            className={SELECT_CLASS}
             value={targetChoice}
             disabled={submitting}
             onChange={(event) => {
@@ -237,12 +259,19 @@ export function AdoptDriftDrawer({
               setErrorState(null);
             }}
           >
-            <option value="new">
-              Create new Branch from {activeBranch.name} ({activeBranch.snapshot_id})
+            <option
+              value="new"
+              className="bg-popover text-popover-foreground"
+            >
+              {`Create new Change Request from ${cleanBranchName(activeBranch.name, activeBranch.branch_id)}`}
             </option>
             {openBranches.map((item) => (
-              <option key={item.branch_id} value={String(item.branch_id)}>
-                {item.name} ({item.snapshot_id})
+              <option
+                key={item.branch_id}
+                value={String(item.branch_id)}
+                className="bg-popover text-popover-foreground"
+              >
+                {cleanBranchName(item.name, item.branch_id)}
               </option>
             ))}
           </select>
@@ -250,40 +279,41 @@ export function AdoptDriftDrawer({
 
         {targetChoice === "new" ? (
           <Input
-            label="New Branch Name"
+            label="Change Request Name"
             value={newBranchName}
             disabled={submitting || createdBranchId !== null}
             mono
             hint={
               activeBranch.branch_id === 0
-                ? "Branch main rejects direct writes. The host shell stages edits on this new Branch."
-                : "The host shell creates a new child Branch from the active snapshot."
+                ? "Production requires a draft Change Request to stage adopted telemetry."
+                : "Creates a new child draft from the active workspace."
             }
             onChange={(event) => setNewBranchName(event.target.value)}
           />
         ) : null}
 
         {errorState !== null ? (
-          <div className="marrow-witness-box" role="alert">
-            <div className="marrow-inline-chips">
-              <StatusDot status="error" label={errorState.code} mono />
-            </div>
-            <p className="marrow-status-banner-text">{errorState.message}</p>
+          <div
+            className="marrow-witness-box space-y-3 rounded-xl border border-destructive/30 bg-destructive/5 p-4"
+            role="alert"
+          >
+            <StatusDot status="error" label={errorState.code} mono />
+            <p className="text-sm text-foreground">{errorState.message}</p>
 
             {errorState.code === "FIELD_OWNER_VIOLATION" ? (
-              <div className="marrow-drawer-stack">
+              <div className="space-y-2">
                 {rejectedEntries.length > 0 ? (
-                  <table className="marrow-kv-table">
-                    <caption className="marrow-sr-only">
+                  <Table>
+                    <caption className="marrow-sr-only sr-only">
                       Rejected field ownership locks
                     </caption>
-                    <thead>
-                      <tr>
-                        <th scope="col">Field</th>
-                        <th scope="col">Authority Lock</th>
-                      </tr>
-                    </thead>
-                    <tbody>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Field</TableHead>
+                        <TableHead>Authority Lock</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
                       {rejectedEntries.map((entry, idx) => {
                         const ownerId =
                           entry.owner ??
@@ -298,18 +328,18 @@ export function AdoptDriftDrawer({
                           .filter(Boolean)
                           .join(" · ");
                         return (
-                          <tr key={`${fieldLabel}-${idx}`}>
-                            <td className="marrow-mono">
+                          <TableRow key={`${fieldLabel}-${idx}`}>
+                            <TableCell className="marrow-mono font-mono text-xs">
                               {fieldLabel || "target field"}
-                            </td>
-                            <td>
+                            </TableCell>
+                            <TableCell>
                               <OwnerLock principalId={ownerId} />
-                            </td>
-                          </tr>
+                            </TableCell>
+                          </TableRow>
                         );
                       })}
-                    </tbody>
-                  </table>
+                    </TableBody>
+                  </Table>
                 ) : errorState.payload?.principal_id ? (
                   <OwnerLock principalId={errorState.payload.principal_id} />
                 ) : null}
@@ -317,34 +347,36 @@ export function AdoptDriftDrawer({
             ) : null}
 
             {collidingEntityId ? (
-              <p className="marrow-view-meta">
+              <p className="text-xs text-muted-foreground">
                 Colliding Entity ID: {collidingEntityId}
               </p>
             ) : null}
 
             {freeGapsHint.length > 0 ? (
-              <p className="marrow-view-meta">
+              <p className="text-xs text-muted-foreground">
                 Available candidate values: {freeGapsHint.join(", ")}
               </p>
             ) : null}
 
             {cyclePath.length > 0 ? (
-              <p className="marrow-view-meta">
+              <p className="text-xs text-muted-foreground">
                 Cycle witness path: {cyclePath.join(" -> ")}
               </p>
             ) : null}
           </div>
         ) : null}
 
-        <HairlineTable
-          caption="Selected Drift records to stage on Intended Plane"
-          columns={previewColumns}
-          rows={records}
-          getRowKey={(row) => row.drift_id}
-          emptyMessage="No open Drift records selected. Select one or more rows in Drift Inbox."
-        />
+        <Card className="overflow-hidden py-0">
+          <HairlineTable
+            caption="Selected Drift records to stage on Intended Plane"
+            columns={previewColumns}
+            rows={records}
+            getRowKey={(row) => row.drift_id}
+            emptyMessage="No open Drift records selected. Select one or more rows in Drift Inbox."
+          />
+        </Card>
 
-        <div className="marrow-auth-actions">
+        <div className="flex items-center justify-end gap-2 border-t border-border pt-4">
           <Button variant="secondary" disabled={submitting} onClick={onClose}>
             Cancel
           </Button>

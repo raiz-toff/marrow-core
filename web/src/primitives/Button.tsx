@@ -1,7 +1,10 @@
 import React from "react";
-import "../styles/primitives.css";
+import { Button as ShadcnButton } from "@/components/ui/button";
 
-export type ButtonProps = Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, "style"> & {
+export type ButtonProps = Omit<
+  React.ButtonHTMLAttributes<HTMLButtonElement>,
+  "style"
+> & {
   variant?: "primary" | "secondary" | "ghost" | "danger";
   compact?: boolean;
 };
@@ -14,18 +17,24 @@ export function Button({
   children,
   ...rest
 }: ButtonProps): React.JSX.Element {
-  const classes = [
-    "marrow-btn",
-    `marrow-btn--${variant}`,
-    compact ? "marrow-btn--compact" : "",
-    className ?? "",
-  ]
-    .filter(Boolean)
-    .join(" ");
+  const mappedVariant =
+    variant === "primary"
+      ? "default"
+      : variant === "danger"
+        ? "destructive"
+        : variant === "ghost"
+          ? "ghost"
+          : "outline";
 
   return (
-    <button type={type} className={classes} {...rest}>
+    <ShadcnButton
+      type={type}
+      variant={mappedVariant}
+      size={compact ? "sm" : "default"}
+      className={className}
+      {...rest}
+    >
       {children}
-    </button>
+    </ShadcnButton>
   );
 }

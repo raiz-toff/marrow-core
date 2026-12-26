@@ -6,6 +6,20 @@ import {
   SecretPill,
   StatusDot,
 } from "@marrow/ui-primitives";
+import { Badge } from "@/components/ui/badge";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableRow,
+} from "@/components/ui/table";
 import { getEntity, listEntities } from "../api/client";
 import type {
   BranchRecord,
@@ -16,7 +30,11 @@ import type {
   PrincipalSummary,
   SidecarAspectDescriptor,
 } from "../api/types";
-import "../styles/views.css";
+import {
+  describeNsotKind,
+  formatShortId,
+  humanizeFieldLabel,
+} from "../lib/nsotCatalog";
 import {
   arePlaneValuesEqual,
   formatWithUnitSuffix,
@@ -49,7 +67,7 @@ function renderPlaneFieldValue(
   rawValue: unknown,
 ): React.ReactNode {
   if (rawValue === undefined || rawValue === null) {
-    return <span className="marrow-mono">—</span>;
+    return <span className="marrow-mono font-mono text-muted-foreground">—</span>;
   }
   if (isSecretRefField(field, rawValue)) {
     return <SecretPill value={String(rawValue)} />;
@@ -69,7 +87,7 @@ function renderPlaneFieldValue(
   }
   const formatted = formatWithUnitSuffix(kind, fieldName, rawValue);
   if (isMonospaceFieldType(field?.type, fieldName)) {
-    return <span className="marrow-mono">{formatted}</span>;
+    return <span className="marrow-mono font-mono text-xs">{formatted}</span>;
   }
   return <span>{formatted}</span>;
 }
@@ -193,167 +211,196 @@ export function SidecarAspectPanel({
     [aspectKind],
   );
 
+  const aspectMeta = React.useMemo(
+    () => describeNsotKind(aspectKind),
+    [aspectKind],
+  );
+
   return (
-    <section
-      className="marrow-aspect-section"
-      aria-label={`Sidecar Aspect ${aspect.kind_id}`}
-    >
-      <div className="marrow-section-header">
-        <div className="marrow-view-toolbar-group">
-          <h3 className="marrow-section-title">{aspect.kind_id}</h3>
-          <span className="marrow-code-uri">
-            {`1:1 ${aspect.join_field} (${aspect.constraint_id})`}
-          </span>
-          {aspectEntity ? (
-            <span className="marrow-code-uri">{aspectEntity.entity_id}</span>
-          ) : null}
-          {aspectOpenDrifts.length > 0 ? (
-            <StatusDot status="drift" label="Drift" />
-          ) : aspectEntity ? (
-            <StatusDot status="ok" label="In sync" />
-          ) : null}
-        </div>
-        <div className="marrow-view-toolbar-group">
-          {aspectEntity ? (
-            <>
+    <Card aria-label={`Sidecar Aspect ${aspect.kind_id}`}>
+      <CardHeader className="border-b border-border pb-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <CardTitle className="text-base">{aspectMeta.singular}</CardTitle>
+              <Badge variant="outline" className="font-mono text-xs">
+                {aspect.kind_id}
+              </Badge>
               {aspectOpenDrifts.length > 0 ? (
+                <StatusDot status="drift" label="Drift" />
+              ) : aspectEntity ? (
+                <StatusDot status="ok" label="In sync" />
+              ) : null}
+            </div>
+            <CardDescription>
+              {`Attached via ${humanizeFieldLabel(aspect.join_field)}`}
+              {aspectEntity
+                ? ` · ID ${formatShortId(aspectEntity.entity_id)}`
+                : ""}
+            </CardDescription>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {aspectEntity ? (
+              <>
+                {aspectOpenDrifts.length > 0 ? (
+                  <Button
+                    variant="secondary"
+                    compact
+                    onClick={() => onAdoptDrift(aspectOpenDrifts)}
+                  >
+                    Adopt Observed
+                  </Button>
+                ) : null}
                 <Button
                   variant="secondary"
                   compact
-                  onClick={() => onAdoptDrift(aspectOpenDrifts)}
+                  onClick={() =>
+                    onEditAspect(aspectKind, aspectEntity, lockedJoin)
+                  }
                 >
-                  Adopt Observed
+                  Edit Aspect
                 </Button>
-              ) : null}
+              </>
+            ) : (
               <Button
                 variant="secondary"
                 compact
-                onClick={() => onEditAspect(aspectKind, aspectEntity, lockedJoin)}
+                onClick={() => onEditAspect(aspectKind, null, lockedJoin)}
               >
-                Edit Aspect
+                Attach Aspect
               </Button>
-            </>
-          ) : (
-            <Button
-              variant="secondary"
-              compact
-              onClick={() => onEditAspect(aspectKind, null, lockedJoin)}
-            >
-              Attach Aspect
-            </Button>
-          )}
-        </div>
-      </div>
-
-      {loading ? (
-        <div className="marrow-empty-state" role="status">
-          <span>{`Loading ${aspect.kind_id} Sidecar Aspect...`}</span>
-        </div>
-      ) : !aspectEntity ? (
-        <div className="marrow-empty-state">
-          <span>
-            {`No ${aspect.kind_id} Sidecar Aspect attaches to ${parentEntity.entity_id}. Attach one on a Branch.`}
-          </span>
-        </div>
-      ) : (
-        <div className="marrow-split-planes">
-          <div className="marrow-plane-col">
-            <div className="marrow-plane-header">
-              <PlaneChip plane="intended" />
-              <span className="marrow-muted-meta marrow-mono">
-                {aspectEntity.snapshot_id}
-              </span>
-            </div>
-            <table className="marrow-kv-table">
-              <caption>{`${aspect.kind_id} Intended fields`}</caption>
-              <tbody>
-                {intendedFields.map((field) => {
-                  const owner =
-                    aspectEntity.managed_fields?.[field.name] ??
-                    field.field_owner;
-                  const intendedVal = aspectEntity.intended?.[field.name];
-                  const observedVal = aspectEntity.observed?.[field.name];
-                  const hasDrift =
-                    openDriftByField.has(field.name) ||
-                    (field.plane === "paired" &&
-                      aspectEntity.intended !== null &&
-                      aspectEntity.observed !== null &&
-                      !arePlaneValuesEqual(intendedVal, observedVal));
-
-                  return (
-                    <tr key={field.name}>
-                      <th scope="row">
-                        <div className="marrow-kv-key-stack">
-                          <span>{field.name}</span>
-                          {owner ? <OwnerLock principalId={owner} /> : null}
-                        </div>
-                      </th>
-                      <td>
-                        <div className="marrow-kv-val-row">
-                          {renderPlaneFieldValue(
-                            aspectKind,
-                            field,
-                            field.name,
-                            intendedVal,
-                          )}
-                          {hasDrift ? (
-                            <StatusDot status="drift" label="Drift" />
-                          ) : null}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-
-          <div className="marrow-plane-col">
-            <div className="marrow-plane-header">
-              <PlaneChip plane="observed" untrustedText />
-              <span className="marrow-muted-meta">
-                {aspectEntity.untrusted_redacted
-                  ? "Redacted untrusted text"
-                  : "Read-only telemetry"}
-              </span>
-            </div>
-            <table className="marrow-kv-table">
-              <caption>{`${aspect.kind_id} Observed fields`}</caption>
-              <tbody>
-                {observedFields.map((field) => {
-                  const intendedVal = aspectEntity.intended?.[field.name];
-                  const observedVal = aspectEntity.observed?.[field.name];
-                  const hasDrift =
-                    openDriftByField.has(field.name) ||
-                    (field.plane === "paired" &&
-                      aspectEntity.intended !== null &&
-                      aspectEntity.observed !== null &&
-                      !arePlaneValuesEqual(intendedVal, observedVal));
-
-                  return (
-                    <tr key={field.name}>
-                      <th scope="row">{field.name}</th>
-                      <td>
-                        <div className="marrow-kv-val-row">
-                          {renderPlaneFieldValue(
-                            aspectKind,
-                            field,
-                            field.name,
-                            observedVal,
-                          )}
-                          {hasDrift ? (
-                            <StatusDot status="drift" label="Drift" />
-                          ) : null}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+            )}
           </div>
         </div>
-      )}
-    </section>
+      </CardHeader>
+
+      <CardContent className="pt-4">
+        {loading ? (
+          <div
+            className="py-6 text-center text-sm text-muted-foreground"
+            role="status"
+          >
+            {`Loading ${aspectMeta.singular}...`}
+          </div>
+        ) : !aspectEntity ? (
+          <div className="rounded-lg border border-dashed border-border bg-muted/20 p-6 text-center text-sm text-muted-foreground">
+            {`No ${aspect.kind_id} module is attached yet. Click "Attach Aspect" to configure one.`}
+          </div>
+        ) : (
+          <div
+            className={
+              observedFields.length > 0
+                ? "grid gap-4 lg:grid-cols-2"
+                : "space-y-4"
+            }
+          >
+            <div className="overflow-hidden rounded-lg border border-border">
+              <div className="flex items-center justify-between gap-2 border-b border-border bg-muted/30 px-4 py-2.5">
+                <PlaneChip plane="intended" />
+                <span className="text-xs text-muted-foreground">
+                  Desired configuration
+                </span>
+              </div>
+              <Table>
+                <caption className="marrow-sr-only sr-only">{`${aspect.kind_id} Intended fields`}</caption>
+                <TableBody>
+                  {intendedFields.map((field) => {
+                    const owner =
+                      aspectEntity.managed_fields?.[field.name] ??
+                      field.field_owner;
+                    const intendedVal = aspectEntity.intended?.[field.name];
+                    const observedVal = aspectEntity.observed?.[field.name];
+                    const hasDrift =
+                      openDriftByField.has(field.name) ||
+                      (field.plane === "paired" &&
+                        aspectEntity.intended !== null &&
+                        aspectEntity.observed !== null &&
+                        !arePlaneValuesEqual(intendedVal, observedVal));
+
+                    return (
+                      <TableRow key={field.name}>
+                        <TableCell className="w-2/5 font-medium text-muted-foreground">
+                          <div className="space-y-1">
+                            <div>
+                              <span>{humanizeFieldLabel(field.name)}</span>
+                              <span className="marrow-sr-only sr-only">{` (${field.name})`}</span>
+                            </div>
+                            {owner ? <OwnerLock principalId={owner} /> : null}
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          <div className="flex flex-wrap items-center gap-2">
+                            {renderPlaneFieldValue(
+                              aspectKind,
+                              field,
+                              field.name,
+                              intendedVal,
+                            )}
+                            {hasDrift ? (
+                              <StatusDot status="drift" label="Drift" />
+                            ) : null}
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            </div>
+
+            {observedFields.length > 0 ? (
+              <div className="overflow-hidden rounded-lg border border-border">
+                <div className="flex items-center justify-between gap-2 border-b border-border bg-muted/30 px-4 py-2.5">
+                  <PlaneChip plane="observed" untrustedText />
+                  <span className="text-xs text-muted-foreground">
+                    {aspectEntity.untrusted_redacted
+                      ? "Redacted untrusted text"
+                      : "Live telemetry"}
+                  </span>
+                </div>
+                <Table>
+                  <caption className="marrow-sr-only sr-only">{`${aspect.kind_id} Observed fields`}</caption>
+                  <TableBody>
+                    {observedFields.map((field) => {
+                      const intendedVal = aspectEntity.intended?.[field.name];
+                      const observedVal = aspectEntity.observed?.[field.name];
+                      const hasDrift =
+                        openDriftByField.has(field.name) ||
+                        (field.plane === "paired" &&
+                          aspectEntity.intended !== null &&
+                          aspectEntity.observed !== null &&
+                          !arePlaneValuesEqual(intendedVal, observedVal));
+
+                      return (
+                        <TableRow key={field.name}>
+                          <TableCell className="w-2/5 font-medium text-muted-foreground">
+                            <span>{humanizeFieldLabel(field.name)}</span>
+                            <span className="marrow-sr-only sr-only">{` (${field.name})`}</span>
+                          </TableCell>
+                          <TableCell>
+                            <div className="flex flex-wrap items-center gap-2">
+                              {renderPlaneFieldValue(
+                                aspectKind,
+                                field,
+                                field.name,
+                                observedVal,
+                              )}
+                              {hasDrift ? (
+                                <StatusDot status="drift" label="Drift" />
+                              ) : null}
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </div>
+            ) : null}
+          </div>
+        )}
+      </CardContent>
+    </Card>
   );
 }

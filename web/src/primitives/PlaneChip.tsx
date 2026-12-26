@@ -1,5 +1,6 @@
 import React from "react";
-import "../styles/primitives.css";
+import { Badge } from "@/components/ui/badge";
+import { cn } from "cn";
 
 export interface PlaneChipProps {
   plane: "intended" | "observed";
@@ -18,8 +19,16 @@ export function PlaneChip({
         : "Observed";
 
   return (
-    <span className={`marrow-plane-chip marrow-plane-chip--${plane}`}>
+    <Badge
+      variant="outline"
+      className={cn(
+        "marrow-plane-chip font-medium",
+        plane === "intended"
+          ? "border-border bg-secondary text-secondary-foreground"
+          : "border-dashed border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400",
+      )}
+    >
       {text}
-    </span>
+    </Badge>
   );
 }

@@ -1,4 +1,5 @@
 import { useEffect, useId, useState, type ChangeEvent } from "react";
+import { IconFolder } from "@tabler/icons-react";
 import { listNamespaces } from "../api/client";
 import { DEFAULT_NAMESPACE_ID, type NamespaceRecord } from "../api/types";
 
@@ -65,13 +66,18 @@ export function NamespaceSwitcher({
   }
 
   return (
-    <div className="marrow-branch-switcher">
-      <label className="marrow-branch-label" htmlFor={selectId}>
+    <div className="inline-flex h-7 items-center gap-1.5 rounded-md border border-border bg-background px-2 text-xs">
+      <IconFolder
+        stroke={1.6}
+        className="size-3.5 shrink-0 text-muted-foreground"
+        aria-hidden="true"
+      />
+      <label className="marrow-sr-only sr-only" htmlFor={selectId}>
         Namespace
       </label>
       <select
         id={selectId}
-        className="marrow-branch-select"
+        className="marrow-namespace-select h-6 cursor-pointer bg-transparent text-xs font-medium text-foreground focus-visible:outline-none"
         aria-label="Active Namespace"
         value={
           namespaces.some((ns) => ns.namespace_id === activeNamespaceId)
@@ -81,7 +87,11 @@ export function NamespaceSwitcher({
         onChange={handleChange}
       >
         {namespaces.map((ns) => (
-          <option key={ns.namespace_id} value={ns.namespace_id}>
+          <option
+            key={ns.namespace_id}
+            value={ns.namespace_id}
+            className="bg-popover text-popover-foreground"
+          >
             {ns.name}
           </option>
         ))}

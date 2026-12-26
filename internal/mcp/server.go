@@ -33,36 +33,36 @@ var readTools = []string{"schema.digest", "schema.describe", "entity.query", "gr
 
 // Config configures the MCP JSON-RPC 2.0 Server.
 type Config struct {
-	Store          kernel.KernelStore
-	Verifier       *auth.Verifier
-	Policy         PolicyEvaluatorSeam
+	Store              kernel.KernelStore
+	Verifier           *auth.Verifier
+	Policy             PolicyEvaluatorSeam
 	SecretFields       map[string][]string
 	FieldSensitivities map[string]map[string]string
 	FieldRules         map[string]map[string]ownership.FieldRule
-	CursorKeys     []kernel.CursorKey
-	MaxBodyBytes   int64
-	DefaultToken   string
-	ReadActiveView func(callerPrincipalID string) (map[string]any, bool)
-	Logger         *slog.Logger
-	Now            func() time.Time
+	CursorKeys         []kernel.CursorKey
+	MaxBodyBytes       int64
+	DefaultToken       string
+	ReadActiveView     func(callerPrincipalID string) (map[string]any, bool)
+	Logger             *slog.Logger
+	Now                func() time.Time
 }
 
 // Server serves Marrow's fixed 13-method MCP JSON-RPC 2.0 safety surface over stdio and HTTP.
 type Server struct {
-	store          kernel.KernelStore
-	verifier       *auth.Verifier
-	policy         PolicyEvaluatorSeam
+	store              kernel.KernelStore
+	verifier           *auth.Verifier
+	policy             PolicyEvaluatorSeam
 	secretFields       map[string][]string
 	fieldSensitivities map[string]map[string]string
 	fieldRules         map[string]map[string]ownership.FieldRule
-	cursorKeys     []kernel.CursorKey
-	maxBodyBytes   int64
-	defaultToken   string
-	readActiveView func(string) (map[string]any, bool)
-	rateLimiter    auth.MutationRateLimiter
-	logger         *slog.Logger
-	now            func() time.Time
-	tools          map[string]toolHandler
+	cursorKeys         []kernel.CursorKey
+	maxBodyBytes       int64
+	defaultToken       string
+	readActiveView     func(string) (map[string]any, bool)
+	rateLimiter        auth.MutationRateLimiter
+	logger             *slog.Logger
+	now                func() time.Time
+	tools              map[string]toolHandler
 }
 
 type (

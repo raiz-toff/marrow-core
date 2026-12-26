@@ -1,5 +1,5 @@
 import React from "react";
-import "../styles/primitives.css";
+import { IconX } from "@tabler/icons-react";
 import { Button } from "./Button";
 
 export interface DrawerProps {
@@ -52,7 +52,7 @@ export function Drawer({
   return (
     <dialog
       ref={dialogRef}
-      className="marrow-drawer-dialog"
+      className="marrow-drawer-dialog fixed inset-0 z-50 m-0 h-dvh max-h-dvh w-dvw max-w-none bg-transparent p-0 text-foreground backdrop:bg-black/50"
       aria-labelledby={titleId}
       aria-describedby={subtitle ? subtitleId : undefined}
       tabIndex={-1}
@@ -73,16 +73,22 @@ export function Drawer({
       }}
     >
       <div
-        className="marrow-drawer"
+        className="ml-auto flex h-full w-full max-w-xl flex-col border-l border-border bg-background text-foreground shadow-2xl"
         onClick={(event) => event.stopPropagation()}
       >
-        <header className="marrow-drawer__header">
-          <div className="marrow-drawer__titles">
-            <h2 id={titleId} className="marrow-drawer__title">
+        <header className="flex shrink-0 items-start justify-between gap-4 border-b border-border px-6 py-4">
+          <div className="min-w-0 space-y-1">
+            <h2
+              id={titleId}
+              className="text-base font-semibold tracking-tight text-foreground"
+            >
               {title}
             </h2>
             {subtitle ? (
-              <p id={subtitleId} className="marrow-drawer__subtitle marrow-mono">
+              <p
+                id={subtitleId}
+                className="text-xs text-muted-foreground"
+              >
                 {subtitle}
               </p>
             ) : null}
@@ -93,10 +99,13 @@ export function Drawer({
             onClick={onClose}
             aria-label="Close drawer"
           >
-            Close
+            <IconX stroke={1.6} className="size-4" aria-hidden="true" />
+            <span>Close</span>
           </Button>
         </header>
-        <div className="marrow-drawer__body">{children}</div>
+        <div className="marrow-drawer__body flex-1 space-y-5 overflow-y-auto p-6">
+          {children}
+        </div>
       </div>
     </dialog>
   );

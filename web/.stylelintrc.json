@@ -33,7 +33,6 @@
       "rules": {
         "color-no-hex": null,
         "function-disallowed-list": [
-          "rgb",
           "rgba",
           "hsl",
           "hsla",

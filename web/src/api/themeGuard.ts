@@ -205,6 +205,7 @@ export function applyThemeOverride(
 
   if (result.colorScheme !== null) {
     root.dataset.theme = result.colorScheme;
+    root.classList.toggle("dark", result.colorScheme === "dark");
   }
 
   if (result.density !== null) {
@@ -232,4 +233,5 @@ export function resetThemeOverride(targetRoot?: HTMLElement): void {
 
   delete root.dataset.theme;
   delete root.dataset.density;
+  root.classList.remove("dark");
 }

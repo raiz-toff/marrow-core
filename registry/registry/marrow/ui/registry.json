@@ -1,0 +1,194 @@
+{
+  "$schema": "https://ui.shadcn.com/schema/registry.json",
+  "items": [
+    {
+      "name": "badge",
+      "type": "registry:ui",
+      "title": "Badge",
+      "description": "Displays a badge or status chip styled with the official shadcn base-nova theme.",
+      "dependencies": ["cn", "class-variance-authority"],
+      "files": [{ "path": "badge.tsx", "type": "registry:ui" }]
+    },
+    {
+      "name": "button",
+      "type": "registry:ui",
+      "title": "Button",
+      "description": "Displays a button built on Base UI with official shadcn base-nova variants.",
+      "dependencies": ["@base-ui/react", "class-variance-authority", "cn"],
+      "files": [{ "path": "button.tsx", "type": "registry:ui" }]
+    },
+    {
+      "name": "card",
+      "type": "registry:ui",
+      "title": "Card",
+      "description": "Displays a card container with header, title, description, content, and footer slots.",
+      "dependencies": ["cn"],
+      "files": [{ "path": "card.tsx", "type": "registry:ui" }]
+    },
+    {
+      "name": "checkbox",
+      "type": "registry:ui",
+      "title": "Checkbox",
+      "description": "A control that lets the user toggle between checked and unchecked states.",
+      "dependencies": ["@base-ui/react", "@tabler/icons-react", "cn"],
+      "files": [{ "path": "checkbox.tsx", "type": "registry:ui" }]
+    },
+    {
+      "name": "collapsible",
+      "type": "registry:ui",
+      "title": "Collapsible",
+      "description": "An interactive component that expands and collapses a panel.",
+      "dependencies": ["@base-ui/react"],
+      "files": [{ "path": "collapsible.tsx", "type": "registry:ui" }]
+    },
+    {
+      "name": "combobox",
+      "type": "registry:ui",
+      "title": "Combobox",
+      "description": "Searchable autocomplete input and suggestion list built on Base UI.",
+      "dependencies": ["@base-ui/react", "@tabler/icons-react", "cn"],
+      "registryDependencies": ["button", "input-group"],
+      "files": [{ "path": "combobox.tsx", "type": "registry:ui" }]
+    },
+    {
+      "name": "command",
+      "type": "registry:ui",
+      "title": "Command",
+      "description": "Fast, composable command menu built with cmdk and Dialog.",
+      "dependencies": ["cmdk", "@tabler/icons-react", "cn"],
+      "registryDependencies": ["dialog", "input-group"],
+      "files": [{ "path": "command.tsx", "type": "registry:ui" }]
+    },
+    {
+      "name": "dialog",
+      "type": "registry:ui",
+      "title": "Dialog",
+      "description": "A modal window layered over the main content.",
+      "dependencies": ["@base-ui/react", "@tabler/icons-react", "cn"],
+      "registryDependencies": ["button"],
+      "files": [{ "path": "dialog.tsx", "type": "registry:ui" }]
+    },
+    {
+      "name": "dropdown-menu",
+      "type": "registry:ui",
+      "title": "Dropdown Menu",
+      "description": "Displays a menu of actions triggered by a button.",
+      "dependencies": ["@base-ui/react", "@tabler/icons-react", "cn"],
+      "files": [{ "path": "dropdown-menu.tsx", "type": "registry:ui" }]
+    },
+    {
+      "name": "input",
+      "type": "registry:ui",
+      "title": "Input",
+      "description": "Displays a styled form text input control.",
+      "dependencies": ["@base-ui/react", "cn"],
+      "files": [{ "path": "input.tsx", "type": "registry:ui" }]
+    },
+    {
+      "name": "input-group",
+      "type": "registry:ui",
+      "title": "Input Group",
+      "description": "Groups an input with leading or trailing addons and action buttons.",
+      "dependencies": ["class-variance-authority", "cn"],
+      "registryDependencies": ["button", "input", "textarea"],
+      "files": [{ "path": "input-group.tsx", "type": "registry:ui" }]
+    },
+    {
+      "name": "kbd",
+      "type": "registry:ui",
+      "title": "Kbd",
+      "description": "Displays a keyboard shortcut keycap.",
+      "dependencies": ["cn"],
+      "files": [{ "path": "kbd.tsx", "type": "registry:ui" }]
+    },
+    {
+      "name": "label",
+      "type": "registry:ui",
+      "title": "Label",
+      "description": "Renders an accessible form control label.",
+      "dependencies": ["cn"],
+      "files": [{ "path": "label.tsx", "type": "registry:ui" }]
+    },
+    {
+      "name": "popover",
+      "type": "registry:ui",
+      "title": "Popover",
+      "description": "Displays contextual content in a floating panel triggered by a button.",
+      "dependencies": ["@base-ui/react", "cn"],
+      "files": [{ "path": "popover.tsx", "type": "registry:ui" }]
+    },
+    {
+      "name": "scroll-area",
+      "type": "registry:ui",
+      "title": "Scroll Area",
+      "description": "Enhances native scrolling with clean styled scrollbars.",
+      "dependencies": ["@base-ui/react", "cn"],
+      "files": [{ "path": "scroll-area.tsx", "type": "registry:ui" }]
+    },
+    {
+      "name": "select",
+      "type": "registry:ui",
+      "title": "Select",
+      "description": "Displays a list of options for the user to pick from.",
+      "dependencies": ["@base-ui/react", "@tabler/icons-react", "cn"],
+      "files": [{ "path": "select.tsx", "type": "registry:ui" }]
+    },
+    {
+      "name": "separator",
+      "type": "registry:ui",
+      "title": "Separator",
+      "description": "Visually separates content horizontally or vertically.",
+      "dependencies": ["@base-ui/react", "cn"],
+      "files": [{ "path": "separator.tsx", "type": "registry:ui" }]
+    },
+    {
+      "name": "sheet",
+      "type": "registry:ui",
+      "title": "Sheet",
+      "description": "Slide-over panel extending Dialog for side drawers and detail inspectors.",
+      "dependencies": ["@base-ui/react", "@tabler/icons-react", "cn"],
+      "registryDependencies": ["button"],
+      "files": [{ "path": "sheet.tsx", "type": "registry:ui" }]
+    },
+    {
+      "name": "switch",
+      "type": "registry:ui",
+      "title": "Switch",
+      "description": "A pill toggle allowing the user to switch between on and off states.",
+      "dependencies": ["@base-ui/react", "cn"],
+      "files": [{ "path": "switch.tsx", "type": "registry:ui" }]
+    },
+    {
+      "name": "table",
+      "type": "registry:ui",
+      "title": "Table",
+      "description": "A clean horizontal-divider data table.",
+      "dependencies": ["cn"],
+      "files": [{ "path": "table.tsx", "type": "registry:ui" }]
+    },
+    {
+      "name": "tabs",
+      "type": "registry:ui",
+      "title": "Tabs",
+      "description": "Layered sections of content displayed one panel at a time.",
+      "dependencies": ["@base-ui/react", "class-variance-authority", "cn"],
+      "files": [{ "path": "tabs.tsx", "type": "registry:ui" }]
+    },
+    {
+      "name": "textarea",
+      "type": "registry:ui",
+      "title": "Textarea",
+      "description": "Displays a styled multi-line text input.",
+      "dependencies": ["cn"],
+      "files": [{ "path": "textarea.tsx", "type": "registry:ui" }]
+    },
+    {
+      "name": "tooltip",
+      "type": "registry:ui",
+      "title": "Tooltip",
+      "description": "Displays short contextual information on hover or focus.",
+      "dependencies": ["@base-ui/react", "cn"],
+      "files": [{ "path": "tooltip.tsx", "type": "registry:ui" }]
+    }
+  ]
+}

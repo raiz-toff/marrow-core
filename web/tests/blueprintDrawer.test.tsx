@@ -503,7 +503,7 @@ describe("ListView Create from Blueprint button and eq.template_origin_ref filte
     const rackButtons = Array.from(host.querySelectorAll("button")).map(
       (b) => b.textContent,
     );
-    expect(rackButtons).toContain("Create Entity");
+    expect(rackButtons).toContain("Add Rack");
     expect(rackButtons).not.toContain("Create from Blueprint");
 
     // Matching kind (Device) MUST render "Create from Blueprint" and eq.template_origin_ref filter option.

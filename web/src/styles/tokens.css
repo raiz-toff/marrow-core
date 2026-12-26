@@ -3,13 +3,13 @@
 @property --marrow-radius-sm {
   syntax: "<length>";
   inherits: true;
-  initial-value: 3px;
+  initial-value: 6px;
 }
 
 @property --marrow-radius-md {
   syntax: "<length>";
   inherits: true;
-  initial-value: 6px;
+  initial-value: 10px;
 }
 
 @property --ui-nav-w {
@@ -68,27 +68,99 @@
     background-color: var(--marrow-bg-canvas);
     color: var(--marrow-fg-primary);
     font-family: var(--marrow-font-sans);
-    font-size: 13px;
+    font-size: 14px;
     line-height: 20px;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  button,
+  input,
+  select,
+  textarea,
+  dialog {
+    color: inherit;
+    background-color: transparent;
+    font: inherit;
   }
 }
 
 @layer tokens {
   :root {
     color-scheme: light dark;
-    --marrow-bg-canvas: light-dark(#f4f4f5, #09090b);
+    --marrow-bg-canvas: light-dark(#ffffff, #09090b);
     --marrow-bg-surface: light-dark(#ffffff, #18181b);
-    --marrow-fg-primary: light-dark(#09090b, #f4f4f5);
-    --marrow-fg-muted: light-dark(#52525b, #a1a1aa);
-    --marrow-border-default: light-dark(#d4d4d8, #27272a);
-    --marrow-accent: light-dark(#1d4ed8, #60a5fa);
+    --marrow-fg-primary: light-dark(#09090b, #fafafa);
+    --marrow-fg-muted: light-dark(#71717a, #a1a1aa);
+    --marrow-border-default: light-dark(#e4e4e7, #27272a);
+    --marrow-accent: light-dark(#18181b, #fafafa);
     --marrow-status-ok: light-dark(#15803d, #4ade80);
     --marrow-status-drift: light-dark(#b45309, #fbbf24);
-    --marrow-status-error: light-dark(#b91c1c, #f87171);
-    --marrow-font-sans: Inter, ui-sans-serif, system-ui;
-    --marrow-font-mono: JetBrains Mono, ui-monospace, monospace;
-    --marrow-radius-sm: 3px;
-    --marrow-radius-md: 6px;
+    --marrow-status-error: light-dark(#dc2626, #f87171);
+    --marrow-font-sans: Geist, Inter, ui-sans-serif, system-ui;
+    --marrow-font-mono: Geist Mono, JetBrains Mono, ui-monospace, monospace;
+    --marrow-radius-sm: 6px;
+    --marrow-radius-md: 10px;
+
+    /* Derived concentric radius tokens (outer = inner + padding) */
+    --ui-radius-xs: max(2px, calc(var(--marrow-radius-sm) - 2px));
+    --ui-radius-sm: var(--marrow-radius-sm);
+    --ui-radius-md: max(3px, calc(var(--marrow-radius-md) - 2px));
+    --ui-radius-lg: var(--marrow-radius-md);
+    --ui-radius-xl: calc(var(--marrow-radius-md) + 2px);
+
+    /* Themeable elevation and scrim (light-dark wraps color tokens only) */
+    --ui-shadow-color-sm: light-dark(rgb(9 9 11 / 0.05), rgb(0 0 0 / 0.4));
+    --ui-shadow-color-md: light-dark(rgb(9 9 11 / 0.1), rgb(0 0 0 / 0.6));
+    --ui-shadow-control: 0 1px 2px var(--ui-shadow-color-sm);
+    --ui-shadow-card: 0 1px 2px var(--ui-shadow-color-sm);
+    --ui-shadow-float:
+      0 10px 28px -4px var(--ui-shadow-color-md),
+      0 2px 6px var(--ui-shadow-color-sm);
+    --ui-scrim: light-dark(rgb(9 9 11 / 0.18), rgb(0 0 0 / 0.55));
+    --ui-focus-ring: 0 0 0 3px
+      color-mix(in srgb, var(--marrow-accent) 18%, transparent);
+
+    /* Tonal surface and status washes derived strictly from --marrow-* */
+    --ui-surface-muted: color-mix(
+      in srgb,
+      var(--marrow-fg-primary) 3%,
+      var(--marrow-bg-surface)
+    );
+    --ui-surface-hover: color-mix(
+      in srgb,
+      var(--marrow-fg-primary) 5%,
+      var(--marrow-bg-surface)
+    );
+    --ui-border-subtle: color-mix(
+      in srgb,
+      var(--marrow-border-default) 70%,
+      transparent
+    );
+    --ui-accent-tint: color-mix(
+      in srgb,
+      var(--marrow-accent) 8%,
+      var(--marrow-bg-surface)
+    );
+    --ui-status-ok-tint: color-mix(
+      in srgb,
+      var(--marrow-status-ok) 9%,
+      var(--marrow-bg-surface)
+    );
+    --ui-status-drift-tint: color-mix(
+      in srgb,
+      var(--marrow-status-drift) 10%,
+      var(--marrow-bg-surface)
+    );
+    --ui-status-error-tint: color-mix(
+      in srgb,
+      var(--marrow-status-error) 9%,
+      var(--marrow-bg-surface)
+    );
+
+    --ui-ease-out: cubic-bezier(0.2, 0, 0, 1);
+    --ui-dur-fast: 140ms;
   }
 
   :root[data-theme="light"] {
@@ -103,16 +175,30 @@
   :root[data-density="default"],
   [data-density="default"] {
     --ui-row-height: 32px;
-    --ui-cell-pad-y: 4px;
+    --ui-control-h: 34px;
+    --ui-control-px: 12px;
+    --ui-cell-pad-y: 6px;
     --ui-cell-pad-x: 12px;
-    --ui-transition-fast: 120ms linear;
+    --ui-transition-fast: 140ms cubic-bezier(0.2, 0, 0, 1);
   }
 
   :root[data-density="compact"],
   [data-density="compact"] {
     --ui-row-height: 26px;
+    --ui-control-h: 28px;
+    --ui-control-px: 10px;
     --ui-cell-pad-y: 2px;
     --ui-cell-pad-x: 8px;
+  }
+
+  :root[data-style="blueprint"] {
+    --marrow-radius-sm: 2px;
+    --marrow-radius-md: 4px;
+    --ui-shadow-control: none;
+    --ui-shadow-card: none;
+    --ui-shadow-float: none;
+    --ui-scrim: transparent;
+    --ui-border-subtle: var(--marrow-border-default);
   }
 
   .marrow-mono {
@@ -122,6 +208,7 @@
 
   @media (prefers-reduced-motion: reduce) {
     :root {
+      --ui-dur-fast: 0ms;
       --ui-transition-fast: 0ms linear;
     }
 

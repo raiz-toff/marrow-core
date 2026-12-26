@@ -90,15 +90,15 @@ func RunMCPCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	logger := slog.New(slog.NewJSONHandler(stderr, nil))
 	srv, err := NewServer(Config{
-		Store:        store,
-		Verifier:     verifier,
-		Policy:       policy,
+		Store:              store,
+		Verifier:           verifier,
+		Policy:             policy,
 		SecretFields:       secretFields,
 		FieldSensitivities: fieldSens,
 		FieldRules:         fieldRules,
-		CursorKeys:   cursorKeys,
-		DefaultToken: defTok,
-		Logger:       logger,
+		CursorKeys:         cursorKeys,
+		DefaultToken:       defTok,
+		Logger:             logger,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "marrow mcp: init server: %v\n", err)

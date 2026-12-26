@@ -1,5 +1,16 @@
-import { useEffect, useState, type FormEvent } from "react";
-import { Button, Input, Surface } from "@marrow/ui-primitives";
+import { useEffect, useId, useState, type FormEvent } from "react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Separator } from "@/components/ui/separator";
 import {
   beginPasskeyAuth,
   finishPasskeyAuth,
@@ -101,6 +112,7 @@ export function AuthGate({
   onAuthenticated,
   onStartOidcLogin,
 }: AuthGateProps) {
+  const idPrefix = useId();
   const [methods, setMethods] = useState<AuthMethodsResponse | null>(null);
   const [methodsLoaded, setMethodsLoaded] = useState<boolean>(false);
   const [pendingAction, setPendingAction] = useState<boolean>(false);
@@ -331,49 +343,57 @@ export function AuthGate({
         : null;
 
   return (
-    <div className="marrow-auth-backdrop">
-      <Surface
-        as="section"
-        border="all"
-        padded={false}
-        className="marrow-auth-card"
+    <div className="flex min-h-screen items-center justify-center bg-muted/30 p-6">
+      <Card
+        className="w-full max-w-md shadow-sm"
         aria-label="Session Authentication"
       >
-        <div className="marrow-auth-header">
-          <h1 className="marrow-auth-title">Marrow Core Host Shell</h1>
-          {methods !== null && (
-            <span className="marrow-brand-tag">
-              {methods.policy_profile}
-            </span>
+        <CardHeader className="space-y-2">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <span
+                className="flex size-7 items-center justify-center rounded-md bg-primary text-xs font-bold text-primary-foreground"
+                aria-hidden="true"
+              >
+                M
+              </span>
+              <CardTitle className="text-lg font-semibold">
+                Marrow NSoT
+              </CardTitle>
+            </div>
+            {methods !== null && (
+              <Badge variant="outline" className="font-mono text-xs">
+                {methods.policy_profile}
+              </Badge>
+            )}
+          </div>
+          <CardDescription>
+            {localMode
+              ? "Sign in to access network inventory, IPAM, and change control."
+              : "Authenticate with a PASETO v4.public Bearer token."}
+          </CardDescription>
+        </CardHeader>
+
+        <CardContent className="space-y-4">
+          {activeBanner !== null && (
+            <StatusBanner
+              tone="error"
+              code={activeBanner.code}
+              message={activeBanner.message}
+            />
           )}
-        </div>
-        <p className="marrow-auth-copy">
-          {localMode
-            ? "Sign in with an enabled adapter to start an HttpOnly session."
-            : "Enter a PASETO v4.public Bearer token to start an in-memory session."}
-        </p>
 
-        {activeBanner !== null && (
-          <StatusBanner
-            tone="error"
-            code={activeBanner.code}
-            message={activeBanner.message}
-          />
-        )}
-
-        {!methodsLoaded && (
-          <p className="marrow-auth-copy">Checking authentication methods...</p>
-        )}
-
-        {oidcEnabled && (
-          <div className="marrow-auth-section">
-            <p className="marrow-auth-copy">
-              Use your organization identity provider to start a session.
+          {!methodsLoaded && (
+            <p className="text-sm text-muted-foreground">
+              Checking authentication methods...
             </p>
-            <div className="marrow-auth-actions">
+          )}
+
+          {oidcEnabled && (
+            <div className="space-y-3">
               <Button
                 type="button"
-                variant="primary"
+                className="w-full"
                 disabled={pendingAction}
                 onClick={() => {
                   if (onStartOidcLogin) {
@@ -386,30 +406,73 @@ export function AuthGate({
                 Sign in with SSO (OIDC)
               </Button>
             </div>
-          </div>
-        )}
+          )}
 
-        {passkeyEnabled && (
-          <div className="marrow-auth-section">
-            <Input
-              type="text"
-              label="Principal ID (Optional)"
-              hint="Leave empty for discoverable passkeys."
-              mono
-              autoComplete="username webauthn"
-              value={passkeyPrincipal}
-              onChange={(event) => setPasskeyPrincipal(event.target.value)}
-            />
-            {!webAuthnReady && (
-              <p className="marrow-auth-notice">
-                Passkeys require HTTPS or localhost with browser WebAuthn
-                support.
-              </p>
-            )}
-            <div className="marrow-auth-actions">
+          {userpassEnabled && (
+            <form
+              className="space-y-3"
+              onSubmit={(event) => {
+                void handleUserPassSubmit(event);
+              }}
+            >
+              <div className="space-y-1.5">
+                <Label htmlFor={`${idPrefix}-user`}>Username</Label>
+                <Input
+                  id={`${idPrefix}-user`}
+                  type="text"
+                  autoComplete="username"
+                  placeholder="usr_admin"
+                  value={username}
+                  onChange={(event) => setUsername(event.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor={`${idPrefix}-pass`}>Password</Label>
+                <Input
+                  id={`${idPrefix}-pass`}
+                  type="password"
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                />
+              </div>
+              <Button
+                type="submit"
+                className="w-full"
+                disabled={pendingAction}
+              >
+                Sign in with Password
+              </Button>
+            </form>
+          )}
+
+          {passkeyEnabled && (
+            <div className="space-y-3 pt-1">
+              <Separator />
+              <div className="space-y-1.5">
+                <Label htmlFor={`${idPrefix}-pk`}>
+                  Principal ID (Optional)
+                </Label>
+                <Input
+                  id={`${idPrefix}-pk`}
+                  type="text"
+                  className="font-mono"
+                  autoComplete="username webauthn"
+                  placeholder="Discoverable passkey"
+                  value={passkeyPrincipal}
+                  onChange={(event) => setPasskeyPrincipal(event.target.value)}
+                />
+              </div>
+              {!webAuthnReady && (
+                <p className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
+                  Passkeys require HTTPS or localhost with browser WebAuthn
+                  support.
+                </p>
+              )}
               <Button
                 type="button"
-                variant="primary"
+                variant={userpassEnabled ? "outline" : "default"}
+                className="w-full"
                 disabled={pendingAction || !webAuthnReady}
                 onClick={() => {
                   void handlePasskeySignIn();
@@ -418,129 +481,121 @@ export function AuthGate({
                 Sign in with Passkey
               </Button>
             </div>
-          </div>
-        )}
+          )}
 
-        {userpassEnabled && (
-          <form
-            className="marrow-auth-form marrow-auth-section"
-            onSubmit={(event) => {
-              void handleUserPassSubmit(event);
-            }}
-          >
-            <Input
-              type="text"
-              label="Username"
-              autoComplete="username"
-              value={username}
-              onChange={(event) => setUsername(event.target.value)}
-            />
-            <Input
-              type="password"
-              label="Password"
-              autoComplete="current-password"
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-            />
-            <div className="marrow-auth-actions">
-              <Button
-                type="submit"
-                variant={passkeyEnabled ? "secondary" : "primary"}
-                disabled={pendingAction}
-              >
-                Sign in with Password
-              </Button>
-            </div>
-          </form>
-        )}
-
-        {cliLoginEnabled && (
-          <form
-            className="marrow-auth-form marrow-auth-section"
-            onSubmit={(event) => {
-              void handleTicketSubmit(event);
-            }}
-          >
-            <Input
-              type="password"
-              label="CLI Login Ticket"
-              hint="Run marrow auth login to mint a single-use ticket."
-              mono
-              autoComplete="off"
-              spellCheck={false}
-              value={ticketDraft}
-              onChange={(event) => setTicketDraft(event.target.value)}
-            />
-            <div className="marrow-auth-actions">
-              <Button type="submit" variant="secondary" disabled={pendingAction}>
-                Exchange Ticket
-              </Button>
-            </div>
-          </form>
-        )}
-
-        {showFallbackBearer ? (
-          <form className="marrow-auth-form" onSubmit={handleBearerSubmit}>
-            <Input
-              type="password"
-              label="PASETO Bearer Token"
-              hint="Supply v4.public.<token> for the target Capability."
-              error={tokenError}
-              mono
-              autoComplete="off"
-              spellCheck={false}
-              value={tokenDraft}
-              onChange={(event) => {
-                setTokenDraft(event.target.value);
-                if (tokenError !== undefined) {
-                  setTokenError(undefined);
-                }
-              }}
-            />
-            <div className="marrow-auth-actions">
-              <Button type="submit" variant="primary" disabled={pendingAction}>
-                Authenticate Session
-              </Button>
-            </div>
-          </form>
-        ) : (
-          <details className="marrow-auth-disclosure">
-            <summary className="marrow-auth-disclosure-summary">
-              Bearer Token Fallback
-            </summary>
-            <form
-              className="marrow-auth-form marrow-auth-disclosure-body"
-              onSubmit={handleBearerSubmit}
-            >
-              <Input
-                type="password"
-                label="PASETO Bearer Token"
-                hint="Supply v4.public.<token> for external or dev mode."
-                error={tokenError}
-                mono
-                autoComplete="off"
-                spellCheck={false}
-                value={tokenDraft}
-                onChange={(event) => {
-                  setTokenDraft(event.target.value);
-                  if (tokenError !== undefined) {
-                    setTokenError(undefined);
-                  }
+          {cliLoginEnabled && (
+            <details className="rounded-md border border-border bg-muted/30 px-3 py-2 text-xs">
+              <summary className="cursor-pointer font-medium text-muted-foreground">
+                CLI Login Ticket
+              </summary>
+              <form
+                className="mt-3 space-y-2.5"
+                onSubmit={(event) => {
+                  void handleTicketSubmit(event);
                 }}
-              />
-              <div className="marrow-auth-actions">
+              >
+                <div className="space-y-1">
+                  <Label htmlFor={`${idPrefix}-ticket`}>Single-Use Ticket</Label>
+                  <Input
+                    id={`${idPrefix}-ticket`}
+                    type="password"
+                    className="font-mono"
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={ticketDraft}
+                    onChange={(event) => setTicketDraft(event.target.value)}
+                  />
+                </div>
                 <Button
                   type="submit"
                   variant="secondary"
+                  size="sm"
+                  className="w-full"
+                  disabled={pendingAction}
+                >
+                  Exchange Ticket
+                </Button>
+              </form>
+            </details>
+          )}
+
+          {showFallbackBearer ? (
+            <form className="space-y-3" onSubmit={handleBearerSubmit}>
+              <div className="space-y-1.5">
+                <Label htmlFor={`${idPrefix}-token`}>PASETO Bearer Token</Label>
+                <Input
+                  id={`${idPrefix}-token`}
+                  type="password"
+                  className="font-mono"
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder="v4.public..."
+                  value={tokenDraft}
+                  onChange={(event) => {
+                    setTokenDraft(event.target.value);
+                    if (tokenError !== undefined) {
+                      setTokenError(undefined);
+                    }
+                  }}
+                />
+                {tokenError !== undefined && (
+                  <p className="text-xs text-destructive" role="alert">
+                    {tokenError}
+                  </p>
+                )}
+              </div>
+              <Button type="submit" className="w-full" disabled={pendingAction}>
+                Authenticate Session
+              </Button>
+            </form>
+          ) : (
+            <details className="marrow-auth-disclosure rounded-md border border-border bg-muted/30 px-3 py-2 text-xs">
+              <summary className="cursor-pointer font-medium text-muted-foreground">
+                Bearer Token Fallback
+              </summary>
+              <form
+                className="mt-3 space-y-2.5"
+                onSubmit={handleBearerSubmit}
+              >
+                <div className="space-y-1">
+                  <Label htmlFor={`${idPrefix}-token-fb`}>
+                    PASETO Bearer Token
+                  </Label>
+                  <Input
+                    id={`${idPrefix}-token-fb`}
+                    type="password"
+                    className="font-mono"
+                    autoComplete="off"
+                    spellCheck={false}
+                    placeholder="v4.public..."
+                    value={tokenDraft}
+                    onChange={(event) => {
+                      setTokenDraft(event.target.value);
+                      if (tokenError !== undefined) {
+                        setTokenError(undefined);
+                      }
+                    }}
+                  />
+                  {tokenError !== undefined && (
+                    <p className="text-xs text-destructive" role="alert">
+                      {tokenError}
+                    </p>
+                  )}
+                </div>
+                <Button
+                  type="submit"
+                  variant="secondary"
+                  size="sm"
+                  className="w-full"
                   disabled={pendingAction}
                 >
                   Authenticate Session
                 </Button>
-              </div>
-            </form>
-          </details>
-        )}
-      </Surface>
+              </form>
+            </details>
+          )}
+        </CardContent>
+      </Card>
     </div>
   );
 }

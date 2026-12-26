@@ -1,12 +1,14 @@
 import React from "react";
-import "../styles/primitives.css";
+import { IconKey } from "@tabler/icons-react";
+import { Badge } from "@/components/ui/badge";
 
 export interface SecretPillProps {
   value: string;
   label?: string;
 }
 
-const SECRET_SCHEME_RE = /^(vault|env|sops|k8s-secret):\/\/([^\s\x00-\x1f?#]+)(?:\?[^\s\x00-\x1f#]*)?(?:#([^\s\x00-\x1f]*))?$/;
+const SECRET_SCHEME_RE =
+  /^(vault|env|sops|k8s-secret):\/\/([^\s\x00-\x1f?#]+)(?:\?[^\s\x00-\x1f#]*)?(?:#([^\s\x00-\x1f]*))?$/;
 const HEX6_RE = /^[0-9a-fA-F]{6}$/;
 
 function formatSecretUri(raw: string): string {
@@ -34,12 +36,19 @@ function formatSecretUri(raw: string): string {
   return `${scheme}://…/${leaf}${suffix}`;
 }
 
-export function SecretPill({ value, label }: SecretPillProps): React.JSX.Element {
+export function SecretPill({
+  value,
+  label,
+}: SecretPillProps): React.JSX.Element {
   const masked = formatSecretUri(value);
   return (
-    <span className="marrow-secret-pill">
-      {label ? <span className="marrow-secret-pill__label">{label}:</span> : null}
-      <code className="marrow-secret-pill__value marrow-mono">{masked}</code>
-    </span>
+    <Badge
+      variant="secondary"
+      className="marrow-secret-pill gap-1.5 font-normal"
+    >
+      <IconKey stroke={1.6} className="size-3 shrink-0" aria-hidden="true" />
+      {label ? <span className="text-muted-foreground">{label}:</span> : null}
+      <code className="marrow-mono font-mono text-xs">{masked}</code>
+    </Badge>
   );
 }

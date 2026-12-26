@@ -230,7 +230,9 @@ func RunServe(ctx context.Context, cfg ServeConfig) error {
 			store.Close()
 			return fmt.Errorf("build mcp handler: %s", sanitizeSecret(err.Error(), rawPass))
 		}
-		if setter, ok := mcpHandler.(interface{ SetFieldSensitivities(map[string]map[string]string) }); ok {
+		if setter, ok := mcpHandler.(interface {
+			SetFieldSensitivities(map[string]map[string]string)
+		}); ok {
 			setter.SetFieldSensitivities(fieldSens)
 		}
 		extra["/mcp"] = mcpHandler
@@ -576,7 +578,7 @@ func runServeCLI(
 			IAPAudience: strings.TrimSpace(*iapAudience), IAPJWKSURL: strings.TrimSpace(*iapJWKSURL),
 			TLSCert: strings.TrimSpace(*tlsCert), TLSKey: strings.TrimSpace(*tlsKey), TLSClientCA: strings.TrimSpace(*tlsClientCA),
 		},
-		Logger:                 logger,
+		Logger: logger,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "marrow serve: %s\n", sanitizeSecret(redactDSN(err.Error()), extractDSNPassword(*dsn)))

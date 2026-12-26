@@ -49,13 +49,13 @@ dark_tokens:
 	validBoth := []byte(`color_scheme: light
 density: default
 tokens:
-  --marrow-bg-canvas: "#f4f4f5"
+  --marrow-bg-canvas: "#ffffff"
   --marrow-bg-surface: "#ffffff"
   --marrow-fg-primary: "#09090b"
 dark_tokens:
   --marrow-bg-canvas: "#09090b"
   --marrow-bg-surface: "#18181b"
-  --marrow-fg-primary: "#f4f4f5"
+  --marrow-fg-primary: "#fafafa"
 `)
 	if _, diags := LoadThemeOverride(validBoth); len(diags) != 0 {
 		t.Fatalf("expected valid light+dark theme override, got %+v", diags)

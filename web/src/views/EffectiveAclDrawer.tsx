@@ -1,5 +1,12 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Button, Drawer, Input, StatusDot } from "@marrow/ui-primitives";
+import { Badge } from "@/components/ui/badge";
+import {
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
 import { getEffectiveAcl, revokePrincipal } from "../api/client";
 import { MarrowApiError } from "../api/errors";
 import type { EffectiveAclResponse } from "../api/types";
@@ -140,7 +147,7 @@ export function EffectiveAclDrawer({
       subtitle={acl ? `${acl.principal_id} · ${acl.policy_profile}` : undefined}
       onClose={onClose}
     >
-      <div className="marrow-drawer-stack">
+      <div className="space-y-5">
         {errorBanner !== null && (
           <StatusBanner
             tone="error"
@@ -158,187 +165,212 @@ export function EffectiveAclDrawer({
         )}
 
         {loading && acl === null && (
-          <p className="marrow-muted-meta">Loading effective ACL policy...</p>
+          <p className="text-sm text-muted-foreground">
+            Loading effective ACL policy...
+          </p>
         )}
 
         {acl !== null && (
           <>
-            <div className="marrow-drawer-meta">
-              <div className="marrow-meta-pair">
-                <span className="marrow-meta-key">Principal ID</span>
-                <span className="marrow-meta-val">{acl.principal_id}</span>
+            <div className="grid grid-cols-2 gap-3 rounded-xl border border-border bg-muted/20 p-4 text-xs">
+              <div>
+                <p className="text-muted-foreground">Principal ID</p>
+                <p className="marrow-mono font-mono font-semibold text-foreground">
+                  {acl.principal_id}
+                </p>
               </div>
-              <div className="marrow-meta-pair">
-                <span className="marrow-meta-key">Principal Type</span>
-                <span className="marrow-meta-val">{acl.principal_type}</span>
+              <div>
+                <p className="text-muted-foreground">Principal Type</p>
+                <p className="font-medium text-foreground">
+                  {acl.principal_type}
+                </p>
               </div>
               {acl.actor_id !== undefined && acl.actor_id.length > 0 && (
-                <div className="marrow-meta-pair">
-                  <span className="marrow-meta-key">Delegated Actor</span>
-                  <span className="marrow-meta-val">{acl.actor_id}</span>
+                <div>
+                  <p className="text-muted-foreground">Delegated Actor</p>
+                  <p className="marrow-mono font-mono font-medium text-foreground">
+                    {acl.actor_id}
+                  </p>
                 </div>
               )}
-              <div className="marrow-meta-pair">
-                <span className="marrow-meta-key">Policy Profile</span>
-                <span className="marrow-meta-val">{acl.policy_profile}</span>
+              <div>
+                <p className="text-muted-foreground">Policy Profile</p>
+                <p className="font-medium text-foreground">
+                  {acl.policy_profile}
+                </p>
               </div>
-              <div className="marrow-meta-pair">
-                <span className="marrow-meta-key">Session Expires</span>
-                <span className="marrow-meta-val">{acl.expires_at}</span>
+              <div className="col-span-2">
+                <p className="text-muted-foreground">Session Expires</p>
+                <p className="marrow-mono font-mono text-foreground">
+                  {acl.expires_at}
+                </p>
               </div>
             </div>
 
-            <div className="marrow-plane-card">
-              <div className="marrow-plane-header">
-                <span className="marrow-field-name">Roles and Scopes</span>
-                <span className="marrow-kbd-hint">
-                  {acl.roles.length} roles
-                </span>
-              </div>
-              <div className="marrow-field-list">
-                <div className="marrow-field-row">
-                  <span className="marrow-field-name">Roles</span>
-                  <span className="marrow-field-value">
+            <Card>
+              <CardHeader className="border-b border-border py-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <CardTitle className="text-sm">Roles &amp; Scopes</CardTitle>
+                  <Badge variant="secondary">{`${acl.roles.length} roles`}</Badge>
+                </div>
+              </CardHeader>
+              <CardContent className="divide-y divide-border pt-2 text-xs">
+                <div className="flex items-center justify-between gap-3 py-2.5">
+                  <span className="text-muted-foreground">Roles</span>
+                  <span className="font-medium text-foreground">
                     {renderScopeList(acl.roles)}
                   </span>
                 </div>
-                <div className="marrow-field-row">
-                  <span className="marrow-field-name">Allowed Namespaces</span>
-                  <span className="marrow-field-value">
+                <div className="flex items-center justify-between gap-3 py-2.5">
+                  <span className="text-muted-foreground">
+                    Allowed Namespaces
+                  </span>
+                  <span className="font-medium text-foreground">
                     {renderScopeList(acl.allowed_namespaces)}
                   </span>
                 </div>
-                <div className="marrow-field-row">
-                  <span className="marrow-field-name">Allowed Branches</span>
-                  <span className="marrow-field-value">
+                <div className="flex items-center justify-between gap-3 py-2.5">
+                  <span className="text-muted-foreground">
+                    Allowed Branches
+                  </span>
+                  <span className="font-medium text-foreground">
                     {renderScopeList(acl.allowed_branches)}
                   </span>
                 </div>
-                <div className="marrow-field-row">
-                  <span className="marrow-field-name">Allowed Planes</span>
-                  <span className="marrow-field-value">
+                <div className="flex items-center justify-between gap-3 py-2.5">
+                  <span className="text-muted-foreground">Allowed Planes</span>
+                  <span className="font-medium text-foreground">
                     {renderScopeList(acl.allowed_planes)}
                   </span>
                 </div>
-                <div className="marrow-field-row">
-                  <span className="marrow-field-name">Allowed Operations</span>
-                  <span className="marrow-field-value">
+                <div className="flex items-center justify-between gap-3 py-2.5">
+                  <span className="text-muted-foreground">
+                    Allowed Operations
+                  </span>
+                  <span className="font-medium text-foreground">
                     {renderScopeList(acl.allowed_operations)}
                   </span>
                 </div>
-              </div>
-            </div>
+              </CardContent>
+            </Card>
 
-            <div className="marrow-plane-card">
-              <div className="marrow-plane-header">
-                <span className="marrow-field-name">Approval Policies</span>
-                <StatusDot
-                  status={acl.approval_policies.require_4eyes ? "ok" : "muted"}
-                  label={
-                    acl.approval_policies.require_4eyes
-                      ? "4-Eyes Active"
-                      : "4-Eyes Off"
-                  }
-                />
-              </div>
-              <div className="marrow-field-list">
-                <div className="marrow-field-row">
-                  <div className="marrow-field-top">
-                    <span className="marrow-field-name">Default Policy</span>
-                    <span className="marrow-field-value">
-                      {acl.approval_policies.enforce_on_admins
-                        ? "Enforced on admins"
-                        : "Admins bypass 4-Eyes"}
-                    </span>
-                  </div>
+            <Card>
+              <CardHeader className="border-b border-border py-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <CardTitle className="text-sm">Approval Policies</CardTitle>
+                  <StatusDot
+                    status={acl.approval_policies.require_4eyes ? "ok" : "muted"}
+                    label={
+                      acl.approval_policies.require_4eyes
+                        ? "4-Eyes Active"
+                        : "4-Eyes Off"
+                    }
+                  />
+                </div>
+              </CardHeader>
+              <CardContent className="divide-y divide-border pt-2 text-xs">
+                <div className="flex items-center justify-between gap-3 py-2.5">
+                  <span className="text-muted-foreground">Default Policy</span>
+                  <span className="font-medium text-foreground">
+                    {acl.approval_policies.enforce_on_admins
+                      ? "Enforced on admins"
+                      : "Admins bypass 4-Eyes"}
+                  </span>
                 </div>
                 {namespaceEntries.map(([namespace, policy]) => (
-                  <div key={namespace} className="marrow-field-row">
-                    <div className="marrow-field-top">
-                      <span className="marrow-field-name">{namespace}</span>
-                      <StatusDot
-                        status={policy.require_4eyes ? "ok" : "muted"}
-                        label={
-                          policy.require_4eyes
-                            ? policy.enforce_on_admins
-                              ? "4-Eyes (incl. admins)"
-                              : "4-Eyes (admin bypass)"
-                            : "Standard"
-                        }
-                      />
-                    </div>
+                  <div
+                    key={namespace}
+                    className="flex items-center justify-between gap-3 py-2.5"
+                  >
+                    <span className="marrow-mono font-mono text-foreground">
+                      {namespace}
+                    </span>
+                    <StatusDot
+                      status={policy.require_4eyes ? "ok" : "muted"}
+                      label={
+                        policy.require_4eyes
+                          ? policy.enforce_on_admins
+                            ? "4-Eyes (incl. admins)"
+                            : "4-Eyes (admin bypass)"
+                          : "Standard"
+                      }
+                    />
                   </div>
                 ))}
-              </div>
-            </div>
+              </CardContent>
+            </Card>
 
             {acl.can_revoke && (
-              <div className="marrow-plane-card">
-                <div className="marrow-plane-header">
-                  <span className="marrow-field-name">
-                    Emergency Principal Revoke
-                  </span>
-                  <StatusDot status="error" label="Admin action" />
-                </div>
-                <form
-                  className="marrow-acl-revoke-form"
-                  onSubmit={handleRequestConfirm}
-                >
-                  <Input
-                    type="text"
-                    label="Target Principal ID"
-                    hint="Revokes all active tokens for this principal."
-                    mono
-                    autoComplete="off"
-                    value={targetPrincipal}
-                    onChange={(event) => {
-                      setTargetPrincipal(event.target.value);
-                      setConfirmingRevoke(false);
-                    }}
-                  />
-                  <Input
-                    type="text"
-                    label="Revocation Reason (Optional)"
-                    value={revokeReason}
-                    onChange={(event) => setRevokeReason(event.target.value)}
-                  />
-                  {confirmingRevoke ? (
-                    <div className="marrow-acl-confirm">
-                      <p className="marrow-muted-meta">
-                        {`Confirm revocation for ${targetPrincipal.trim()}. Active sessions end immediately.`}
-                      </p>
-                      <div className="marrow-auth-actions">
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          compact
-                          disabled={revoking}
-                          onClick={() => setConfirmingRevoke(false)}
-                        >
-                          Cancel
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="danger"
-                          compact
-                          disabled={revoking}
-                          onClick={() => {
-                            void handleConfirmRevoke();
-                          }}
-                        >
-                          Confirm Revoke
+              <Card className="border-destructive/30">
+                <CardHeader className="border-b border-border py-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <CardTitle className="text-sm">
+                      Emergency Principal Revoke
+                    </CardTitle>
+                    <StatusDot status="error" label="Admin action" />
+                  </div>
+                </CardHeader>
+                <CardContent className="pt-4">
+                  <form
+                    className="space-y-4"
+                    onSubmit={handleRequestConfirm}
+                  >
+                    <Input
+                      type="text"
+                      label="Target Principal ID"
+                      hint="Revokes all active tokens for this principal."
+                      mono
+                      autoComplete="off"
+                      value={targetPrincipal}
+                      onChange={(event) => {
+                        setTargetPrincipal(event.target.value);
+                        setConfirmingRevoke(false);
+                      }}
+                    />
+                    <Input
+                      type="text"
+                      label="Revocation Reason (Optional)"
+                      value={revokeReason}
+                      onChange={(event) => setRevokeReason(event.target.value)}
+                    />
+                    {confirmingRevoke ? (
+                      <div className="space-y-3 rounded-lg border border-destructive/30 bg-destructive/5 p-3">
+                        <p className="text-xs text-foreground">
+                          {`Confirm revocation for ${targetPrincipal.trim()}. Active sessions end immediately.`}
+                        </p>
+                        <div className="flex items-center justify-end gap-2">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            compact
+                            disabled={revoking}
+                            onClick={() => setConfirmingRevoke(false)}
+                          >
+                            Cancel
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="danger"
+                            compact
+                            disabled={revoking}
+                            onClick={() => {
+                              void handleConfirmRevoke();
+                            }}
+                          >
+                            Confirm Revoke
+                          </Button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex justify-end">
+                        <Button type="submit" variant="danger" compact>
+                          Revoke Principal
                         </Button>
                       </div>
-                    </div>
-                  ) : (
-                    <div className="marrow-auth-actions">
-                      <Button type="submit" variant="danger" compact>
-                        Revoke Principal
-                      </Button>
-                    </div>
-                  )}
-                </form>
-              </div>
+                    )}
+                  </form>
+                </CardContent>
+              </Card>
             )}
           </>
         )}

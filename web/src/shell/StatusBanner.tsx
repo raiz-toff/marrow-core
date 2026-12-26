@@ -1,4 +1,6 @@
 import { Button, StatusDot } from "@marrow/ui-primitives";
+import { Alert } from "@/components/ui/alert";
+import { cn } from "cn";
 
 export interface StatusBannerProps {
   tone: "ok" | "drift" | "error" | "muted";
@@ -34,21 +36,26 @@ export function StatusBanner({
     code && code.trim().length > 0 ? code.trim() : defaultStatusLabel(tone);
 
   return (
-    <div
-      className="marrow-status-banner"
+    <Alert
+      variant={tone === "error" ? "destructive" : "default"}
+      className={cn(
+        "marrow-status-banner flex flex-wrap items-center justify-between gap-3",
+        tone === "ok" && "border-emerald-500/30 bg-emerald-500/5",
+        tone === "drift" && "border-amber-500/30 bg-amber-500/5",
+      )}
       data-tone={tone}
       role={tone === "error" ? "alert" : "status"}
     >
-      <div className="marrow-status-banner-main">
+      <div className="flex flex-wrap items-center gap-2.5">
         <StatusDot
           status={tone}
           label={dotLabel}
           mono={tone === "error" || Boolean(code)}
         />
-        <p className="marrow-status-banner-text">{message}</p>
+        <p className="text-sm text-foreground">{message}</p>
       </div>
       {(onAction !== undefined || onDismiss !== undefined) && (
-        <div className="marrow-status-banner-actions">
+        <div className="flex items-center gap-2">
           {onAction !== undefined && actionLabel !== undefined && (
             <Button
               type="button"
@@ -66,6 +73,6 @@ export function StatusBanner({
           )}
         </div>
       )}
-    </div>
+    </Alert>
   );
 }

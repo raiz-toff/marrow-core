@@ -963,7 +963,9 @@ func (s *Server) writeStoreErr(w http.ResponseWriter, err error, fb string) {
 	}
 }
 func (s *Server) writeMergeResult(w http.ResponseWriter, res kernel.MergeResult, cap auth.Capability, rejected []map[string]any) {
-	out := map[string]any{"code": res.ErrorCode, "message": redactLogString(res.Message), "fix_hint": redactLogString(res.FixHint), "replayed": res.Replayed, "branch_id": res.BranchID, "snapshot_seq": res.SnapshotSeq, "snapshot_id": res.SnapshotID, "provenance_id": res.ProvenanceID, "outbox_seq": res.OutboxSeq, "drift_ids": res.DriftIDs, "conflicts": mapSlice(res.Conflicts, func(c kernel.MergeConflict) conflictDTO { return redactConflict(c, cap, s.secretFields, s.fieldSensitivities) })}
+	out := map[string]any{"code": res.ErrorCode, "message": redactLogString(res.Message), "fix_hint": redactLogString(res.FixHint), "replayed": res.Replayed, "branch_id": res.BranchID, "snapshot_seq": res.SnapshotSeq, "snapshot_id": res.SnapshotID, "provenance_id": res.ProvenanceID, "outbox_seq": res.OutboxSeq, "drift_ids": res.DriftIDs, "conflicts": mapSlice(res.Conflicts, func(c kernel.MergeConflict) conflictDTO {
+		return redactConflict(c, cap, s.secretFields, s.fieldSensitivities)
+	})}
 	if len(rejected) > 0 {
 		out["rejected"] = rejected
 	}

@@ -1,0 +1,17 @@
+{
+  "$schema": "https://ui.shadcn.com/schema/registry-item.json",
+  "name": "plane-chip",
+  "title": "Plane Chip",
+  "description": "Displays Intended (solid) or Observed untrusted (dashed) plane ownership chips.",
+  "registryDependencies": [
+    "utils"
+  ],
+  "files": [
+    {
+      "path": "registry/marrow/blocks/plane-chip.tsx",
+      "content": "import * as React from \"react\";\nimport { cn } from \"@/registry/marrow/lib/utils\";\n\nexport interface PlaneChipProps {\n  plane: \"intended\" | \"observed\";\n  untrustedText?: boolean;\n  className?: string;\n}\n\nexport function PlaneChip({\n  plane,\n  untrustedText = true,\n  className,\n}: PlaneChipProps): React.JSX.Element {\n  const label =\n    plane === \"intended\"\n      ? \"Intended\"\n      : untrustedText\n        ? \"Observed \\u00b7 untrusted\"\n        : \"Observed\";\n\n  return (\n    <span\n      data-slot=\"plane-chip\"\n      className={cn(\n        \"inline-flex h-5 shrink-0 items-center rounded-md border px-2 font-sans text-[11px] font-medium whitespace-nowrap\",\n        plane === \"intended\"\n          ? \"border-solid border-border bg-card text-foreground shadow-xs\"\n          : \"border-dashed border-border bg-muted/60 text-muted-foreground\",\n        className,\n      )}\n    >\n      {label}\n    </span>\n  );\n}\n",
+      "type": "registry:component"
+    }
+  ],
+  "type": "registry:block"
+}

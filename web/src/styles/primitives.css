@@ -22,11 +22,13 @@
   }
 
   .marrow-surface--padded {
-    padding: 12px;
+    padding: 16px;
   }
 
   .marrow-surface--border-all {
     border: 1px solid var(--marrow-border-default);
+    border-radius: var(--ui-radius-lg);
+    box-shadow: var(--ui-shadow-card);
   }
 
   .marrow-surface--border-bottom {
@@ -60,26 +62,32 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 8px;
-    min-height: var(--ui-row-height, 32px);
-    padding: 4px 12px;
+    gap: 6px;
+    min-height: var(--ui-control-h, 34px);
+    padding: 6px var(--ui-control-px, 12px);
     margin: 0;
     font-family: var(--marrow-font-sans);
     font-size: 13px;
     font-weight: 500;
     line-height: 16px;
-    border-radius: var(--marrow-radius-sm);
+    border-radius: var(--ui-radius-md);
     box-shadow: none;
     cursor: pointer;
     transition:
-      background-color var(--ui-transition-fast, 120ms linear),
-      border-color var(--ui-transition-fast, 120ms linear),
-      color var(--ui-transition-fast, 120ms linear);
+      background-color var(--ui-transition-fast, 140ms cubic-bezier(0.2, 0, 0, 1)),
+      border-color var(--ui-transition-fast, 140ms cubic-bezier(0.2, 0, 0, 1)),
+      color var(--ui-transition-fast, 140ms cubic-bezier(0.2, 0, 0, 1)),
+      opacity var(--ui-transition-fast, 140ms cubic-bezier(0.2, 0, 0, 1)),
+      transform var(--ui-transition-fast, 140ms cubic-bezier(0.2, 0, 0, 1));
+  }
+
+  .marrow-btn:active:not(:disabled) {
+    transform: translateY(1px);
   }
 
   .marrow-btn--compact {
-    min-height: 24px;
-    padding: 4px 8px;
+    min-height: 28px;
+    padding: 4px 10px;
     font-size: 12px;
   }
 
@@ -87,12 +95,18 @@
     background-color: var(--marrow-accent);
     color: var(--marrow-bg-surface);
     border: 1px solid var(--marrow-accent);
+    box-shadow: var(--ui-shadow-control);
+  }
+
+  .marrow-btn--primary:hover:not(:disabled) {
+    opacity: 0.88;
   }
 
   .marrow-btn--secondary {
     background-color: var(--marrow-bg-surface);
     color: var(--marrow-fg-primary);
     border: 1px solid var(--marrow-border-default);
+    box-shadow: var(--ui-shadow-control);
   }
 
   .marrow-btn--ghost {
@@ -102,18 +116,19 @@
   }
 
   .marrow-btn--ghost:hover:not(:disabled) {
-    background-color: var(--marrow-bg-canvas);
-    border-color: var(--marrow-border-default);
+    background-color: var(--ui-surface-hover);
+    border-color: var(--ui-border-subtle);
   }
 
   .marrow-btn--secondary:hover:not(:disabled) {
-    background-color: var(--marrow-bg-canvas);
+    background-color: var(--ui-surface-hover);
   }
 
   .marrow-btn--danger {
-    background-color: var(--marrow-bg-surface);
+    background-color: var(--ui-status-error-tint);
     color: var(--marrow-status-error);
     border: 1px solid var(--marrow-status-error);
+    box-shadow: var(--ui-shadow-control);
   }
 
   .marrow-btn--danger:hover:not(:disabled) {
@@ -122,8 +137,9 @@
   }
 
   .marrow-btn:focus-visible {
-    outline: 2px solid var(--marrow-accent);
-    outline-offset: 2px;
+    outline: none;
+    border-color: var(--marrow-accent);
+    box-shadow: var(--ui-focus-ring);
   }
 
   .marrow-btn:disabled {
@@ -151,8 +167,8 @@
 
   .marrow-field__input {
     width: 100%;
-    min-height: var(--ui-row-height, 32px);
-    padding: 4px 8px;
+    min-height: var(--ui-control-h, 34px);
+    padding: 6px 10px;
     margin: 0;
     font-family: var(--marrow-font-sans);
     font-size: 13px;
@@ -160,9 +176,11 @@
     color: var(--marrow-fg-primary);
     background-color: var(--marrow-bg-surface);
     border: 1px solid var(--marrow-border-default);
-    border-radius: var(--marrow-radius-sm);
-    box-shadow: none;
-    transition: border-color var(--ui-transition-fast, 120ms linear);
+    border-radius: var(--ui-radius-md);
+    box-shadow: var(--ui-shadow-control);
+    transition:
+      border-color var(--ui-transition-fast, 140ms cubic-bezier(0.2, 0, 0, 1)),
+      box-shadow var(--ui-transition-fast, 140ms cubic-bezier(0.2, 0, 0, 1));
   }
 
   .marrow-field__input::placeholder {
@@ -171,9 +189,9 @@
   }
 
   .marrow-field__input:focus-visible {
-    outline: 2px solid var(--marrow-accent);
-    outline-offset: 1px;
+    outline: none;
     border-color: var(--marrow-accent);
+    box-shadow: var(--ui-focus-ring);
   }
 
   .marrow-field__input--error {
@@ -232,24 +250,26 @@
   .marrow-plane-chip {
     display: inline-flex;
     align-items: center;
-    padding: 0 8px;
+    padding: 1px 8px;
     min-height: 20px;
     font-family: var(--marrow-font-sans);
-    font-size: 12px;
+    font-size: 11px;
     font-weight: 500;
     line-height: 16px;
     background-color: var(--marrow-bg-surface);
-    border-radius: var(--marrow-radius-sm);
+    border-radius: var(--ui-radius-sm);
     box-shadow: none;
   }
 
   .marrow-plane-chip--intended {
-    border: 1px solid var(--marrow-fg-primary);
+    border: 1px solid var(--marrow-border-default);
     color: var(--marrow-fg-primary);
+    box-shadow: var(--ui-shadow-control);
   }
 
   .marrow-plane-chip--observed {
-    border: 1px dashed var(--marrow-fg-muted);
+    border: 1px dashed var(--marrow-border-default);
+    background-color: var(--ui-surface-muted);
     color: var(--marrow-fg-muted);
   }
 
@@ -257,13 +277,13 @@
   .marrow-secret-pill {
     display: inline-flex;
     align-items: center;
-    gap: 4px;
-    padding: 0 8px;
-    min-height: 20px;
-    background-color: var(--marrow-bg-canvas);
+    gap: 6px;
+    padding: 1px 8px;
+    min-height: 22px;
+    background-color: var(--ui-surface-muted);
     color: var(--marrow-fg-primary);
     border: 1px solid var(--marrow-border-default);
-    border-radius: var(--marrow-radius-sm);
+    border-radius: var(--ui-radius-sm);
     box-shadow: none;
     font-size: 12px;
     line-height: 16px;
@@ -302,7 +322,8 @@
     margin: 0;
     background-color: var(--marrow-bg-surface);
     border: 1px solid var(--marrow-border-default);
-    box-shadow: none;
+    border-radius: var(--ui-radius-lg);
+    box-shadow: var(--ui-shadow-card);
     overflow-x: auto;
   }
 
@@ -315,27 +336,27 @@
   }
 
   .marrow-table__caption {
-    padding: 8px 12px;
+    padding: 10px 14px;
     text-align: left;
     font-size: 12px;
     font-weight: 600;
     line-height: 16px;
     color: var(--marrow-fg-muted);
-    background-color: var(--marrow-bg-canvas);
-    border-bottom: 1px solid var(--marrow-border-default);
+    background-color: var(--ui-surface-muted);
+    border-bottom: 1px solid var(--ui-border-subtle);
   }
 
   .marrow-table__th {
-    height: var(--ui-row-height, 32px);
-    padding: var(--ui-cell-pad-y, 4px) var(--ui-cell-pad-x, 12px);
+    height: 36px;
+    padding: 8px 14px;
     text-align: left;
     font-size: 12px;
-    font-weight: 600;
+    font-weight: 500;
     line-height: 16px;
     color: var(--marrow-fg-muted);
-    background-color: var(--marrow-bg-surface);
+    background-color: var(--ui-surface-muted);
     border-bottom: 1px solid var(--marrow-border-default);
-    border-right: 1px solid var(--marrow-border-default);
+    border-right: none;
   }
 
   .marrow-table__th:last-child {
@@ -343,16 +364,32 @@
   }
 
   .marrow-table__td {
-    height: var(--ui-row-height, 32px);
-    padding: var(--ui-cell-pad-y, 4px) var(--ui-cell-pad-x, 12px);
+    height: 40px;
+    padding: 8px 14px;
     font-size: 13px;
     line-height: 20px;
     color: var(--marrow-fg-primary);
-    border-bottom: 1px solid var(--marrow-border-default);
-    border-right: 1px solid var(--marrow-border-default);
+    border-bottom: 1px solid var(--ui-border-subtle);
+    border-right: none;
+  }
+
+  [data-density="compact"] .marrow-table__th,
+  [data-density="compact"] .marrow-table__td {
+    height: 30px;
+    padding: 4px 10px;
   }
 
   .marrow-table__td:last-child {
+    border-right: none;
+  }
+
+  [data-style="blueprint"] .marrow-table__th,
+  [data-style="blueprint"] .marrow-table__td {
+    border-right: 1px solid var(--marrow-border-default);
+  }
+
+  [data-style="blueprint"] .marrow-table__th:last-child,
+  [data-style="blueprint"] .marrow-table__td:last-child {
     border-right: none;
   }
 
@@ -362,14 +399,15 @@
 
   .marrow-table__row--interactive {
     cursor: pointer;
+    transition: background-color var(--ui-transition-fast, 140ms cubic-bezier(0.2, 0, 0, 1));
   }
 
   .marrow-table__row--interactive:hover {
-    background-color: var(--marrow-bg-canvas);
+    background-color: var(--ui-surface-hover);
   }
 
   .marrow-table__row--selected {
-    background-color: var(--marrow-bg-canvas);
+    background-color: var(--ui-accent-tint);
     box-shadow: none;
   }
 
@@ -414,7 +452,7 @@
     color: var(--marrow-fg-primary);
     border: none;
     border-left: 1px solid var(--marrow-border-default);
-    box-shadow: none;
+    box-shadow: var(--ui-shadow-float);
   }
 
   .marrow-drawer-dialog[open] {
@@ -423,7 +461,7 @@
   }
 
   .marrow-drawer-dialog::backdrop {
-    background-color: transparent;
+    background-color: var(--ui-scrim);
   }
 
   .marrow-drawer-dialog:focus-visible {
@@ -512,8 +550,8 @@
     background-color: var(--marrow-bg-surface);
     color: var(--marrow-fg-primary);
     border: 1px solid var(--marrow-border-default);
-    border-radius: var(--marrow-radius-md);
-    box-shadow: none;
+    border-radius: var(--ui-radius-xl);
+    box-shadow: var(--ui-shadow-float);
     overflow: hidden;
   }
 
@@ -522,7 +560,7 @@
   }
 
   .marrow-command-dialog::backdrop {
-    background-color: transparent;
+    background-color: var(--ui-scrim);
   }
 
   .marrow-command-dialog:focus-visible {
@@ -646,12 +684,12 @@
 
   .marrow-command-bar__item:hover,
   .marrow-command-bar__item--active {
-    background-color: var(--marrow-bg-canvas);
+    background-color: var(--ui-surface-hover);
   }
 
   .marrow-command-bar__item:focus-visible {
-    outline: 2px solid var(--marrow-accent);
-    outline-offset: -2px;
+    outline: none;
+    box-shadow: var(--ui-focus-ring);
   }
 
   .marrow-command-bar__item-main {
@@ -666,12 +704,12 @@
   }
 
   .marrow-command-bar__shortcut {
-    padding: 0 4px;
-    font-size: 12px;
+    padding: 1px 6px;
+    font-size: 11px;
     color: var(--marrow-fg-muted);
-    background-color: var(--marrow-bg-canvas);
+    background-color: var(--ui-surface-muted);
     border: 1px solid var(--marrow-border-default);
-    border-radius: var(--marrow-radius-sm);
+    border-radius: var(--ui-radius-xs);
   }
 
   .marrow-command-bar__empty {

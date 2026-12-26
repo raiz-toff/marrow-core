@@ -1,0 +1,606 @@
+{
+  "$schema": "https://ui.shadcn.com/schema/registry.json",
+  "name": "marrow",
+  "homepage": "https://marrow.dev",
+  "items": [
+    {
+      "name": "marrow-theme",
+      "title": "Marrow Theme",
+      "description": "Official shadcn Zinc theme bridged to the 13 --marrow-* tokens with status colors and Blueprint preset.",
+      "files": [
+        {
+          "path": "registry/marrow/theme/marrow-tokens.css",
+          "type": "registry:style",
+          "target": "styles/marrow-tokens.css"
+        }
+      ],
+      "cssVars": {
+        "theme": {
+          "font-sans": "\"Geist\", Inter, ui-sans-serif, system-ui, sans-serif",
+          "font-mono": "\"Geist Mono\", \"JetBrains Mono\", ui-monospace, monospace",
+          "radius-sm": "calc(var(--radius) - 4px)",
+          "radius-md": "calc(var(--radius) - 2px)",
+          "radius-lg": "var(--radius)",
+          "radius-xl": "calc(var(--radius) + 4px)"
+        },
+        "light": {
+          "background": "#ffffff",
+          "foreground": "#09090b",
+          "card": "#ffffff",
+          "card-foreground": "#09090b",
+          "popover": "#ffffff",
+          "popover-foreground": "#09090b",
+          "primary": "#18181b",
+          "primary-foreground": "#fafafa",
+          "secondary": "#f4f4f5",
+          "secondary-foreground": "#18181b",
+          "muted": "#f4f4f5",
+          "muted-foreground": "#71717a",
+          "accent": "#f4f4f5",
+          "accent-foreground": "#18181b",
+          "destructive": "#dc2626",
+          "destructive-foreground": "#fafafa",
+          "border": "#e4e4e7",
+          "input": "#e4e4e7",
+          "ring": "#a1a1aa",
+          "radius": "0.625rem"
+        },
+        "dark": {
+          "background": "#09090b",
+          "foreground": "#fafafa",
+          "card": "#18181b",
+          "card-foreground": "#fafafa",
+          "popover": "#18181b",
+          "popover-foreground": "#fafafa",
+          "primary": "#fafafa",
+          "primary-foreground": "#18181b",
+          "secondary": "#27272a",
+          "secondary-foreground": "#fafafa",
+          "muted": "#27272a",
+          "muted-foreground": "#a1a1aa",
+          "accent": "#27272a",
+          "accent-foreground": "#fafafa",
+          "destructive": "#f87171",
+          "destructive-foreground": "#fafafa",
+          "border": "rgb(255 255 255 / 0.1)",
+          "input": "rgb(255 255 255 / 0.15)",
+          "ring": "#71717a",
+          "radius": "0.625rem"
+        }
+      },
+      "type": "registry:theme"
+    },
+    {
+      "name": "utils",
+      "title": "Class Name Utility",
+      "description": "Combines conditional class names with clsx and tailwind-merge.",
+      "dependencies": [
+        "clsx",
+        "tailwind-merge"
+      ],
+      "files": [
+        {
+          "path": "registry/marrow/lib/utils.ts",
+          "type": "registry:lib"
+        }
+      ],
+      "type": "registry:lib"
+    },
+    {
+      "name": "secret-mask",
+      "title": "Secret Reference Mask",
+      "description": "Validates and masks vault, env, sops, and k8s-secret URIs without exposing paths.",
+      "files": [
+        {
+          "path": "registry/marrow/lib/secret-mask.ts",
+          "type": "registry:lib"
+        }
+      ],
+      "type": "registry:lib"
+    },
+    {
+      "name": "icons",
+      "title": "Marrow Icons",
+      "description": "Semantic Tabler icon wrappers locked to 1.5px stroke and xs/sm/md optical sizes.",
+      "dependencies": [
+        "@tabler/icons-react"
+      ],
+      "registryDependencies": [
+        "utils"
+      ],
+      "files": [
+        {
+          "path": "registry/marrow/icons/index.tsx",
+          "type": "registry:lib",
+          "target": "lib/marrow-icons.tsx"
+        }
+      ],
+      "type": "registry:lib"
+    },
+    {
+      "name": "hardware-icons",
+      "title": "Marrow Hardware Icons",
+      "description": "Flat 24x24 technical SVG glyphs for RJ45, SFP+, QSFP28, LC fiber, and 1U rack units.",
+      "registryDependencies": [
+        "utils"
+      ],
+      "files": [
+        {
+          "path": "registry/marrow/icons/hardware.tsx",
+          "type": "registry:lib",
+          "target": "lib/marrow-hardware-icons.tsx"
+        }
+      ],
+      "type": "registry:lib"
+    },
+    {
+      "name": "badge",
+      "title": "Badge",
+      "description": "Displays a badge or status chip styled with the official shadcn base-nova theme.",
+      "dependencies": [
+        "cn",
+        "class-variance-authority"
+      ],
+      "files": [
+        {
+          "path": "registry/marrow/ui/badge.tsx",
+          "type": "registry:ui"
+        }
+      ],
+      "type": "registry:ui"
+    },
+    {
+      "name": "button",
+      "title": "Button",
+      "description": "Displays a button built on Base UI with official shadcn base-nova variants.",
+      "dependencies": [
+        "@base-ui/react",
+        "class-variance-authority",
+        "cn"
+      ],
+      "files": [
+        {
+          "path": "registry/marrow/ui/button.tsx",
+          "type": "registry:ui"
+        }
+      ],
+      "type": "registry:ui"
+    },
+    {
+      "name": "card",
+      "title": "Card",
+      "description": "Displays a card container with header, title, description, content, and footer slots.",
+      "dependencies": [
+        "cn"
+      ],
+      "files": [
+        {
+          "path": "registry/marrow/ui/card.tsx",
+          "type": "registry:ui"
+        }
+      ],
+      "type": "registry:ui"
+    },
+    {
+      "name": "checkbox",
+      "title": "Checkbox",
+      "description": "A control that lets the user toggle between checked and unchecked states.",
+      "dependencies": [
+        "@base-ui/react",
+        "@tabler/icons-react",
+        "cn"
+      ],
+      "files": [
+        {
+          "path": "registry/marrow/ui/checkbox.tsx",
+          "type": "registry:ui"
+        }
+      ],
+      "type": "registry:ui"
+    },
+    {
+      "name": "collapsible",
+      "title": "Collapsible",
+      "description": "An interactive component that expands and collapses a panel.",
+      "dependencies": [
+        "@base-ui/react"
+      ],
+      "files": [
+        {
+          "path": "registry/marrow/ui/collapsible.tsx",
+          "type": "registry:ui"
+        }
+      ],
+      "type": "registry:ui"
+    },
+    {
+      "name": "combobox",
+      "title": "Combobox",
+      "description": "Searchable autocomplete input and suggestion list built on Base UI.",
+      "dependencies": [
+        "@base-ui/react",
+        "@tabler/icons-react",
+        "cn"
+      ],
+      "registryDependencies": [
+        "button",
+        "input-group"
+      ],
+      "files": [
+        {
+          "path": "registry/marrow/ui/combobox.tsx",
+          "type": "registry:ui"
+        }
+      ],
+      "type": "registry:ui"
+    },
+    {
+      "name": "command",
+      "title": "Command",
+      "description": "Fast, composable command menu built with cmdk and Dialog.",
+      "dependencies": [
+        "cmdk",
+        "@tabler/icons-react",
+        "cn"
+      ],
+      "registryDependencies": [
+        "dialog",
+        "input-group"
+      ],
+      "files": [
+        {
+          "path": "registry/marrow/ui/command.tsx",
+          "type": "registry:ui"
+        }
+      ],
+      "type": "registry:ui"
+    },
+    {
+      "name": "dialog",
+      "title": "Dialog",
+      "description": "A modal window layered over the main content.",
+      "dependencies": [
+        "@base-ui/react",
+        "@tabler/icons-react",
+        "cn"
+      ],
+      "registryDependencies": [
+        "button"
+      ],
+      "files": [
+        {
+          "path": "registry/marrow/ui/dialog.tsx",
+          "type": "registry:ui"
+        }
+      ],
+      "type": "registry:ui"
+    },
+    {
+      "name": "dropdown-menu",
+      "title": "Dropdown Menu",
+      "description": "Displays a menu of actions triggered by a button.",
+      "dependencies": [
+        "@base-ui/react",
+        "@tabler/icons-react",
+        "cn"
+      ],
+      "files": [
+        {
+          "path": "registry/marrow/ui/dropdown-menu.tsx",
+          "type": "registry:ui"
+        }
+      ],
+      "type": "registry:ui"
+    },
+    {
+      "name": "input",
+      "title": "Input",
+      "description": "Displays a styled form text input control.",
+      "dependencies": [
+        "@base-ui/react",
+        "cn"
+      ],
+      "files": [
+        {
+          "path": "registry/marrow/ui/input.tsx",
+          "type": "registry:ui"
+        }
+      ],
+      "type": "registry:ui"
+    },
+    {
+      "name": "input-group",
+      "title": "Input Group",
+      "description": "Groups an input with leading or trailing addons and action buttons.",
+      "dependencies": [
+        "class-variance-authority",
+        "cn"
+      ],
+      "registryDependencies": [
+        "button",
+        "input",
+        "textarea"
+      ],
+      "files": [
+        {
+          "path": "registry/marrow/ui/input-group.tsx",
+          "type": "registry:ui"
+        }
+      ],
+      "type": "registry:ui"
+    },
+    {
+      "name": "kbd",
+      "title": "Kbd",
+      "description": "Displays a keyboard shortcut keycap.",
+      "dependencies": [
+        "cn"
+      ],
+      "files": [
+        {
+          "path": "registry/marrow/ui/kbd.tsx",
+          "type": "registry:ui"
+        }
+      ],
+      "type": "registry:ui"
+    },
+    {
+      "name": "label",
+      "title": "Label",
+      "description": "Renders an accessible form control label.",
+      "dependencies": [
+        "cn"
+      ],
+      "files": [
+        {
+          "path": "registry/marrow/ui/label.tsx",
+          "type": "registry:ui"
+        }
+      ],
+      "type": "registry:ui"
+    },
+    {
+      "name": "popover",
+      "title": "Popover",
+      "description": "Displays contextual content in a floating panel triggered by a button.",
+      "dependencies": [
+        "@base-ui/react",
+        "cn"
+      ],
+      "files": [
+        {
+          "path": "registry/marrow/ui/popover.tsx",
+          "type": "registry:ui"
+        }
+      ],
+      "type": "registry:ui"
+    },
+    {
+      "name": "scroll-area",
+      "title": "Scroll Area",
+      "description": "Enhances native scrolling with clean styled scrollbars.",
+      "dependencies": [
+        "@base-ui/react",
+        "cn"
+      ],
+      "files": [
+        {
+          "path": "registry/marrow/ui/scroll-area.tsx",
+          "type": "registry:ui"
+        }
+      ],
+      "type": "registry:ui"
+    },
+    {
+      "name": "select",
+      "title": "Select",
+      "description": "Displays a list of options for the user to pick from.",
+      "dependencies": [
+        "@base-ui/react",
+        "@tabler/icons-react",
+        "cn"
+      ],
+      "files": [
+        {
+          "path": "registry/marrow/ui/select.tsx",
+          "type": "registry:ui"
+        }
+      ],
+      "type": "registry:ui"
+    },
+    {
+      "name": "separator",
+      "title": "Separator",
+      "description": "Visually separates content horizontally or vertically.",
+      "dependencies": [
+        "@base-ui/react",
+        "cn"
+      ],
+      "files": [
+        {
+          "path": "registry/marrow/ui/separator.tsx",
+          "type": "registry:ui"
+        }
+      ],
+      "type": "registry:ui"
+    },
+    {
+      "name": "sheet",
+      "title": "Sheet",
+      "description": "Slide-over panel extending Dialog for side drawers and detail inspectors.",
+      "dependencies": [
+        "@base-ui/react",
+        "@tabler/icons-react",
+        "cn"
+      ],
+      "registryDependencies": [
+        "button"
+      ],
+      "files": [
+        {
+          "path": "registry/marrow/ui/sheet.tsx",
+          "type": "registry:ui"
+        }
+      ],
+      "type": "registry:ui"
+    },
+    {
+      "name": "switch",
+      "title": "Switch",
+      "description": "A pill toggle allowing the user to switch between on and off states.",
+      "dependencies": [
+        "@base-ui/react",
+        "cn"
+      ],
+      "files": [
+        {
+          "path": "registry/marrow/ui/switch.tsx",
+          "type": "registry:ui"
+        }
+      ],
+      "type": "registry:ui"
+    },
+    {
+      "name": "table",
+      "title": "Table",
+      "description": "A clean horizontal-divider data table.",
+      "dependencies": [
+        "cn"
+      ],
+      "files": [
+        {
+          "path": "registry/marrow/ui/table.tsx",
+          "type": "registry:ui"
+        }
+      ],
+      "type": "registry:ui"
+    },
+    {
+      "name": "tabs",
+      "title": "Tabs",
+      "description": "Layered sections of content displayed one panel at a time.",
+      "dependencies": [
+        "@base-ui/react",
+        "class-variance-authority",
+        "cn"
+      ],
+      "files": [
+        {
+          "path": "registry/marrow/ui/tabs.tsx",
+          "type": "registry:ui"
+        }
+      ],
+      "type": "registry:ui"
+    },
+    {
+      "name": "textarea",
+      "title": "Textarea",
+      "description": "Displays a styled multi-line text input.",
+      "dependencies": [
+        "cn"
+      ],
+      "files": [
+        {
+          "path": "registry/marrow/ui/textarea.tsx",
+          "type": "registry:ui"
+        }
+      ],
+      "type": "registry:ui"
+    },
+    {
+      "name": "tooltip",
+      "title": "Tooltip",
+      "description": "Displays short contextual information on hover or focus.",
+      "dependencies": [
+        "@base-ui/react",
+        "cn"
+      ],
+      "files": [
+        {
+          "path": "registry/marrow/ui/tooltip.tsx",
+          "type": "registry:ui"
+        }
+      ],
+      "type": "registry:ui"
+    },
+    {
+      "name": "plane-chip",
+      "title": "Plane Chip",
+      "description": "Displays Intended (solid) or Observed untrusted (dashed) plane ownership chips.",
+      "registryDependencies": [
+        "utils"
+      ],
+      "files": [
+        {
+          "path": "registry/marrow/blocks/plane-chip.tsx",
+          "type": "registry:component"
+        }
+      ],
+      "type": "registry:block"
+    },
+    {
+      "name": "status-dot",
+      "title": "Status Dot",
+      "description": "Flat 6px dot or diamond status indicator always paired with required text.",
+      "registryDependencies": [
+        "utils"
+      ],
+      "files": [
+        {
+          "path": "registry/marrow/blocks/status-dot.tsx",
+          "type": "registry:component"
+        }
+      ],
+      "type": "registry:block"
+    },
+    {
+      "name": "secret-pill",
+      "title": "Secret Pill",
+      "description": "Renders secret_ref URIs as masked monospace chips and redacts malformed values.",
+      "registryDependencies": [
+        "utils",
+        "secret-mask"
+      ],
+      "files": [
+        {
+          "path": "registry/marrow/blocks/secret-pill.tsx",
+          "type": "registry:component"
+        }
+      ],
+      "type": "registry:block"
+    },
+    {
+      "name": "owner-lock",
+      "title": "Owner Lock",
+      "description": "Shows external Field Owner lock icon and principal identifier.",
+      "registryDependencies": [
+        "utils",
+        "icons"
+      ],
+      "files": [
+        {
+          "path": "registry/marrow/blocks/owner-lock.tsx",
+          "type": "registry:component"
+        }
+      ],
+      "type": "registry:block"
+    },
+    {
+      "name": "drift-banner",
+      "title": "Drift Banner",
+      "description": "Inline Drift notice with Adopt Observed into Branch trigger.",
+      "registryDependencies": [
+        "utils",
+        "button",
+        "status-dot"
+      ],
+      "files": [
+        {
+          "path": "registry/marrow/blocks/drift-banner.tsx",
+          "type": "registry:component"
+        }
+      ],
+      "type": "registry:block"
+    }
+  ]
+}

@@ -1,5 +1,5 @@
 import React from "react";
-import "../styles/primitives.css";
+import { cn } from "cn";
 
 export interface SurfaceProps
   extends Omit<
@@ -24,19 +24,19 @@ export function Surface({
   role,
   ...rest
 }: SurfaceProps): React.JSX.Element {
-  const classes = [
-    "marrow-surface",
-    `marrow-surface--border-${border}`,
-    padded ? "marrow-surface--padded" : "",
-    className ?? "",
-  ]
-    .filter(Boolean)
-    .join(" ");
-
   return (
     <Component
       {...rest}
-      className={classes}
+      className={cn(
+        "bg-card text-card-foreground",
+        border === "all" && "rounded-xl border border-border shadow-2xs",
+        border === "bottom" && "border-b border-border",
+        border === "top" && "border-t border-border",
+        border === "left" && "border-l border-border",
+        border === "right" && "border-r border-border",
+        padded && "p-5",
+        className,
+      )}
       aria-label={ariaLabel}
       role={role ?? (Component === "div" && ariaLabel ? "region" : undefined)}
     >
