@@ -13,7 +13,7 @@ import (
 )
 
 func (s *Server) handleUIBootstrap(w http.ResponseWriter, r *http.Request) {
-	ctx, cap, bp := r.Context(), capFromCtx(r.Context()), s.overlay.bootstrapPayload()
+	ctx, cap, bp := r.Context(), capFromCtx(r.Context()), s.currentOverlay().bootstrapPayload()
 	bp.Principal = &bootstrapPrincipal{PrincipalID: redactLogString(cap.PrincipalID), PrincipalType: redactLogString(cap.PrincipalType), CanRevertForce: cap.PrincipalType == "human" && cap.AllowsOperation("revert:force")}
 	byKind, bundleByKind := make(map[string]schema.KindDescriptor, len(bp.Kinds)), map[string]string{}
 	for _, kd := range bp.Kinds {

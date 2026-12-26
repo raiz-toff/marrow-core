@@ -30,9 +30,11 @@ var (
 
 // Overlay holds resolved workspace/system/embedded packs, plugins, UI overrides, and derived field policy.
 type Overlay struct {
-	Layers       []string
-	SecretFields map[string][]string
-	FieldRules   map[string]map[string]ownership.FieldRule
+	Layers              []string
+	SecretFields        map[string][]string
+	FieldSensitivities  map[string]map[string]string
+	FieldRules          map[string]map[string]ownership.FieldRule
+	PluginSandboxOrigin string
 
 	policyRules []schema.CELPolicySpec
 	ddlPlan     kernel.BundleDDLPlan
@@ -41,16 +43,24 @@ type Overlay struct {
 	blueprints  []schema.BlueprintDescriptor
 	packs       map[string]packState
 	plugins     map[string]pluginState
+	themePacks  map[string]themePackState
 	byAsset     map[string]map[string][]byte
 	theme       *schema.ThemeOverride
 	views       *schema.ViewsOverride
 	extraDis    []disabledEntry
 }
 
+type themePackState struct {
+	id, version, source, reason string
+	active                      bool
+	entries                     []schema.ThemePackEntry
+}
+
 type packState struct {
 	id, version, source, reason, entryPath string
 	active                                 bool
 	secretFields                           map[string][]string
+	fieldSensitivities                     map[string]map[string]string
 	fieldPlanes                            map[string]map[string]string
 	fieldOwners                            map[string]map[string]string
 	policyRules                            []schema.CELPolicySpec
@@ -108,7 +118,23 @@ type bootstrapPlugin struct {
 type bootstrapTheme struct {
 	ColorScheme string            `json:"color_scheme"`
 	Density     string            `json:"density"`
+	Locked      bool              `json:"locked,omitempty"`
 	Tokens      map[string]string `json:"tokens"`
+}
+
+type bootstrapThemePack struct {
+	ID          string            `json:"id"`
+	Version     string            `json:"version"`
+	Name        string            `json:"name"`
+	ColorScheme string            `json:"color_scheme"`
+	Density     string            `json:"density"`
+	Tokens      map[string]string `json:"tokens"`
+	Source      string            `json:"source"`
+}
+
+type lockedViewsDTO struct {
+	Theme bool            `json:"theme"`
+	Kinds map[string]bool `json:"kinds"`
 }
 
 type bootstrapPrincipal struct {
@@ -125,14 +151,16 @@ type bootstrapPayload struct {
 	Kinds      []schema.KindDescriptor      `json:"kinds"`
 	Relations  []schema.RelationDescriptor  `json:"relations"`
 	Blueprints []schema.BlueprintDescriptor `json:"blueprints,omitempty"`
-	Plugins    []bootstrapPlugin            `json:"plugins"`
-	Packs      []bootstrapPack              `json:"packs"`
-	Disabled   []disabledEntry              `json:"disabled"`
+	Plugins     []bootstrapPlugin            `json:"plugins"`
+	Packs       []bootstrapPack              `json:"packs"`
+	Themes      []bootstrapThemePack         `json:"themes"`
+	LockedViews lockedViewsDTO               `json:"locked_views"`
+	Disabled    []disabledEntry              `json:"disabled"`
 }
 
 // LoadOverlay merges embedded < system < workspace layers with containment and no-downgrade shadowing.
 func LoadOverlay(workspaceDir, systemDir string, pubKeys map[string]ed25519.PublicKey) (*Overlay, error) {
-	ov := &Overlay{Layers: []string{"embedded"}, SecretFields: map[string][]string{}, FieldRules: map[string]map[string]ownership.FieldRule{}, packs: map[string]packState{}, plugins: map[string]pluginState{}, byAsset: map[string]map[string][]byte{}}
+	ov := &Overlay{Layers: []string{"embedded"}, SecretFields: map[string][]string{}, FieldSensitivities: map[string]map[string]string{}, FieldRules: map[string]map[string]ownership.FieldRule{}, packs: map[string]packState{}, plugins: map[string]pluginState{}, themePacks: map[string]themePackState{}, byAsset: map[string]map[string][]byte{}}
 	sysDir := strings.TrimSpace(systemDir)
 	if sysDir == "" {
 		sysDir = defaultSystemOverlayDir
@@ -222,7 +250,50 @@ func readContainedFile(rootReal, target string) ([]byte, bool, error) {
 func (ov *Overlay) applyLayer(layer, rootReal string, pubKeys map[string]ed25519.PublicKey) {
 	ov.loadPacksDir(layer, rootReal, pubKeys)
 	ov.loadPluginsDir(layer, rootReal)
+	ov.loadThemePacksDir(layer, rootReal, filepath.Join(rootReal, "themes"))
 	ov.loadUIOverrides(layer, rootReal)
+}
+
+func (ov *Overlay) loadThemePacksDir(layer, rootReal, rawDir string) {
+	dirPath, info, err := resolveContained(rootReal, rawDir)
+	if err != nil || !info.IsDir() {
+		return
+	}
+	entries, err := os.ReadDir(dirPath)
+	if err != nil {
+		return
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+	for _, e := range entries {
+		name := e.Name()
+		ext := strings.ToLower(filepath.Ext(name))
+		var target string
+		if e.IsDir() {
+			target = filepath.Join(dirPath, name, "theme.yaml")
+		} else if ext == ".yaml" || ext == ".yml" {
+			target = filepath.Join(dirPath, name)
+		} else {
+			continue
+		}
+		raw, present, rErr := readContainedFile(rootReal, target)
+		if rErr != nil {
+			ov.themePacks[name] = themePackState{id: name, source: layer, reason: "THEME_PACK_INVALID"}
+			continue
+		}
+		if !present {
+			continue
+		}
+		tp, diags := schema.LoadThemePack(raw)
+		if len(diags) > 0 {
+			key := name
+			if tp.ID != "" {
+				key = tp.ID
+			}
+			ov.themePacks[key] = themePackState{id: key, version: tp.Version, source: layer, reason: "THEME_PACK_INVALID"}
+			continue
+		}
+		ov.themePacks[tp.ID] = themePackState{id: tp.ID, version: tp.Version, source: layer, active: true, entries: tp.Themes}
+	}
 }
 
 func (ov *Overlay) loadPacksDir(layer, rootReal string, pubKeys map[string]ed25519.PublicKey) {
@@ -270,6 +341,11 @@ func (ov *Overlay) loadPacksDir(layer, rootReal string, pubKeys map[string]ed255
 			ov.packs[id] = packState{id: id, version: version, source: layer, reason: "PACK_INVALID"}
 			continue
 		}
+		fSens, sensErr := schema.ExtractPackFieldSensitivity(entryPath)
+		if sensErr != nil {
+			ov.packs[id] = packState{id: id, version: version, source: layer, reason: "PACK_INVALID"}
+			continue
+		}
 		polRules, ruleErr := schema.ExtractPackPolicyRules(entryPath)
 		if ruleErr != nil {
 			ov.packs[id] = packState{id: id, version: version, source: layer, reason: "PACK_INVALID"}
@@ -281,7 +357,7 @@ func (ov *Overlay) loadPacksDir(layer, rootReal string, pubKeys map[string]ed255
 			continue
 		}
 		bps, _ := schema.ExtractPackBlueprints(entryPath)
-		ov.packs[id] = packState{id: id, version: version, source: layer, entryPath: entryPath, active: true, secretFields: sf, fieldPlanes: fp, fieldOwners: fo, policyRules: polRules, kinds: kinds, relations: rels, blueprints: bps}
+		ov.packs[id] = packState{id: id, version: version, source: layer, entryPath: entryPath, active: true, secretFields: sf, fieldSensitivities: fSens, fieldPlanes: fp, fieldOwners: fo, policyRules: polRules, kinds: kinds, relations: rels, blueprints: bps}
 	}
 }
 
@@ -306,6 +382,9 @@ func (ov *Overlay) loadPluginsDir(layer, rootReal string) {
 			ov.plugins[name] = pluginState{id: name, source: layer, reason: "PLUGIN_INVALID"}
 			continue
 		}
+		if e.IsDir() {
+			ov.loadThemePacksDir("plugin", rootReal, filepath.Join(entryPath, "themes"))
+		}
 		list, rep, loadErr := schema.LoadVerifiedPlugin(entryPath)
 		if loadErr != nil || len(list) == 0 {
 			ov.plugins[name] = pluginState{id: name, source: layer, reason: "PLUGIN_INVALID"}
@@ -325,7 +404,7 @@ func (ov *Overlay) loadPluginsDir(layer, rootReal string) {
 				ov.plugins[id] = pluginState{id: id, version: p.Version, source: layer, reason: "PLUGIN_INVALID"}
 				continue
 			}
-			if p.Tier == "webview_iframe" && p.Profile == "profile_1" {
+			if p.Tier == "webview_iframe" && p.Profile == "profile_1" && ov.PluginSandboxOrigin == "" {
 				ov.plugins[id] = pluginState{id: id, version: p.Version, source: layer, reason: profile1ErrorCode}
 				continue
 			}
@@ -375,6 +454,7 @@ func (ov *Overlay) loadUIOverrides(layer, rootReal string) {
 
 func (ov *Overlay) rebuildIndexes() {
 	ov.SecretFields = map[string][]string{}
+	ov.FieldSensitivities = map[string]map[string]string{}
 	ov.FieldRules = map[string]map[string]ownership.FieldRule{}
 	ov.policyRules = nil
 	ov.ddlPlan = kernel.BundleDDLPlan{}
@@ -410,6 +490,14 @@ func (ov *Overlay) rebuildIndexes() {
 		}
 		for kind, fields := range p.secretFields {
 			ov.SecretFields[kind] = appendUnique(ov.SecretFields[kind], fields...)
+		}
+		for kind, sm := range p.fieldSensitivities {
+			if ov.FieldSensitivities[kind] == nil {
+				ov.FieldSensitivities[kind] = map[string]string{}
+			}
+			for field, level := range sm {
+				ov.FieldSensitivities[kind][field] = level
+			}
 		}
 		for kind, planes := range p.fieldPlanes {
 			if ov.FieldRules[kind] == nil {
@@ -523,17 +611,23 @@ func (ov *Overlay) bootstrapPayload() bootstrapPayload {
 		if ov.theme.Density != "" {
 			th.Density = redactLogString(ov.theme.Density)
 		}
+		th.Locked = ov.theme.Locked
 		for k, v := range ov.theme.Tokens {
 			th.Tokens[redactLogString(k)] = redactLogString(v)
 		}
 	}
+	locked := lockedViewsDTO{Theme: th.Locked, Kinds: map[string]bool{}}
 	views := schema.ViewsOverride{Kinds: map[string]schema.KindViewOverride{}}
 	if ov.views != nil {
 		for kind, kv := range ov.views.Kinds {
 			clean := schema.KindViewOverride{
+				Locked:        kv.Locked,
 				ListColumns:   redactStrings(kv.ListColumns),
 				FieldSections: redactStrings(kv.FieldSections),
 				DefaultPlugin: redactLogString(kv.DefaultPlugin),
+			}
+			if kv.Locked {
+				locked.Kinds[redactLogString(kind)] = true
 			}
 			if kv.DefaultSort != nil {
 				clean.DefaultSort = &struct {
@@ -571,6 +665,26 @@ func (ov *Overlay) bootstrapPayload() bootstrapPayload {
 			disabled = append(disabled, disabledEntry{Kind: "plugin", ID: redactLogString(p.id), Version: redactLogString(p.version), Source: redactLogString(p.source), Reason: redactLogString(p.reason)})
 		}
 	}
+	themes := make([]bootstrapThemePack, 0)
+	for _, tp := range ov.themePacks {
+		if tp.active {
+			for _, ent := range tp.entries {
+				toks := make(map[string]string, len(ent.Tokens))
+				for k, v := range ent.Tokens {
+					toks[redactLogString(k)] = redactLogString(v)
+				}
+				themes = append(themes, bootstrapThemePack{ID: redactLogString(tp.id), Version: redactLogString(tp.version), Name: redactLogString(ent.Name), ColorScheme: ent.ColorScheme, Density: ent.Density, Tokens: toks, Source: redactLogString(tp.source)})
+			}
+		} else {
+			disabled = append(disabled, disabledEntry{Kind: "theme_pack", ID: redactLogString(tp.id), Version: redactLogString(tp.version), Source: redactLogString(tp.source), Reason: redactLogString(tp.reason)})
+		}
+	}
+	sort.Slice(themes, func(i, j int) bool {
+		if themes[i].ID != themes[j].ID {
+			return themes[i].ID < themes[j].ID
+		}
+		return themes[i].Name < themes[j].Name
+	})
 	sort.Slice(packs, func(i, j int) bool { return packs[i].ID < packs[j].ID })
 	sort.Slice(plugins, func(i, j int) bool { return plugins[i].ID < plugins[j].ID })
 	sort.Slice(disabled, func(i, j int) bool {
@@ -579,7 +693,7 @@ func (ov *Overlay) bootstrapPayload() bootstrapPayload {
 		}
 		return disabled[i].ID < disabled[j].ID
 	})
-	return bootstrapPayload{Layers: redactStrings(ov.Layers), Theme: th, Views: views, Kinds: slices.Clone(ov.kinds), Relations: slices.Clone(ov.relations), Blueprints: slices.Clone(ov.blueprints), Plugins: plugins, Packs: packs, Disabled: disabled}
+	return bootstrapPayload{Layers: redactStrings(ov.Layers), Theme: th, Views: views, Kinds: slices.Clone(ov.kinds), Relations: slices.Clone(ov.relations), Blueprints: slices.Clone(ov.blueprints), Plugins: plugins, Packs: packs, Themes: themes, LockedViews: locked, Disabled: disabled}
 }
 
 // ExpandBlueprint resolves an active pack blueprint and expands its Intended entity batch.
@@ -635,7 +749,7 @@ func (ov *Overlay) summary() map[string]any {
 }
 
 func defaultBootstrapPayload() bootstrapPayload {
-	return bootstrapPayload{Layers: []string{"embedded"}, Theme: defaultTheme(), Views: schema.ViewsOverride{Kinds: map[string]schema.KindViewOverride{}}, Kinds: []schema.KindDescriptor{}, Relations: []schema.RelationDescriptor{}, Plugins: []bootstrapPlugin{}, Packs: []bootstrapPack{}, Disabled: []disabledEntry{}}
+	return bootstrapPayload{Layers: []string{"embedded"}, Theme: defaultTheme(), Views: schema.ViewsOverride{Kinds: map[string]schema.KindViewOverride{}}, Kinds: []schema.KindDescriptor{}, Relations: []schema.RelationDescriptor{}, Plugins: []bootstrapPlugin{}, Packs: []bootstrapPack{}, Themes: []bootstrapThemePack{}, LockedViews: lockedViewsDTO{Kinds: map[string]bool{}}, Disabled: []disabledEntry{}}
 }
 
 func defaultTheme() bootstrapTheme {

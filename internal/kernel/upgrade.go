@@ -655,10 +655,23 @@ func (s *PGStore) CutoverSchemaUpgrade(ctx context.Context, upgradeID string) (U
 	summary, _ := json.Marshal(map[string]any{"upgrade_id": upg.UpgradeID, "from_bundle_id": upg.FromBundleID, "to_bundle_id": upg.ToBundleID, "snapshot_id": snapID})
 	sum := sha256.Sum256(summary)
 	outboxSeq, oErr := nextOutboxSeqAndNotifyTx(ctx, tx, br.BranchID)
+	parentSnap := br.LastSnapshotSeq
 	if err = firstErr(pErr, eErr, oErr,
 		execTx(ctx, tx, `UPDATE branches SET pinned_schema_bundle_id=$1,last_snapshot_seq=$2 WHERE branch_id=$3`, upg.ToBundleID, newSnap, br.BranchID),
-		execTx(ctx, tx, `INSERT INTO snapshots (branch_id,snapshot_seq,parent_snapshot_seq,schema_bundle_id,commit_plane,provenance_id) VALUES ($1,$2,$3,$4,'schema',$5)`, br.BranchID, newSnap, br.LastSnapshotSeq, upg.ToBundleID, provID),
-		execTx(ctx, tx, `INSERT INTO provenance_records (provenance_id,branch_id,snapshot_seq,parent_snapshot_seq,principal_id,principal_type,schema_bundle_id,causal_request_id,diff_digest,diff_summary,committed_at) VALUES ($1,$2,$3,$4,'system','system',$5,$6,$7,$8::jsonb,$9)`, provID, br.BranchID, newSnap, br.LastSnapshotSeq, upg.ToBundleID, "upgrade:"+upg.UpgradeID, sum[:], summary, nowUTC),
+		execTx(ctx, tx, `INSERT INTO snapshots (branch_id,snapshot_seq,parent_snapshot_seq,schema_bundle_id,commit_plane,provenance_id) VALUES ($1,$2,$3,$4,'schema',$5)`, br.BranchID, newSnap, parentSnap, upg.ToBundleID, provID),
+		insertProvenanceChainedTx(ctx, tx, provenanceInsert{
+			provenanceID:      provID,
+			branchID:          br.BranchID,
+			snapshotSeq:       newSnap,
+			parentSnapshotSeq: &parentSnap,
+			principalID:       "system",
+			principalType:     "system",
+			schemaBundleID:    upg.ToBundleID,
+			causalRequestID:   "upgrade:" + upg.UpgradeID,
+			diffDigest:        sum[:],
+			diffSummary:       summary,
+			committedAt:       nowUTC,
+		}),
 		execTx(ctx, tx, `INSERT INTO outbox_events (`+outboxCols+`) VALUES ($1::date,$2::bigint,$3,0,$4,$5::uuid,'schema.upgraded',$6,'system',$7,ARRAY['schema'],ARRAY[]::uuid[],$8::jsonb,$9)`, nowUTC.Format("2006-01-02"), br.BranchID, newSnap, outboxSeq, evUUID, upg.ToBundleID, "upgrade:"+upg.UpgradeID, summary, nowUTC),
 	); err != nil {
 		return UpgradeRecord{}, err

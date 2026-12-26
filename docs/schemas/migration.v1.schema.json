@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://marrow.dev/schemas/migration.v1.schema.json",
+  "title": "Marrow Migration Bundle v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["api_version", "pack_id", "from_version", "to_version", "rules"],
+  "properties": {
+    "api_version": { "const": "marrow.migration/v1" },
+    "pack_id": { "type": "string", "minLength": 1 },
+    "from_version": { "type": "string", "minLength": 1 },
+    "to_version": { "type": "string", "minLength": 1 },
+    "signature": { "type": "object" },
+    "rules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["target", "op"],
+        "properties": {
+          "target": { "type": "string" },
+          "plane": { "type": "string", "enum": ["intended"] },
+          "op": { "type": "string" },
+          "value": {},
+          "min": { "type": "number" },
+          "max": { "type": "number" }
+        }
+      }
+    }
+  }
+}

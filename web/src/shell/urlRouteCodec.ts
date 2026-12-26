@@ -1,6 +1,6 @@
 import { isSecretRefUri } from "../api/secretMask";
 
-export type WorkbenchDomain = "entities" | "branches" | "drift" | "ext";
+export type WorkbenchDomain = "entities" | "branches" | "drift" | "ext" | "system";
 export type WorkbenchDrawerId = "diff" | "checks" | "provenance";
 
 export interface WorkbenchQuery {
@@ -96,7 +96,8 @@ function isWorkbenchDomain(value: string): value is WorkbenchDomain {
     value === "entities" ||
     value === "branches" ||
     value === "drift" ||
-    value === "ext"
+    value === "ext" ||
+    value === "system"
   );
 }
 

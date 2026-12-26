@@ -17,8 +17,10 @@
 | `snapshot_id` | *(derived)* | `"<branch_id>@<snapshot_seq>"` | e.g., `"0@0"`, `"0@1"`, `"42@2"` (`S0`/`S1` used in prose only) |
 | `schema_bundle_id` | `text` | `"bndl_<16-hex-sha256>"` | Content-addressed digest of pinned Schema Pack versions |
 | `principal_id` | `text` | `"usr_<uuidv7>"`, `"agt_<uuidv7>"`, `"rcn_<name>"` | Opaque stable identity bound to Capabilities and Provenance |
+| `actor_id` | `text` *(optional)* | `"agt_<uuidv7>"`, `"ext_<id>"` | Optional delegating agent or extension acting for `principal_id` |
 | `drift_id` | `text` | `"drf_<uuidv7>"` | Surrogate ID per Drift episode (re-opening allocates a new ID) |
 | `provenance_id` | `text` | `"prov_<uuidv7>"` | Immutable audit identifier for every committed Mutation / merge |
+| `audit_id` | `text` | `"aud_<uuidv7>"` | Immutable control-plane Security Audit Record identifier |
 | `proposal_id` | `text` | `"prop_<uuidv7>"` | Reviewable Mutation Proposal identifier |
 | `event_id` | `uuid` | Lowercase hyphenated UUIDv7 string | Unique transactional outbox event identifier |
 
@@ -207,6 +209,7 @@ CREATE TABLE provenance_records (
     snapshot_seq          bigint      NOT NULL,
     parent_snapshot_seq   bigint,
     principal_id          text        NOT NULL,
+    actor_id              text,                    -- optional agt_<uuidv7> | ext_<id>
     principal_type        text        NOT NULL,    -- human | agent | reconciler | system
     capability_id         text,
     schema_bundle_id      text        NOT NULL,
@@ -216,8 +219,11 @@ CREATE TABLE provenance_records (
     policy_eval_digest    bytea,
     rationale_ref         text,                    -- <= 512B; stripped by default on agent reads
     reverts_provenance_id text,
+    prev_provenance_hash  bytea       NOT NULL,    -- SHA-256 link per branch_id
+    entry_hash            bytea       NOT NULL,    -- SHA-256 of canonical row + prev_provenance_hash
     committed_at          timestamptz NOT NULL DEFAULT now()
 );
+-- Per-branch_id hash chain advances under branches(branch_id) FOR UPDATE.
 
 -- Valid PG 18+ partitioned PK includes partition_date.
 CREATE TABLE outbox_events (
@@ -255,6 +261,58 @@ CREATE TABLE idempotency_keys (
 CREATE TABLE revoked_principals (
     principal_id  text        PRIMARY KEY,
     min_issued_at timestamptz NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS namespaces (
+    namespace_id            uuid        PRIMARY KEY,
+    name                    text        UNIQUE NOT NULL,
+    description             text,
+    enforce_4eyes_on_admins boolean     NOT NULL DEFAULT false,
+    archived_at             timestamptz,
+    created_at              timestamptz NOT NULL DEFAULT now()
+);
+
+-- GDPR PII directory: erasure nulls PII without breaking audit hash chains.
+CREATE TABLE IF NOT EXISTS auth_principals (
+    principal_id   text        PRIMARY KEY,
+    principal_type text        NOT NULL,
+    external_sub   text        UNIQUE,
+    display_name   text,
+    email          text,
+    erased_at      timestamptz,
+    created_at     timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS auth_credentials (
+    credential_id      text        PRIMARY KEY,
+    principal_id       text        NOT NULL REFERENCES auth_principals(principal_id),
+    adapter_kind       text        NOT NULL,
+    public_key_or_hash bytea       NOT NULL,
+    metadata_json      jsonb       NOT NULL DEFAULT '{}'::jsonb,
+    disabled_at        timestamptz,
+    created_at         timestamptz NOT NULL DEFAULT now()
+);
+
+-- Independent short control-plane tx under pg_advisory_xact_lock(0, 1); zero branches lock contention.
+CREATE TABLE IF NOT EXISTS security_audit_log (
+    audit_seq    bigint      PRIMARY KEY,
+    audit_id     text        UNIQUE NOT NULL, -- aud_<uuidv7>
+    event_kind   text        NOT NULL,
+    principal_id text        NOT NULL,
+    actor_id     text,
+    namespace_id uuid,
+    outcome      text        NOT NULL,
+    reason_code  text,
+    detail_json  jsonb       NOT NULL DEFAULT '{}'::jsonb,
+    prev_hash    bytea       NOT NULL,
+    entry_hash   bytea       NOT NULL,
+    occurred_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS principal_ui_prefs (
+    principal_id text        PRIMARY KEY,
+    prefs_json   jsonb       NOT NULL CHECK (pg_column_size(prefs_json) <= 16384),
+    updated_at   timestamptz NOT NULL DEFAULT now()
 );
 
 -- Soft TTL-bounded pool leases for concurrent pool.allocate_next (ADR-0009).

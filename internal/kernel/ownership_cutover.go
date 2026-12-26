@@ -568,20 +568,26 @@ func finalizeCutoverAuditTx(ctx context.Context, tx pgx.Tx, mainBranch BranchRec
 		"entity_ids":        sampleIDs,
 	})
 
-	var capID, ratRef *string
-	if n.capabilityID != "" {
-		capID = &n.capabilityID
-	}
-	if n.rationaleRef != "" {
-		ratRef = &n.rationaleRef
-	}
-
+	parentSnap := mainBranch.LastSnapshotSeq
 	if err := firstErr(pErr, eErr, sErr, oJSONErr,
 		execTx(ctx, tx, `UPDATE branches SET last_snapshot_seq=$1,last_intended_seq=$2,last_observed_seq=$3 WHERE branch_id=0`, newSnapSeq, nextI, nextO),
 		execTx(ctx, tx, `INSERT INTO snapshots (branch_id,snapshot_seq,parent_snapshot_seq,schema_bundle_id,commit_plane,provenance_id,committed_at) VALUES (0,$1,$2,$3,$4,$5,$6)`,
-			newSnapSeq, mainBranch.LastSnapshotSeq, mainBranch.PinnedSchemaBundleID, n.plane, provID, nowUTC),
-		execTx(ctx, tx, `INSERT INTO provenance_records (provenance_id,branch_id,snapshot_seq,parent_snapshot_seq,principal_id,principal_type,capability_id,schema_bundle_id,causal_request_id,diff_digest,diff_summary,rationale_ref,committed_at) VALUES ($1,0,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12)`,
-			provID, newSnapSeq, mainBranch.LastSnapshotSeq, n.principalID, n.principalType, capID, mainBranch.PinnedSchemaBundleID, n.causalReqID, diffSum[:], summaryJSON, ratRef, nowUTC),
+			newSnapSeq, parentSnap, mainBranch.PinnedSchemaBundleID, n.plane, provID, nowUTC),
+		insertProvenanceChainedTx(ctx, tx, provenanceInsert{
+			provenanceID:      provID,
+			branchID:          0,
+			snapshotSeq:       newSnapSeq,
+			parentSnapshotSeq: &parentSnap,
+			principalID:       n.principalID,
+			principalType:     n.principalType,
+			capabilityID:      n.capabilityID,
+			schemaBundleID:    mainBranch.PinnedSchemaBundleID,
+			causalRequestID:   n.causalReqID,
+			diffDigest:        diffSum[:],
+			diffSummary:       summaryJSON,
+			rationaleRef:      n.rationaleRef,
+			committedAt:       nowUTC,
+		}),
 	); err != nil {
 		return OwnershipCutoverResult{}, err
 	}

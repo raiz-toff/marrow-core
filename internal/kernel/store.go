@@ -66,6 +66,21 @@ type KernelStore interface {
 	GetProvenance(ctx context.Context, provenanceID string) (ProvenanceRecord, bool, error)
 	ListBranchProvenance(ctx context.Context, branchID int64, limit int) ([]ProvenanceRecord, error)
 	IsPrincipalRevoked(ctx context.Context, principalID string, issuedAt time.Time) (bool, error)
+	RevokePrincipal(ctx context.Context, principalID string, minIssuedAt time.Time) error
+	ClearPrincipalRevocation(ctx context.Context, principalID string) error
+	AppendSecurityAudit(ctx context.Context, entry SecurityAuditEntry) (SecurityAuditRecord, error)
+	VerifyAuditChains(ctx context.Context, branchID *int64) (AuditVerifyReport, error)
+	UpsertAuthPrincipal(ctx context.Context, rec AuthPrincipalRecord) error
+	EraseAuthPrincipalPII(ctx context.Context, principalID string) error
+	UpsertAuthCredential(ctx context.Context, rec AuthCredentialRecord) error
+	ListAuthCredentials(ctx context.Context, principalID, adapterKind string) ([]AuthCredentialRecord, error)
+	DisableAuthCredential(ctx context.Context, credentialID string) error
+	GetNamespace4Eyes(ctx context.Context, namespaceID string) (bool, error)
+	ListNamespaces(ctx context.Context, includeArchived bool) ([]NamespaceRecord, error)
+	CreateNamespace(ctx context.Context, rec NamespaceRecord) (NamespaceRecord, error)
+	UpdateNamespace(ctx context.Context, idOrName string, description *string, enforce4Eyes *bool, archived *bool) (NamespaceRecord, error)
+	GetPrincipalUIPrefs(ctx context.Context, principalID string) ([]byte, error)
+	PutPrincipalUIPrefs(ctx context.Context, principalID string, prefsJSON []byte) error
 	LoadManagedOwners(ctx context.Context, kindID string, entityIDs []string) (map[string]string, error)
 	CutoverManagedFields(ctx context.Context, req OwnershipCutoverRequest) (OwnershipCutoverResult, error)
 	CreateProposal(ctx context.Context, spec ProposalRecord) (ProposalRecord, error)
@@ -80,6 +95,9 @@ type KernelStore interface {
 	PollOutbox(ctx context.Context, cursor string, limit int) ([]OutboxEvent, string, error)
 	ListenOutbox(ctx context.Context, onSignal func()) error
 	RunGCBatch(ctx context.Context, cfg GCConfig) (GCReport, error)
+	InspectSlotBloat(ctx context.Context) ([]IndexBloatStat, error)
+	RunSlotMaintenance(ctx context.Context, thresholdPct float64, dryRun bool) (MaintenanceReport, error)
+	RotateRestoreEpoch(ctx context.Context) (oldEpoch, newEpoch string, err error)
 	Close()
 }
 

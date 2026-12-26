@@ -38,6 +38,7 @@ type Capability struct {
 	CapVersion        string        `json:"cap_version"`
 	TokenID           string        `json:"token_id"`
 	PrincipalID       string        `json:"principal_id"`
+	ActorID           string        `json:"actor_id,omitempty"`
 	PrincipalType     string        `json:"principal_type"`
 	IssuedAt          time.Time     `json:"iat"`
 	NotBefore         *time.Time    `json:"nbf,omitempty"`
@@ -46,9 +47,10 @@ type Capability struct {
 	AllowedBranches   []string      `json:"allowed_branches"`
 	AllowedPlanes     []string      `json:"allowed_planes"`
 	AllowedOperations []string      `json:"allowed_operations"`
-	SchemaScopes      []SchemaScope `json:"schema_scopes"`
-	MaxEntitiesBatch  int           `json:"max_entities_per_batch"`
-	DelegationDepth   int           `json:"delegation_depth"`
+	SchemaScopes          []SchemaScope `json:"schema_scopes"`
+	MaxEntitiesBatch      int           `json:"max_entities_per_batch"`
+	MaxMutationsPerMinute int           `json:"max_mutations_per_minute,omitempty"`
+	DelegationDepth       int           `json:"delegation_depth"`
 }
 
 // KeyEntry pairs an Ed25519 public key with its identifier and validity window.

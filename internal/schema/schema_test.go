@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -333,4 +334,67 @@ rules:
 			t.Fatalf("expected YAML_SIZE_LIMIT_EXCEEDED, got %+v", diags)
 		}
 	})
+}
+
+func TestValidatePack_FieldSensitivityAndExtract(t *testing.T) {
+	validPack := `
+api_version: marrow.pack/v1
+id: sec.core
+version: 1.0.0
+kernel_api_range: ">=1.0.0 <2.0.0"
+schema_kinds:
+  - name: Contact
+    fields:
+      display_name: { type: string, plane: intended }
+      public_tag: { type: string, plane: intended, sensitivity: public }
+      team_note: { type: string, plane: intended, sensitivity: internal }
+      secret_code: { type: string, plane: intended, sensitivity: confidential }
+      email: { type: string, plane: intended, sensitivity: pii }
+`
+	if diags := lintPackBytes("pack.yaml", []byte(validPack)); len(diags) != 0 {
+		t.Fatalf("expected valid sensitivities to pass, got %+v", diags)
+	}
+
+	invalidPack := strings.Replace(validPack, "sensitivity: pii", "sensitivity: top_secret", 1)
+	if diags := lintPackBytes("pack.yaml", []byte(invalidPack)); !hasDiagCode(LintReport{Diagnostics: diags}, "INVALID_FIELD_SENSITIVITY") {
+		t.Fatalf("expected INVALID_FIELD_SENSITIVITY, got %+v", diags)
+	}
+
+	dir := t.TempDir()
+	packPath := filepath.Join(dir, "pack.yaml")
+	if err := os.WriteFile(packPath, []byte(validPack), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	kinds, _, err := ExtractPackDescriptors(dir)
+	if err != nil {
+		t.Fatalf("ExtractPackDescriptors: %v", err)
+	}
+	if len(kinds) != 1 {
+		t.Fatalf("expected 1 kind, got %d", len(kinds))
+	}
+	gotDesc := map[string]string{}
+	for _, f := range kinds[0].Fields {
+		gotDesc[f.Name] = f.Sensitivity
+	}
+	wantDesc := map[string]string{
+		"display_name": "public",
+		"public_tag":   "public",
+		"team_note":    "internal",
+		"secret_code":  "confidential",
+		"email":        "pii",
+	}
+	for k, want := range wantDesc {
+		if gotDesc[k] != want {
+			t.Fatalf("descriptor sensitivity[%s] = %q, want %q", k, gotDesc[k], want)
+		}
+	}
+
+	sensMap, err := ExtractPackFieldSensitivity(dir)
+	if err != nil {
+		t.Fatalf("ExtractPackFieldSensitivity: %v", err)
+	}
+	gotMap := sensMap["sec.core.Contact"]
+	if len(gotMap) != 3 || gotMap["team_note"] != "internal" || gotMap["secret_code"] != "confidential" || gotMap["email"] != "pii" {
+		t.Fatalf("ExtractPackFieldSensitivity mismatch: %+v", sensMap)
+	}
 }

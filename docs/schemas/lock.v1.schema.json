@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://marrow.dev/schemas/lock.v1.schema.json",
+  "title": "Marrow Workspace Lockfile v1",
+  "type": "object",
+  "required": ["api_version", "extensions"],
+  "properties": {
+    "api_version": { "const": "marrow.lock/v1" },
+    "extensions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "version", "bundle_digest"],
+        "properties": {
+          "id": { "type": "string" },
+          "kind": { "type": "string" },
+          "version": { "type": "string" },
+          "bundle_digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
+        }
+      }
+    }
+  }
+}

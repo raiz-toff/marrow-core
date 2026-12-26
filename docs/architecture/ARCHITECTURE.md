@@ -15,14 +15,14 @@ Each function lives inside the domain package that owns its invariant.
 | Path | Owning Module | Invariant / Responsibility |
 | :--- | :--- | :--- |
 | `cmd/marrow/` | Entrypoint | Wires flags, config, signal shutdown, HTTP/gRPC listeners, and CLI subcommands. |
-| `internal/kernel/` | `KernelStore` | PostgreSQL 18 `pgx/v5` pool (`PrepareConn` `ddl_epoch` sync), Branch overlay SQL, 4 Constraint Slot Tables, `pool_leases`, Drift, Provenance, `outbox_events`, `idempotency_keys`, bounded GC. |
-| `internal/schema/` | `SchemaPackRegistry` | `marrow.pack/v1` parser, Ed25519 signature verifier, semver delta classifier, `ui_hints` / `blueprints` / `secret_ref` static validator, Migration Bundle runner. |
+| `internal/kernel/` | `KernelStore` | PostgreSQL 18 `pgx/v5` pool (`PrepareConn` `ddl_epoch` sync), Branch overlay SQL, 4 Constraint Slot Tables, `pool_leases`, Drift, Provenance, `security_audit_log`, `auth_principals`, `auth_credentials`, `principal_ui_prefs`, `namespaces`, `outbox_events`, `idempotency_keys`, bounded GC. |
+| `internal/schema/` | `SchemaPackRegistry` | `marrow.pack/v1`, `marrow.theme/v1`, and `marrow.catalog/v1` parsers, Ed25519 signature verifier, `.tar.gz`/OCI bundle checks, `sensitivity` tags, semver delta classifier, `ui_hints` / `blueprints` / `secret_ref` validator, Migration Bundle runner. |
 | `internal/cel/` | `CelEvaluator` | `cel-go` compiler, `checker.CostEstimator` (`<= 10000`), bounded `ref()`/`incoming()`/`outgoing()`/`sum()` host bindings. |
-| `internal/auth/` | `AuthGate` | OIDC/mTLS identity check, PASETO `v4.public` verifier, `revoked_principals`, Capability scope checks, `namespace_id` authorization. |
+| `internal/auth/` | `AuthGate` | Pluggable Auth Adapters, `marrow.acl/v1` policy loader, PASETO `v4.public` verifier, `revoked_principals`, `actor_id` delegation, Capability scope checks, `namespace_id` authorization. |
 | `internal/ownership/` | `OwnershipGate` | Plane ownership checks (`intended`, `observed`, `paired`), `managed_fields` attribution, `207` per-plane auth split, lock-time `entity_filter`. |
 | `internal/mcp/` | Agent Control Surface | Fixed 13-method progressive-disclosure MCP/JSON-RPC handler, token/byte budgets, default `untrusted_observed` stripping, retry-loop hash ring. |
-| `internal/api/` | HTTP / gRPC Transport | Snapshot reads, Reconciler Dual-Plane ingest, outbox polling + `pg_notify`, CSP static asset server for Tier A/B UI Extensions, `embed.FS` Host Shell serving. |
-| `internal/cli/` | Contributor CLIs | `marrow init pack`, `marrow init plugin`, `marrow pack lint`, `marrow plugin verify`, `marrow pack test`, and `marrow repo check`. |
+| `internal/api/` | HTTP / SSE Transport | OpenAPI 3.1 HTTP/JSON + SSE v1 baseline, OIDC/IAP/mTLS edge auth, Reconciler ingest, outbox polling + `pg_notify`, `GET /v1/extensions/catalog`, auth/namespaces/preferences/upgrades/reload routes, Profile 1/2 sandbox serving, `embed.FS` Host Shell. |
+| `internal/cli/` | Contributor CLIs | `init pack`, `init plugin`, `pack lint`, `plugin verify`, `pack test`, `auth`, `audit verify`, `data`, `extension`, `workspace upgrade`, and `repo check`. |
 | `web/` | Core Host Shell | Single-primitive zinc-neutral React shell (`DESIGN.md`), 6 zero-plugin views, `HostSdkBridge`, `DeclarativeRenderer`, `TokenSyncService`. Built into `internal/api/static/` for `embed.FS`. |
 | `internal/repocheck/` | `repocheck` | Stdlib-only `go/types` + `go/ast` checks enforcing `GOV-01`–`GOV-11` (single-impl interfaces, junk folders, raw SQL/`SELECT *`, ASD-STE100). |
 | `tools/repocheck/` | CI Wrapper | Thin CLI wrapper invoking `internal/repocheck` for standalone CI runs. |
@@ -102,6 +102,13 @@ Only these seams justify interfaces in v1. Do not add 1:1 wrapper interfaces els
 | `marrow pack lint <dir> [--json]` | Offline (`< 200 ms`) | Validates manifest, planes, `secret_ref`, `ui_hints`, `blueprints`, and static CEL cost. |
 | `marrow plugin verify <dir> [--json]` | Offline (`< 200 ms`) | Validates slot manifest, digest/size caps, CSP, and Profile 2 `ArrayBuffer` rules. |
 | `marrow pack test <dir> [--dsn \| --ephemeral-pg18]` | Live PG 18 | Compiles and tests fixtures and Migration Bundles inside a rolled-back Branch. |
+| `marrow auth` | Control Plane | Manages auth adapters, credentials, policy reloads, and OS-local break-glass tokens. |
+| `marrow audit verify` | Audit Gate | Verifies SHA-256 hash chains across `provenance_records` and `security_audit_log`. |
+| `marrow data import\|export` | Branch Data | Stages bulk imports onto Branches and exports scoped Branch snapshots. |
+| `marrow db maintenance\|rotate-restore-epoch` | Live PG 18 | Runs slot bloat reindexing, 90-day Drift GC, and `restore_epoch` PITR rotation. |
+| `marrow extension` | Extensions | Installs, verifies, enables, disables, or reloads signed UI Extensions and Theme Packs. |
+| `marrow extension search` | Catalog Seam | Queries configured `marrow.catalog/v1` registries for signed packs, plugins, and themes. |
+| `marrow workspace upgrade` | Live PG 18 | Executes signed Migration Bundles and reports cutover progress or violations. |
 | `marrow repo check` | CI Gate | Executes `GOV-01`–`GOV-11` anti-bloat, import-DAG, SQL, and ASD-STE100 checks. |
 
 ---

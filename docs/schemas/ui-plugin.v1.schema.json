@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://marrow.dev/schemas/ui-plugin.v1.schema.json",
+  "title": "Marrow UI Plugin Manifest v1",
+  "type": "object",
+  "required": ["api_version"],
+  "properties": {
+    "api_version": { "const": "marrow.ui/v1" },
+    "id": { "type": "string" },
+    "version": { "type": "string" },
+    "sdk_protocol_range": { "type": "string" },
+    "signature": { "type": "object" },
+    "entrypoint": {
+      "type": "object",
+      "properties": {
+        "tier": { "type": "string", "enum": ["declarative_worker", "webview_iframe"] },
+        "profile": { "type": "string", "enum": ["profile_1", "profile_2"] },
+        "index": { "type": "string" },
+        "bundle_digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
+      }
+    },
+    "slots": { "type": "array", "items": { "type": "object" } },
+    "requested_capabilities": { "type": "object" },
+    "network_policy": { "type": "object" },
+    "ui_extensions": { "type": "array", "items": { "type": "object" } }
+  }
+}

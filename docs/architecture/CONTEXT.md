@@ -103,3 +103,9 @@ A time-bounded retention hold preventing background history compaction from remo
 **Cold Rebase**
 The state an open Branch enters after its Hot Pin expires.
 Delta rows stay intact, hot retention releases, and merging requires re-validation against head.
+
+**Theme Pack**
+A signed, non-executable bundle of named light and dark design token palettes extending Marrow's visual appearance without raw CSS.
+
+**Security Audit Record**
+An immutable, hash-chained control-plane audit entry recording authentication, revocation, policy reload, data export, and break-glass events.

@@ -29,6 +29,7 @@ type MergeConflict struct {
 type MergeRequest struct {
 	SourceBranchID, TargetBranchID               int64
 	ExpectedBundleID, PrincipalID, PrincipalType string
+	ActorID                                      string
 	CausalRequestID, ProposalID, IdempotencyKey  string
 	ExpectedIntendedSeq                          *int64
 	TokenIssuedAt                                time.Time
@@ -792,26 +793,28 @@ func finalizeMergeTx(ctx context.Context, tx pgx.Tx, req MergeRequest, target Br
 	summaryJSON, mErr := json.Marshal(map[string]any{"snapshot_id": snapID, "provenance_id": provID, "commit_plane": commitPlane, "source_branch_id": req.SourceBranchID, "entity_count": len(entities), "edge_count": len(edges), "relation_count": len(rels), "partial_rejected": req.PartialRejected, "drift_ids": driftIDs, "changes": masked, "relations": maskedRels})
 	digestRaw, _ := json.Marshal([]any{masked, maskedRels})
 	diffSum := sha256.Sum256(digestRaw)
-	var propID, capID, ratRef, revID *string
-	if req.ProposalID != "" {
-		propID = &req.ProposalID
-	}
-	if req.CapabilityID != "" {
-		capID = &req.CapabilityID
-	}
-	if req.RationaleRef != "" {
-		ratRef = &req.RationaleRef
-	}
-	if req.RevertsProvenanceID != "" {
-		revID = &req.RevertsProvenanceID
-	}
-	var polDigest []byte
-	if len(req.PolicyEvalDigest) > 0 {
-		polDigest = req.PolicyEvalDigest
-	}
+	parentSnap := target.LastSnapshotSeq
 	if err := firstErr(pErr, eErr, mErr,
-		execTx(ctx, tx, `INSERT INTO snapshots (branch_id,snapshot_seq,parent_snapshot_seq,schema_bundle_id,commit_plane,provenance_id) VALUES ($1,$2,$3,$4,$5,$6)`, target.BranchID, newSnapSeq, target.LastSnapshotSeq, target.PinnedSchemaBundleID, commitPlane, provID),
-		execTx(ctx, tx, `INSERT INTO provenance_records (provenance_id,proposal_id,branch_id,snapshot_seq,parent_snapshot_seq,principal_id,principal_type,capability_id,schema_bundle_id,causal_request_id,diff_digest,diff_summary,policy_eval_digest,rationale_ref,reverts_provenance_id,committed_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15,$16)`, provID, propID, target.BranchID, newSnapSeq, target.LastSnapshotSeq, req.PrincipalID, req.PrincipalType, capID, target.PinnedSchemaBundleID, req.CausalRequestID, diffSum[:], summaryJSON, polDigest, ratRef, revID, nowUTC),
+		execTx(ctx, tx, `INSERT INTO snapshots (branch_id,snapshot_seq,parent_snapshot_seq,schema_bundle_id,commit_plane,provenance_id) VALUES ($1,$2,$3,$4,$5,$6)`, target.BranchID, newSnapSeq, parentSnap, target.PinnedSchemaBundleID, commitPlane, provID),
+		insertProvenanceChainedTx(ctx, tx, provenanceInsert{
+			provenanceID:        provID,
+			proposalID:          req.ProposalID,
+			branchID:            target.BranchID,
+			snapshotSeq:         newSnapSeq,
+			parentSnapshotSeq:   &parentSnap,
+			principalID:         req.PrincipalID,
+			actorID:             req.ActorID,
+			principalType:       req.PrincipalType,
+			capabilityID:        req.CapabilityID,
+			schemaBundleID:      target.PinnedSchemaBundleID,
+			causalRequestID:     req.CausalRequestID,
+			diffDigest:          diffSum[:],
+			diffSummary:         summaryJSON,
+			policyEvalDigest:    req.PolicyEvalDigest,
+			rationaleRef:        req.RationaleRef,
+			revertsProvenanceID: req.RevertsProvenanceID,
+			committedAt:         nowUTC,
+		}),
 		insertIntendedDeltaTx(ctx, tx, provID, provDelta),
 	); err != nil {
 		return MergeResult{}, err

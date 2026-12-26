@@ -38,6 +38,9 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 		s.deny(w, 400, "BATCH_LIMIT_EXCEEDED", "capability_batch_limit", "Batch exceeds max_entities_per_batch.", "Split the ingest request.", false)
 		return
 	}
+	if !s.allowMutationRate(w, cap, len(req.Entities)+len(req.Relations)) {
+		return
+	}
 	branch, ok := s.mustAllowBranch(w, r.Context(), cap, req.BranchID)
 	if !ok || !s.checkRelsAllowed(w, cap, req.Relations) {
 		return

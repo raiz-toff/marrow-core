@@ -66,7 +66,7 @@ func RunMCPCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return 1
 		}
 	}
-	secretFields, fieldRules, policySpecs, err := loadWorkspaceMCPConfig(strings.TrimSpace(*workspace), strings.TrimSpace(*pubkeys))
+	secretFields, fieldSens, fieldRules, policySpecs, err := loadWorkspaceMCPConfig(strings.TrimSpace(*workspace), strings.TrimSpace(*pubkeys))
 	if err != nil {
 		fmt.Fprintf(stderr, "marrow mcp: load workspace: %v\n", err)
 		return 1
@@ -93,8 +93,9 @@ func RunMCPCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		Store:        store,
 		Verifier:     verifier,
 		Policy:       policy,
-		SecretFields: secretFields,
-		FieldRules:   fieldRules,
+		SecretFields:       secretFields,
+		FieldSensitivities: fieldSens,
+		FieldRules:         fieldRules,
 		CursorKeys:   cursorKeys,
 		DefaultToken: defTok,
 		Logger:       logger,
@@ -294,39 +295,40 @@ func loadCursorKeyring(path string) ([]kernel.CursorKey, error) {
 	return keys, nil
 }
 
-func loadWorkspaceMCPConfig(workspaceDir, pubkeysPath string) (map[string][]string, map[string]map[string]ownership.FieldRule, []schema.CELPolicySpec, error) {
+func loadWorkspaceMCPConfig(workspaceDir, pubkeysPath string) (map[string][]string, map[string]map[string]string, map[string]map[string]ownership.FieldRule, []schema.CELPolicySpec, error) {
 	var pubKeys map[string]ed25519.PublicKey
 	if pubkeysPath != "" {
 		raw, err := readBoundedKeyFile(pubkeysPath)
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("read --pubkeys: %w", err)
+			return nil, nil, nil, nil, fmt.Errorf("read --pubkeys: %w", err)
 		}
 		pubKeys, err = schema.ParseEd25519Keyring(raw)
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("parse --pubkeys: %w", err)
+			return nil, nil, nil, nil, fmt.Errorf("parse --pubkeys: %w", err)
 		}
 	}
 	if workspaceDir == "" {
-		return nil, nil, nil, nil
+		return nil, nil, nil, nil, nil
 	}
 	_, diags, err := schema.ResolveWorkspaceBundle(workspaceDir, "", pubKeys)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	for _, d := range diags {
 		if d.Severity == "error" && !strings.HasPrefix(d.Path, "plugins/") {
-			return nil, nil, nil, fmt.Errorf("%s (%s): %s", d.Code, d.Path, d.Message)
+			return nil, nil, nil, nil, fmt.Errorf("%s (%s): %s", d.Code, d.Path, d.Message)
 		}
 	}
 	packsDir := filepath.Join(workspaceDir, "packs")
 	entries, err := os.ReadDir(packsDir)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil, nil, nil
+		return nil, nil, nil, nil, nil
 	}
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	secretFields := map[string][]string{}
+	fieldSens := map[string]map[string]string{}
 	fieldRules := map[string]map[string]ownership.FieldRule{}
 	var policySpecs []schema.CELPolicySpec
 	for _, e := range entries {
@@ -347,13 +349,25 @@ func loadWorkspaceMCPConfig(workspaceDir, pubkeysPath string) (map[string][]stri
 			}
 			sf, fp, fo, fErr := schema.ExtractPackFieldPolicy(ep)
 			if fErr != nil {
-				return nil, nil, nil, fErr
+				return nil, nil, nil, nil, fErr
+			}
+			fs, sErr := schema.ExtractPackFieldSensitivity(ep)
+			if sErr != nil {
+				return nil, nil, nil, nil, sErr
 			}
 			for kindID, fields := range sf {
 				for _, f := range fields {
 					secretFields[kindID] = appendUnique(secretFields[kindID], f)
 				}
 				sort.Strings(secretFields[kindID])
+			}
+			for kindID, sm := range fs {
+				if fieldSens[kindID] == nil {
+					fieldSens[kindID] = map[string]string{}
+				}
+				for field, level := range sm {
+					fieldSens[kindID][field] = level
+				}
 			}
 			for kindID, planes := range fp {
 				if fieldRules[kindID] == nil {
@@ -378,9 +392,9 @@ func loadWorkspaceMCPConfig(workspaceDir, pubkeysPath string) (map[string][]stri
 		}
 		rules, rErr := schema.ExtractPackPolicyRules(ep)
 		if rErr != nil {
-			return nil, nil, nil, rErr
+			return nil, nil, nil, nil, rErr
 		}
 		policySpecs = append(policySpecs, rules...)
 	}
-	return secretFields, fieldRules, policySpecs, nil
+	return secretFields, fieldSens, fieldRules, policySpecs, nil
 }

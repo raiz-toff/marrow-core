@@ -25,6 +25,11 @@ ui_extensions:
   - id: net.core.rack-elevation
     version: 1.4.0
     sdk_protocol_range: "^1.0"
+    signature:
+      alg: ed25519
+      key_id: "org:neteng/signing-key-2026"
+      digest: "sha256:4a7c12..."
+      sig: "<base64-ed25519-signature>"
     entrypoint:
       tier: webview_iframe              # "declarative_worker" | "webview_iframe"
       asset_bundle: "ui/rack-elev/"
@@ -44,6 +49,45 @@ ui_extensions:
     network_policy:
       connect_allowlist: []             # empty default -> CSP connect-src 'none'
 ```
+
+The kernel verifies the Ed25519 `signature` block (`alg`, `key_id`, `digest`, `sig`) over `plugin.yaml` and `bundle_digest` before mounting any UI Extension.
+
+### 2.1 Theme Pack Manifest Schema (`marrow.theme/v1`)
+Theme Packs supply signed, token-only palettes matching `docs/schemas/theme.v1.schema.json` with zero raw CSS and zero scripts.
+
+```yaml
+api_version: marrow.theme/v1
+id: org.zinc-contrast
+version: 1.0.0
+signature:
+  alg: ed25519
+  key_id: "org:design/signing-key-2026"
+  digest: "sha256:9f86d0..."
+  sig: "<base64-ed25519-signature>"
+themes:
+  - name: high-contrast-dark
+    color_scheme: dark
+    density: compact
+    tokens:
+      --marrow-bg-canvas: "#09090b"
+      --marrow-bg-surface: "#18181b"
+      --marrow-fg-primary: "#f4f4f5"
+      --marrow-fg-muted: "#a1a1aa"
+      --marrow-border-default: "#3f3f46"
+      --marrow-accent: "#60a5fa"
+      --marrow-status-ok: "#4ade80"
+      --marrow-status-drift: "#fbbf24"
+      --marrow-status-error: "#f87171"
+      --marrow-font-sans: "Inter, ui-sans-serif, system-ui"
+      --marrow-font-mono: "JetBrains Mono, ui-monospace, monospace"
+      --marrow-radius-sm: "3px"
+      --marrow-radius-md: "6px"
+```
+
+- Every theme entry must define all 13 closed `--marrow-*` tokens, `color_scheme`, and `density` (`default` or `compact`).
+- Unknown token keys and raw CSS declarations fail schema validation.
+- Text tokens must pass WCAG `>= 4.5:1` contrast against canvas and surface colors.
+- Border and focus tokens must pass WCAG `>= 3:1` contrast against canvas and surface colors.
 
 ---
 
@@ -72,6 +116,12 @@ Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'
 X-Content-Type-Options: nosniff
 Cross-Origin-Resource-Policy: cross-origin
 ```
+
+**`--plugin-sandbox-origin` Profile 1 Activation Contract:**
+- Passing `--plugin-sandbox-origin https://<sandbox-origin>` activates Profile 1 for Tier B `<iframe>` bundles.
+- The sandbox origin must use a distinct registrable eTLD+1 from the host origin.
+- Sandbox responses must include `frame-ancestors <host-origin>` and `Cross-Origin-Resource-Policy: cross-origin`.
+- Omitting `--plugin-sandbox-origin` keeps Tier B bundles on Profile 2 (`srcdoc` opaque `null` origin).
 
 **Profile 2 (Opaque `null` Origin `srcdoc` — Default `wasm: false` Host-Injected `<meta>` Policy):**
 Under a `null` origin, `'self'` never matches inline scripts, `data:`, or `blob:` URLs.
@@ -186,3 +236,14 @@ Native Marrow views and `marrow.ui.sdk/v1` bundles use `--marrow-*` tokens direc
 - **Canvas Cliff (`> 400` cells):** `shouldUseCanvasDataGrid(rows, cols)` switches views to `<CanvasDataGrid>` via `ViewportMount<T>`.
 - **ARIA Grid Pool:** `CanvasDataGrid` paints a DPR-scaled `<canvas>` and pools at most `30` synchronized `role="grid"` rows.
 - **Topology Tiers:** `resolveTopologyRenderTier(nodes)` selects `svg` (`<= 400`), `canvas2d` (`401-4,000`), or `webgpu` (`> 4,000`).
+
+---
+
+## 8. Atomic Extension Hot-Reload
+
+- Operators trigger reload via `SIGHUP` or `POST /v1/admin/extensions/reload`.
+- The loader validates signatures, schemas, and WCAG contrast gates for all candidate packs, plugins, and themes in staging.
+- On any verification error, the host keeps the last good registry and records the failure in `disabled[]`.
+- When all candidates pass, the host swaps the active registry atomically and writes a `Security Audit Record`.
+- Active Tier B frames receive `events.themeChanged` after a Theme Pack swap.
+- Setting `--immutable-extensions` blocks `SIGHUP` and `POST /v1/admin/extensions/reload` and returns `403 Forbidden`.

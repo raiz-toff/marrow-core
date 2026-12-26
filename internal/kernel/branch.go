@@ -60,12 +60,14 @@ type MutationBatch struct {
 	BranchID        int64
 	CommitPlane     string // "intended" or "observed"
 	PrincipalID     string
+	ActorID         string
 	PrincipalType   string // "human", "agent", "reconciler", or "system"
 	CausalRequestID string
 	ProposalID      string
 	Entities        []EntityMutation
 	DAGEdges        []DAGEdgeWrite
 	Relations       []RelationEdge
+	SecretFields    map[string][]string
 }
 
 type CommitReceipt struct {
@@ -74,6 +76,7 @@ type CommitReceipt struct {
 	SnapshotID   string // "<branch_id>@<snapshot_seq>"
 	ProvenanceID string // "prov_<uuidv7>"
 	OutboxSeq    *int64 // gapless non-nil ONLY when BranchID == 0; nil when BranchID > 0
+	DriftIDs     []string
 }
 
 type EntityView struct {
@@ -128,7 +131,7 @@ func (s *PGStore) CommitMutation(ctx context.Context, batch MutationBatch) (Comm
 		if err = firstErr(acquireSlotAdvisoryLocksTx(ctx, tx, entities, normEdges), kErr, checkShadowCreateGuardTx(ctx, tx, branch, newSnapSeq, entities)); err != nil {
 			return err
 		}
-		carried, err := prepareEntitiesTx(ctx, tx, branch, entities, kindTables, nil)
+		carried, err := prepareEntitiesTx(ctx, tx, branch, entities, kindTables, batch.SecretFields)
 		if err != nil {
 			return err
 		}
@@ -162,7 +165,7 @@ func (s *PGStore) CommitMutation(ctx context.Context, batch MutationBatch) (Comm
 				return err
 			}
 		}
-		receipt, err = finalizeCommitTx(ctx, tx, branch, newSnapSeq, batch, entities, normEdges, normRels, nowUTC)
+		receipt, err = finalizeCommitTx(ctx, tx, branch, newSnapSeq, batch, entities, normEdges, normRels, kindTables, nowUTC)
 		return firstErr(err, tx.Commit(ctx))
 	})
 }
@@ -461,23 +464,51 @@ func insertEntityPhaseBTx(ctx context.Context, tx pgx.Tx, branchID, newSnapSeq i
 	return err
 }
 
-func finalizeCommitTx(ctx context.Context, tx pgx.Tx, branch BranchRecord, newSnapSeq int64, batch MutationBatch, entities []EntityMutation, edges []DAGEdgeWrite, rels []RelationEdge, nowUTC time.Time) (CommitReceipt, error) {
-	nextI, nextO := map[bool]int64{true: newSnapSeq, false: branch.LastIntendedSeq}[batch.CommitPlane == "intended"], map[bool]int64{true: newSnapSeq, false: branch.LastObservedSeq}[batch.CommitPlane != "intended"]
+func finalizeCommitTx(ctx context.Context, tx pgx.Tx, branch BranchRecord, newSnapSeq int64, batch MutationBatch, entities []EntityMutation, edges []DAGEdgeWrite, rels []RelationEdge, kindTables map[string]KindTableRecord, nowUTC time.Time) (CommitReceipt, error) {
+	changedI, changedO := changedPlanes(entities, edges, rels)
+	if !changedI && !changedO {
+		changedI, changedO = batch.CommitPlane == "intended", batch.CommitPlane != "intended"
+	}
+	nextI, nextO := branch.LastIntendedSeq, branch.LastObservedSeq
+	if changedI {
+		nextI = newSnapSeq
+	}
+	if changedO {
+		nextO = newSnapSeq
+	}
+	if err := execTx(ctx, tx, `UPDATE branches SET last_snapshot_seq=$1, last_intended_seq=$2, last_observed_seq=$3 WHERE branch_id=$4`, newSnapSeq, nextI, nextO, branch.BranchID); err != nil {
+		return CommitReceipt{}, err
+	}
+	driftIDs, dErr := reconcileDriftTx(ctx, tx, branch, newSnapSeq, nextI, nextO, uniqueEntityKeys(entities), kindTables, batch.SecretFields, nowUTC)
 	provUUID, pErr := newUUIDv7String()
 	eventUUID, eErr := newUUIDv7String()
 	provID, snapID := "prov_"+provUUID, fmt.Sprintf("%d@%d", branch.BranchID, newSnapSeq)
-	summaryJSON, _ := json.Marshal(map[string]any{"snapshot_id": snapID, "provenance_id": provID, "commit_plane": batch.CommitPlane, "entity_count": len(entities), "edge_count": len(edges), "relation_count": len(rels)})
+	summary := map[string]any{"snapshot_id": snapID, "provenance_id": provID, "commit_plane": batch.CommitPlane, "entity_count": len(entities), "edge_count": len(edges), "relation_count": len(rels)}
+	if len(driftIDs) > 0 {
+		summary["drift_ids"] = driftIDs
+	}
+	summaryJSON, _ := json.Marshal(summary)
 	digestIn, mErr := json.Marshal([]any{batch.CommitPlane, entities, edges, rels})
 	diffSum := sha256.Sum256(digestIn)
 	outboxSeq, oErr := nextOutboxSeqAndNotifyTx(ctx, tx, branch.BranchID)
-	var propID *string
-	if batch.ProposalID != "" {
-		propID = &batch.ProposalID
-	}
-	if err := firstErr(pErr, eErr, mErr, oErr,
-		execTx(ctx, tx, `UPDATE branches SET last_snapshot_seq=$1, last_intended_seq=$2, last_observed_seq=$3 WHERE branch_id=$4`, newSnapSeq, nextI, nextO, branch.BranchID),
-		execTx(ctx, tx, `INSERT INTO snapshots (branch_id, snapshot_seq, parent_snapshot_seq, schema_bundle_id, commit_plane, provenance_id) VALUES ($1,$2,$3,$4,$5,$6)`, branch.BranchID, newSnapSeq, branch.LastSnapshotSeq, branch.PinnedSchemaBundleID, batch.CommitPlane, provID),
-		execTx(ctx, tx, `INSERT INTO provenance_records (provenance_id, proposal_id, branch_id, snapshot_seq, parent_snapshot_seq, principal_id, principal_type, schema_bundle_id, causal_request_id, diff_digest, diff_summary, committed_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12)`, provID, propID, branch.BranchID, newSnapSeq, branch.LastSnapshotSeq, batch.PrincipalID, batch.PrincipalType, branch.PinnedSchemaBundleID, batch.CausalRequestID, diffSum[:], summaryJSON, nowUTC),
+	parentSnap := branch.LastSnapshotSeq
+	if err := firstErr(dErr, pErr, eErr, mErr, oErr,
+		execTx(ctx, tx, `INSERT INTO snapshots (branch_id, snapshot_seq, parent_snapshot_seq, schema_bundle_id, commit_plane, provenance_id) VALUES ($1,$2,$3,$4,$5,$6)`, branch.BranchID, newSnapSeq, parentSnap, branch.PinnedSchemaBundleID, batch.CommitPlane, provID),
+		insertProvenanceChainedTx(ctx, tx, provenanceInsert{
+			provenanceID:      provID,
+			proposalID:        batch.ProposalID,
+			branchID:          branch.BranchID,
+			snapshotSeq:       newSnapSeq,
+			parentSnapshotSeq: &parentSnap,
+			principalID:       batch.PrincipalID,
+			actorID:           batch.ActorID,
+			principalType:     batch.PrincipalType,
+			schemaBundleID:    branch.PinnedSchemaBundleID,
+			causalRequestID:   batch.CausalRequestID,
+			diffDigest:        diffSum[:],
+			diffSummary:       summaryJSON,
+			committedAt:       nowUTC,
+		}),
 		execTx(ctx, tx, `INSERT INTO outbox_events (`+outboxCols+`) VALUES ($1::date,$2::bigint,$3,0,$4,$5::uuid,'mutation.committed',$6,$7,$8,$9,$10::uuid[],$11::jsonb,$12)`, nowUTC.Format("2006-01-02"), branch.BranchID, newSnapSeq, outboxSeq, eventUUID, branch.PinnedSchemaBundleID, batch.PrincipalID, batch.CausalRequestID, []string{batch.CommitPlane}, uniqueEntityAndRelRefs(entities, rels), summaryJSON, nowUTC),
 	); err != nil {
 		return CommitReceipt{}, err
@@ -487,7 +518,7 @@ func finalizeCommitTx(ctx context.Context, tx pgx.Tx, branch BranchRecord, newSn
 			return CommitReceipt{}, err
 		}
 	}
-	return CommitReceipt{BranchID: branch.BranchID, SnapshotSeq: newSnapSeq, SnapshotID: snapID, ProvenanceID: provID, OutboxSeq: outboxSeq}, nil
+	return CommitReceipt{BranchID: branch.BranchID, SnapshotSeq: newSnapSeq, SnapshotID: snapID, ProvenanceID: provID, OutboxSeq: outboxSeq, DriftIDs: driftIDs}, nil
 }
 
 func readPlaneRowTx(ctx context.Context, tx pgx.Tx, branch BranchRecord, snapshotSeq int64, kindID, entityID, plane, tableName string, cols []string) (map[string]any, error) {

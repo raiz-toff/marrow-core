@@ -24,16 +24,27 @@
 | **Database per Tenant** | Physical | Impossible atomically | Low | High (N pools/migrations) |
 
 ## Decision & Hard Boundaries
-- **Identity Binding:** Humans authenticate via OIDC. Machines, Reconcilers, and AI agents authenticate via mTLS or OIDC workload tokens.
-- **Token Format:** The auth module mints short-lived PASETO `v4.public` (Ed25519) Capability tokens (`<= 15m` TTL for agents and Reconcilers; `<= 1h` for humans).
-- **Revocation:** A compact `revoked_principals (principal_id, min_issued_at)` table sits in PostgreSQL 18. The kernel checks it inside `branches FOR UPDATE`.
+- **Identity Binding:** Pluggable Auth Adapters verify `cli-login`, `passkey`, `bot-keypair`, `oidc`, `iap`, and `mtls`.
+  Opt-in `userpass` stays disabled by default.
+  Under `policy_profile: "enterprise"`, `userpass` fails closed with `AUTH_POLICY_VIOLATION`.
+- **Token & Session Model:** The auth module mints short-lived PASETO `v4.public` (Ed25519) tokens (`<= 15m` agents/Reconcilers; `<= 1h` humans).
+  Browser sessions live in memory or `HttpOnly; SameSite=Strict` cookies with an idle timeout.
+- **Dual Identity & GDPR PII:** Tokens carry opaque `principal_id` plus optional `actor_id` (`agt_<uuidv7>` or `ext_<id>`).
+  `auth_principals` isolates mutable PII outside kernel and audit hash chains so erasure nulls PII safely.
+- **Declarative `marrow.acl/v1`:** `workspace/auth/acl.yaml` defines Namespace access, read `field_mask` hiding, CEL `entity_filter` write scoping, and 4-Eyes rules (`approver != proposer`).
+  Admins bypass 4-Eyes by default unless a Namespace sets `enforce_4eyes_on_admins: true`.
+  Atomic reload validates new `acl.yaml` files and rejects invalid updates while keeping the last good policy.
+- **Revocation & Security Audit:** `revoked_principals (principal_id, min_issued_at)` checks run inside `branches FOR UPDATE`.
+  `security_audit_log` chains events in a separate short transaction under `pg_advisory_xact_lock(0, 1)` with zero `branches` lock contention.
 - **Storage Prefix:** Add `namespace_id uuid NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000'` to `entity_index`. Prefix every Constraint slot `scope_key` with the 16-byte `namespace_id`.
 - **Cross-Namespace Branches:** One Branch may span multiple namespaces atomically. The kernel verifies write Capabilities for every touched `namespace_id` inside the commit lock.
-- **Break-Glass Elevation:** `read:untrusted_text` and `revert:force` require explicit human approval, `<= 15m` TTL, and a Provenance Record. Agent Principals never receive `revert:force`.
+- **Break-Glass Elevation:** OS-local `marrow auth mint-break-glass` mints a `<= 15m` token for `read:untrusted_text` or `revert:force`.
+  It writes a `break_glass_elevated` entry to `security_audit_log` and records provenance.
+  Agent Principals never receive `revert:force`.
 - **Key Rotation:** Rotate Ed25519 signing keys via `kid` with a `24h` overlap window.
 
-- **Strictly IN Core:** OIDC/mTLS verification, PASETO `v4.public` verifier, `revoked_principals`, `namespace_id` prefixing, lock-time `entity_filter` check, and key-rotation overlap.
-- **Strictly OUT of Core:** Built-in user password database, LDAP server, full RBAC web admin suite, and secret vault storage (`NG-2`).
+- **Strictly IN Core:** Pluggable Auth Adapters, `marrow.acl/v1` loader, PASETO `v4.public` verifier, `auth_principals`, `revoked_principals`, `security_audit_log`, `namespace_id` prefixing, lock-time `entity_filter`, and key rotation.
+- **Strictly OUT of Core:** Default-enabled password databases, LDAP servers, full RBAC web admin suites, and secret vault storage (`NG-2`).
 
 ## Consequences
 - **Positive:** Single-tenant Day-1 installs use the default UUID with zero extra setup.

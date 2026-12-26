@@ -65,7 +65,7 @@ func (s *Server) filterAndRedactConflicts(in []kernel.MergeConflict, cap auth.Ca
 		visible = visible[:maxItems]
 	}
 	return mapSlice(visible, func(c kernel.MergeConflict) conflictDTO {
-		dto := redactConflict(c, cap, s.secretFields)
+		dto := redactConflict(c, cap, s.secretFields, s.fieldSensitivities)
 		dto.Message, dto.FixHint = redactLogString(dto.Message), redactLogString(dto.FixHint)
 		return dto
 	}), trunc

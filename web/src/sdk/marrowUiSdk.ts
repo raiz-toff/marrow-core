@@ -122,6 +122,18 @@ export interface ConnectMarrowPluginOptions {
   onContextChange?: (ctx: unknown) => void;
 }
 
+export interface ProposeMutationRequest {
+  idempotency_key: string;
+  ops: ReadonlyArray<Record<string, unknown>>;
+  expected_context_epoch?: number;
+  expected_branch_id?: number;
+}
+
+export interface ApplyDesignTokensResult {
+  applied: string[];
+  rejected: string[];
+}
+
 export interface MarrowPluginClient {
   readonly context: unknown;
   readonly profile: MarrowSdkProfile;
@@ -136,6 +148,11 @@ export interface MarrowPluginClient {
   ): Promise<T>;
   queryState<T = unknown>(params: Record<string, unknown>): Promise<T>;
   proposeDiff<T = unknown>(params: Record<string, unknown>): Promise<T>;
+  proposeMutation<T = unknown>(req: ProposeMutationRequest): Promise<T>;
+  subscribeContext(listener: (ctx: unknown) => void): () => void;
+  onThemeChanged(
+    listener: (tokens: Record<string, string>, scheme: MarrowColorScheme) => void,
+  ): () => void;
   openHostModal<T = MarrowHostModalOutcome>(
     descriptor: Record<string, unknown>,
   ): Promise<T>;
@@ -192,6 +209,58 @@ function isValidTokenForCanonical(
     return RADIUS_PX_RE.test(rawValue);
   }
   return COLOR_HEX_RE.test(rawValue);
+}
+
+function isCanonicalMarrowToken(name: string): name is CanonicalMarrowToken {
+  return (CANONICAL_MARROW_TOKENS as ReadonlyArray<string>).includes(name);
+}
+
+export function applyDesignTokens(
+  tokens: Readonly<Record<string, string>>,
+  root?: HTMLElement,
+  scheme?: MarrowColorScheme,
+): ApplyDesignTokensResult {
+  const target =
+    root ??
+    (typeof document !== "undefined" ? document.documentElement : undefined);
+  const applied: string[] = [];
+  const rejected: string[] = [];
+
+  for (const [key, value] of Object.entries(tokens)) {
+    if (!isCanonicalMarrowToken(key) || !isValidTokenForCanonical(key, value)) {
+      rejected.push(key);
+      continue;
+    }
+    target?.style.setProperty(key, value);
+    applied.push(key);
+  }
+
+  if (target && (scheme === "light" || scheme === "dark")) {
+    target.dataset.theme = scheme;
+    target.style.colorScheme = scheme;
+  }
+
+  return { applied, rejected };
+}
+
+export function getDesignToken(name: string, root?: HTMLElement): string {
+  if (!isCanonicalMarrowToken(name)) {
+    return "";
+  }
+  const target =
+    root ??
+    (typeof document !== "undefined" ? document.documentElement : undefined);
+  if (!target) {
+    return "";
+  }
+  const inlineVal = target.style.getPropertyValue(name).trim();
+  if (inlineVal.length > 0) {
+    return inlineVal;
+  }
+  if (typeof getComputedStyle === "function") {
+    return getComputedStyle(target).getPropertyValue(name).trim();
+  }
+  return "";
 }
 
 function constantTimeNonceMatch(expected: string, actual: unknown): boolean {
@@ -636,6 +705,17 @@ function createConnectedClient(
   applyHostTokensElement(doc, lastAppliedCss, currentScheme, currentDensity);
 
   const pendingCalls = new Map<string, PendingRpcEntry>();
+  const contextListeners = new Set<(ctx: unknown) => void>();
+  const themeListeners = new Set<
+    (tokens: Record<string, string>, scheme: MarrowColorScheme) => void
+  >();
+
+  const notifyContextListeners = (ctx: unknown): void => {
+    options?.onContextChange?.(ctx);
+    for (const listener of Array.from(contextListeners)) {
+      listener(ctx);
+    }
+  };
 
   const syncThemeState = (
     payload: unknown,
@@ -668,6 +748,9 @@ function createConnectedClient(
 
     if (changed && notifyCallback) {
       options?.onThemeChange?.({ ...activeTokens }, currentScheme);
+      for (const listener of Array.from(themeListeners)) {
+        listener({ ...activeTokens }, currentScheme);
+      }
     }
   };
 
@@ -722,7 +805,7 @@ function createConnectedClient(
     if (msg.method === "ui/notifications/host-context-changed") {
       syncThemeState(msg.params, false, true);
       currentContext = msg.params;
-      options?.onContextChange?.(msg.params);
+      notifyContextListeners(msg.params);
       return;
     }
 
@@ -735,7 +818,7 @@ function createConnectedClient(
         topic === "data.snapshotAdvanced"
       ) {
         currentContext = msg.params.data;
-        options?.onContextChange?.(msg.params.data);
+        notifyContextListeners(msg.params.data);
       }
     }
   };
@@ -864,6 +947,97 @@ function createConnectedClient(
     params: Record<string, unknown>,
   ): Promise<T> => call<T>("workbench/proposeDiff", params);
 
+  const readLiveBranchGuards = (): {
+    epoch: number | undefined;
+    branchId: number | undefined;
+  } => {
+    if (!isPlainRecord(currentContext)) {
+      return { epoch: undefined, branchId: undefined };
+    }
+    const rawEpoch = currentContext.context_epoch;
+    const epoch =
+      typeof rawEpoch === "number" && Number.isSafeInteger(rawEpoch) && rawEpoch >= 0
+        ? rawEpoch
+        : undefined;
+    const branchCtx = isPlainRecord(currentContext.active_branch_context)
+      ? currentContext.active_branch_context
+      : undefined;
+    const rawBranchId = branchCtx?.branch_id ?? currentContext.branch_id;
+    const branchId =
+      typeof rawBranchId === "number" &&
+      Number.isSafeInteger(rawBranchId) &&
+      rawBranchId >= 0
+        ? rawBranchId
+        : undefined;
+    return { epoch, branchId };
+  };
+
+  const proposeMutation = <T = unknown>(
+    req: ProposeMutationRequest,
+  ): Promise<T> => {
+    const key =
+      typeof req?.idempotency_key === "string"
+        ? req.idempotency_key.trim()
+        : "";
+    if (key.length === 0 || !Array.isArray(req?.ops) || req.ops.length === 0) {
+      return Promise.reject(
+        new MarrowSdkError(
+          "INVALID_PARAMS",
+          "INVALID_PARAMS: proposeMutation requires idempotency_key and non-empty ops.",
+        ),
+      );
+    }
+    const live = readLiveBranchGuards();
+    const expectedEpoch = req.expected_context_epoch ?? live.epoch;
+    const expectedBranchId = req.expected_branch_id ?? live.branchId;
+    if (
+      expectedEpoch === undefined ||
+      expectedBranchId === undefined ||
+      !Number.isSafeInteger(expectedEpoch) ||
+      !Number.isSafeInteger(expectedBranchId)
+    ) {
+      return Promise.reject(
+        new MarrowSdkError(
+          "CONTEXT_CHANGED",
+          "CONTEXT_CHANGED: Active Branch Context lacks epoch or branch_id.",
+        ),
+      );
+    }
+    if (
+      (live.epoch !== undefined && expectedEpoch !== live.epoch) ||
+      (live.branchId !== undefined && expectedBranchId !== live.branchId)
+    ) {
+      return Promise.reject(
+        new MarrowSdkError(
+          "CONTEXT_CHANGED",
+          "CONTEXT_CHANGED: Expected Branch Context does not match active host context.",
+        ),
+      );
+    }
+    return call<T>("mutation.propose", {
+      expected_context_epoch: expectedEpoch,
+      expected_branch_id: expectedBranchId,
+      idempotency_key: key,
+      ops: req.ops,
+    });
+  };
+
+  const subscribeContext = (listener: (ctx: unknown) => void): (() => void) => {
+    contextListeners.add(listener);
+    return () => {
+      contextListeners.delete(listener);
+    };
+  };
+
+  const onThemeChanged = (
+    listener: (tokens: Record<string, string>, scheme: MarrowColorScheme) => void,
+  ): (() => void) => {
+    themeListeners.add(listener);
+    return () => {
+      themeListeners.delete(listener);
+    };
+  };
+
   const openHostModal = <T = MarrowHostModalOutcome>(
     descriptor: Record<string, unknown>,
   ): Promise<T> => call<T>("ui.openHostModal", descriptor);
@@ -917,6 +1091,8 @@ function createConnectedClient(
       );
     }
 
+    contextListeners.clear();
+    themeListeners.clear();
     try {
       port.close();
     } catch {
@@ -942,6 +1118,9 @@ function createConnectedClient(
     updateModelContext,
     queryState,
     proposeDiff,
+    proposeMutation,
+    subscribeContext,
+    onThemeChanged,
     openHostModal,
     instantiateAssetWasm,
     dispose,

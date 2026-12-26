@@ -14,7 +14,7 @@
 | **Tier 0** | Kernel storage tx | Indexed PostgreSQL Constraint Slot Tables | `unique_tuple`, `range_non_overlap`, `prefix_containment_or_disjoint`, `dag_acyclic` | **Shipped in v1** |
 | **Tier 1a** | In-process (modular monolith) | Embedded non-Turing-complete **CEL** engine (shared across Schema Pack gates and AI policy gates) | Pure deterministic `pre_merge_gate` predicates (`max_cost_units <= 10000`) | **Shipped in v1** |
 | **Tier 1b** | In-process sandbox | Wasm Component Model / WIT (`marrow:extension@1.0.0`, zero `wasi:*` imports) | Reserved behind `ValidatorSeam` / `TransformSeam` | **Deferred post-v1 (`VETO-10` / `DEFER-01`)** |
-| **Tier 2** | Out-of-process external container/daemon | gRPC / HTTP2 + JSON/Protobuf over TLS with short-lived Capability tokens | Legacy I/O (SNMP, SSH, NETCONF, REST, external inventory/orchestrator APIs), async advisory checks, outbox consumers | **Shipped in v1** |
+| **Tier 2** | Out-of-process external container/daemon | OpenAPI 3.1 HTTP/JSON + SSE over TLS with short-lived Capability tokens (gRPC deferred post-v1) | Legacy I/O (SNMP, SSH, NETCONF, REST, external inventory/orchestrator APIs), async advisory checks, outbox consumers | **Shipped in v1** |
 
 *No resident `go-plugin` subprocess supervisor, no `dlopen`, and no embedded Turing-complete VM/JIT exist inside the v1 kernel binary.*
 
@@ -81,8 +81,8 @@ schema_kinds:
           severity: warning
           alert_policy_hint: { debounce_ms: 5000 } # external consumer hint ONLY; ignored by kernel
       oper_status:   { type: enum, values: [up, down, testing], plane: observed, field_owner: observed }
-      serial_number: { type: string, max_len: 64, plane: observed, field_owner: observed }
-      bgp_auth_ref:  { type: secret_ref, schemes: [vault, env, sops, k8s-secret], plane: intended, field_owner: intended }
+      serial_number: { type: string, max_len: 64, plane: observed, field_owner: observed, sensitivity: internal }
+      bgp_auth_ref:  { type: secret_ref, schemes: [vault, env, sops, k8s-secret], plane: intended, field_owner: intended, sensitivity: confidential }
     # Optional closed 6-key non-executable UI hints (ALWAYS additive_compatible; zero storage_epoch bump)
     ui_hints:
       display_field: name
@@ -131,6 +131,13 @@ extensions:
 
 Every `pre_merge_gate` referencing external Entities **must** declare `reverse_dependencies[]` so shrinking `Rack.u_height` re-checks referencing `RackUnitAllocation` rows inside the merge transaction (capped at `max_affected_rows: 256`).
 
+### Field Sensitivity Classification (`marrow.pack/v1`)
+- Schema Kind fields accept an optional `sensitivity` attribute: `public`, `internal`, `confidential`, or `pii`.
+- Omitted `sensitivity` defaults to `public`.
+- The kernel redacts `confidential` field values unless the Capability grants `read:confidential`.
+- The kernel redacts `pii` field values unless the Capability grants `read:pii`.
+- Redacted fields return a redaction marker across HTTP/JSON, SSE, MCP, and export responses.
+
 ---
 
 ## 3. Migration Bundle & Schema Compatibility Contract (`api_version: marrow.migration/v1`)
@@ -165,6 +172,7 @@ Signed short-lived PASETO v4 / Ed25519 JWT token:
   "token_id": "cap_01940b12-7c00-7000-8000-000000000010",
   "principal_id": "rcn_reconciler-lldp",
   "principal_type": "reconciler",
+  "actor_id": "agt_01940b12-7c00-7000-8000-000000000099",
   "expires_at": "2026-12-23T01:00:00Z",
   "allowed_branches": ["main"],
   "allowed_planes": ["observed"],
@@ -181,6 +189,8 @@ Signed short-lived PASETO v4 / Ed25519 JWT token:
   "delegation_depth": 0
 }
 ```
+- **Delegation Claim (`actor_id`):** Optional `actor_id` identifies the acting agent or extension delegated by `principal_id`.
+- **Sensitivity Scopes:** Capabilities must list `read:confidential` or `read:pii` in `allowed_operations` to read those classified fields.
 - **Lock-Time Verification:** `entity_filter` evaluates against `main@S_head` **inside** `branches(0) FOR UPDATE`.
 - **`batch_mode: "per_plane_partial"` (`207 Partial Accepted`):** Strictly scoped to authorization-level per-plane separation. Unauthorized plane fields reject with `FIELD_OWNER_VIOLATION` (`retryable: false`); valid authorized plane writes commit atomically as one Snapshot. Any schema-type or constraint error *inside* the accepted plane rolls back that entire plane (`422 CONSTRAINT_VIOLATION`).
 - **`batch_mode: "strict_atomic"`:** Aborts all planes on any single violation.
@@ -207,7 +217,8 @@ Signed short-lived PASETO v4 / Ed25519 JWT token:
 ## 5. Transactional Outbox Polling & Idempotency Contract
 
 - **Cursor Format:** Opaque base64 encoding `{ partition_date, branch_id, snapshot_seq, event_idx }`. Consumers of `main` (`branch_id = 0`) observe strictly gapless `outbox_seq` with zero cross-branch lock contention.
-- **Wakeup & Backpressure:** `pg_notify('marrow_outbox', branch_id::text)` hints active gRPC/HTTP2 streams; `250 ms` jittered polling (`SELECT ... WHERE partition_date >= $d AND (branch_id, snapshot_seq, event_idx) > ($b, $s, $i)`) guarantees zero missed events without PostgreSQL logical replication slots.
+- **Wakeup & Backpressure:** `pg_notify('marrow_outbox', branch_id::text)` hints active OpenAPI 3.1 HTTP/JSON + SSE streams (gRPC deferred post-v1).
+  `250 ms` jittered polling (`SELECT ... WHERE partition_date >= $d AND (branch_id, snapshot_seq, event_idx) > ($b, $s, $i)`) guarantees zero missed events without logical replication slots.
 - **Retention:** 14-day daily partitions; expired cursors return `CURSOR_EXPIRED { earliest_available_cursor }` prompting full Snapshot resync.
 - **Idempotency Replay:** Duplicate `(principal_id, branch_id, idempotency_key)` with matching SHA-256 `request_digest` replays `cached_receipt` (`200` or `207`, `<= 16 KiB`, 7-day TTL). Mismatched `request_digest` returns `409 Conflict` (`IDEMPOTENCY_KEY_REUSED`).
 - **Reserved Outbox Seam:** Optional external event sinks (message brokers, webhooks) attach exclusively behind `OutboxSinkAdapter` reading this polling contract.

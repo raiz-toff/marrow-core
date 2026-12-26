@@ -25,6 +25,7 @@ type (
 		Name               string      `json:"name"`
 		Type               string      `json:"type"`
 		Plane              string      `json:"plane"`
+		Sensitivity        string      `json:"sensitivity,omitempty"`
 		FieldOwner         string      `json:"field_owner,omitempty"`
 		Owners             []string    `json:"owners,omitempty"`
 		Required           bool        `json:"required,omitempty"`
@@ -135,7 +136,7 @@ func ExtractPackDescriptors(target string) ([]KindDescriptor, []RelationDescript
 		for _, fn := range fnames {
 			f := k.Fields[fn]
 			req, _ := f.IntendedConstraints["required"].(bool)
-			fd := FieldDescriptor{Name: fn, Type: f.Type, Plane: f.Plane, FieldOwner: cmp.Or(f.FieldOwner, f.Owners["intended"]), Required: f.Required || req, Values: slices.Clone(f.Values), TargetKind: canonKind(p.ID, f.TargetKind), Family: f.Family, MaxLen: f.MaxLen, Schemes: slices.Clone(f.Schemes), UntrustedObserved: f.Plane == "observed" || f.Plane == "paired", ObservedConstraint: f.ObservedConstraint != ""}
+			fd := FieldDescriptor{Name: fn, Type: f.Type, Plane: f.Plane, Sensitivity: cmp.Or(f.Sensitivity, "public"), FieldOwner: cmp.Or(f.FieldOwner, f.Owners["intended"]), Required: f.Required || req, Values: slices.Clone(f.Values), TargetKind: canonKind(p.ID, f.TargetKind), Family: f.Family, MaxLen: f.MaxLen, Schemes: slices.Clone(f.Schemes), UntrustedObserved: f.Plane == "observed" || f.Plane == "paired", ObservedConstraint: f.ObservedConstraint != ""}
 			for _, pl := range []string{"intended", "observed"} {
 				if ow := f.Owners[pl]; ow != "" && !slices.Contains(fd.Owners, ow) {
 					fd.Owners = append(fd.Owners, ow)
@@ -186,4 +187,29 @@ func ExtractPackDescriptors(target string) ([]KindDescriptor, []RelationDescript
 		}
 	}
 	return kinds, rels, nil
+}
+
+// ExtractPackFieldSensitivity extracts non-public field sensitivity tags keyed by "<pack_id>.<kind_name>".
+func ExtractPackFieldSensitivity(target string) (map[string]map[string]string, error) {
+	label, raw, err := readPackManifestFromTarget(target)
+	if err != nil {
+		return nil, err
+	}
+	var p packManifest
+	if diags := decodeYAMLStrict(label, raw, &p, true); hasBlockingParseError(diags) {
+		return nil, fmt.Errorf("%s: %s", label, diags[0].Message)
+	}
+	out := map[string]map[string]string{}
+	for _, k := range p.SchemaKinds {
+		sens := map[string]string{}
+		for fname, f := range k.Fields {
+			if f.Sensitivity != "" && f.Sensitivity != "public" {
+				sens[fname] = f.Sensitivity
+			}
+		}
+		if len(sens) > 0 {
+			out[p.ID+"."+k.Name] = sens
+		}
+	}
+	return out, nil
 }

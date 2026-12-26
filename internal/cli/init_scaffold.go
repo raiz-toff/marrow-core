@@ -19,6 +19,7 @@ import (
 const (
 	initPackUsage   = "usage: marrow init pack [--out <dir>] [--json] <id>"
 	initPluginUsage = "usage: marrow init plugin --tier=worker|webview [--out <dir>] [--json] <id>"
+	initThemeUsage  = "usage: marrow init theme [--out <dir>] [--json] <id>"
 )
 
 var (
@@ -75,6 +76,59 @@ func RunInitPlugin(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	return writeScaffold("marrow init plugin", start, target, pluginScaffoldFiles(opts.id, opts.tier), opts.asJSON, stdout, stderr)
+}
+
+// RunInitTheme executes "marrow init theme [--out <dir>] [--json] <id>".
+func RunInitTheme(args []string, stdout, stderr io.Writer) int {
+	start := time.Now()
+	opts, err := parseInitArgs(args, false)
+	if err != nil {
+		fmt.Fprintf(stderr, "%v\n%s\n", err, initThemeUsage)
+		return 2
+	}
+	if !regexp.MustCompile(`^[a-z][a-z0-9._-]{1,63}$`).MatchString(opts.id) {
+		fmt.Fprintf(stderr, "invalid theme id %q\n", opts.id)
+		return 2
+	}
+	target, err := resolveInitTarget(opts.id, opts.outDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "invalid target path: %v\n", err)
+		return 2
+	}
+	themeYAML := fmt.Sprintf(`api_version: marrow.theme/v1
+id: %s
+version: 1.0.0
+themes:
+  - name: default-light
+    color_scheme: light
+    density: default
+    tokens:
+      "--marrow-bg-canvas": "#f4f4f5"
+      "--marrow-bg-surface": "#ffffff"
+      "--marrow-fg-primary": "#09090b"
+      "--marrow-fg-muted": "#52525b"
+      "--marrow-border-default": "#d4d4d8"
+      "--marrow-accent": "#1d4ed8"
+      "--marrow-status-ok": "#15803d"
+      "--marrow-status-drift": "#b45309"
+      "--marrow-status-error": "#b91c1c"
+      "--marrow-font-sans": "Inter, ui-sans-serif, system-ui"
+      "--marrow-font-mono": "JetBrains Mono, ui-monospace, monospace"
+      "--marrow-radius-sm": "3px"
+      "--marrow-radius-md": "6px"
+`, opts.id)
+	skillMD := fmt.Sprintf(`---
+name: %s
+description: Marrow Theme Pack providing WCAG-checked zinc-neutral tokens.
+inputs: theme.yaml with closed 13 --marrow-* tokens
+outputs: validated marrow.theme/v1 theme pack
+constraints: zero raw CSS; contrast >= 4.5:1
+verification: marrow extension build . && marrow extension sign theme.yaml --key key.pem --key-id k1
+---
+# %s
+Edit tokens in theme.yaml using only the 13 canonical --marrow-* keys.
+`, opts.id, opts.id)
+	return writeScaffold("marrow init theme", start, target, map[string][]byte{"theme.yaml": []byte(themeYAML), "SKILL.md": []byte(skillMD)}, opts.asJSON, stdout, stderr)
 }
 
 func parseFlagValue(args []string, idx *int, name string) (string, error) {

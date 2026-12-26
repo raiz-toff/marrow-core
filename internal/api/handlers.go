@@ -67,6 +67,8 @@ type (
 		ProposalID          string `json:"proposal_id,omitempty"`
 		IdempotencyKey      string `json:"idempotency_key,omitempty"`
 		UpdateManagedFields bool   `json:"update_managed_fields,omitempty"`
+		BreakGlass          bool   `json:"break_glass,omitempty"`
+		BreakGlassRationale string `json:"break_glass_rationale,omitempty"`
 	}
 )
 
@@ -155,6 +157,9 @@ func (s *Server) handleBranchMutations(w http.ResponseWriter, r *http.Request) {
 		s.badReq(w, "Mutation batch is empty.", "Provide an entity or relation.")
 		return
 	}
+	if !s.allowMutationRate(w, cap, len(req.Entities)+len(req.Relations)) {
+		return
+	}
 	branch, ok := s.mustAllowBranch(w, r.Context(), cap, id)
 	if !ok || !s.checkRelsAllowed(w, cap, req.Relations) {
 		return
@@ -186,7 +191,7 @@ func (s *Server) handleBranchDiff(w http.ResponseWriter, r *http.Request) {
 		if !cap.AllowsNamespace(ns) || !cap.AllowsPlane(m.Plane) || !ownership.AllowsReadScope(cap, m.KindID) {
 			continue
 		}
-		f, red := redactMap(filterMapByScope(cap, m.KindID, m.Fields), m.KindID, m.Plane == "observed" && isAgentRestricted(cap), s.secretFields)
+		f, red := redactMapWithPolicy(filterMapByScope(cap, m.KindID, m.Fields), m.KindID, m.Plane == "observed" && isAgentRestricted(cap), redactPolicy{secrets: s.secretFields, sens: s.fieldSensitivities, cap: cap})
 		item := map[string]any{"op": m.Op, "namespace_id": ns, "kind_id": m.KindID, "entity_id": m.EntityID, "plane": m.Plane, "fields": f, "untrusted_observed": m.Plane == "observed", "untrusted_redacted": red}
 		if m.TemplateOriginRef != "" {
 			item["template_origin_ref"] = m.TemplateOriginRef
@@ -245,8 +250,8 @@ func (s *Server) handleListEntities(w http.ResponseWriter, r *http.Request) {
 			owners, _ = s.store.LoadManagedOwners(r.Context(), kind, pageIDs)
 		}
 		items := mapSlice(page.Items, func(ev kernel.EntityView) entityDTO {
-			dto := filterEntityDTO(ev, cap, s.secretFields)
-			dto.ManagedFields = projectIntendedManagedFields(owners, ev.EntityID, kind, cap, s.overlay)
+			dto := filterEntityDTO(ev, cap, s.secretFields, s.fieldSensitivities)
+			dto.ManagedFields = projectIntendedManagedFields(owners, ev.EntityID, kind, cap, s.currentOverlay())
 			return dto
 		})
 		s.writeJSON(w, 200, map[string]any{"snapshot_id": page.SnapshotID, "items": items, "next_cursor": page.NextCursor, "truncated": page.Truncated, "scanned_rows": page.ScannedRows})
@@ -281,10 +286,10 @@ func (s *Server) handleGetEntity(w http.ResponseWriter, r *http.Request) {
 		s.errJSON(w, 403, "PLANE_FORBIDDEN", "Capability denies access to requested planes.", "Add intended or observed to allowed_planes.")
 		return
 	}
-	dto := filterEntityDTO(ev, cap, s.secretFields)
+	dto := filterEntityDTO(ev, cap, s.secretFields, s.fieldSensitivities)
 	if cap.AllowsPlane("intended") {
 		if owners, oErr := s.store.LoadManagedOwners(r.Context(), kind, []string{eid}); oErr == nil && len(owners) > 0 {
-			dto.ManagedFields = projectIntendedManagedFields(owners, eid, kind, cap, s.overlay)
+			dto.ManagedFields = projectIntendedManagedFields(owners, eid, kind, cap, s.currentOverlay())
 		}
 	}
 	s.writeJSON(w, 200, dto)
@@ -375,7 +380,7 @@ func (s *Server) handleNeighborhood(w http.ResponseWriter, r *http.Request) {
 		if !cap.AllowsNamespace(cmpOr(strings.TrimSpace(ev.NamespaceID), defaultNamespaceID)) || !ownership.AllowsReadScope(cap, ev.KindID) {
 			continue
 		}
-		entities = append(entities, filterEntityDTO(ev, cap, s.secretFields))
+		entities = append(entities, filterEntityDTO(ev, cap, s.secretFields, s.fieldSensitivities))
 	}
 	rels := make([]relationDTO, 0, len(page.Relations))
 	for _, rel := range page.Relations {
@@ -415,11 +420,12 @@ func (s *Server) handleListDrift(w http.ResponseWriter, r *http.Request) {
 	items := mapSlice(filtered, func(d kernel.DriftRecord) map[string]any {
 		var iv, ov any
 		var red bool
+		pol := redactPolicy{secrets: s.secretFields, sens: s.fieldSensitivities, cap: cap}
 		if allowInt {
-			iv, _ = redactValue(d.IntendedValue, d.KindID, d.FieldName, false, s.secretFields)
+			iv, _ = redactValueWithPolicy(d.IntendedValue, d.KindID, d.FieldName, false, pol)
 		}
 		if allowObs {
-			ov, red = redactValue(d.ObservedValue, d.KindID, d.FieldName, strip, s.secretFields)
+			ov, red = redactValueWithPolicy(d.ObservedValue, d.KindID, d.FieldName, strip, pol)
 		}
 		return map[string]any{"drift_id": d.DriftID, "branch_id": d.BranchID, "entity_id": d.EntityID, "kind_id": d.KindID, "field_name": d.FieldName, "intended_value": iv, "observed_value": ov, "intended_snapshot_id": d.IntendedSnapshotID, "observed_snapshot_id": d.ObservedSnapshotID, "status": d.Status, "severity": d.Severity, "detected_snap_seq": d.DetectedSnapSeq, "untrusted_observed": allowObs, "untrusted_redacted": red}
 	})
@@ -532,7 +538,7 @@ func (s *Server) handleAdoptDrift(w http.ResponseWriter, r *http.Request) {
 		}
 		targetID, created = nb.BranchID, true
 	}
-	rcpt, err := s.store.CommitMutation(r.Context(), kernel.MutationBatch{BranchID: targetID, CommitPlane: "intended", PrincipalID: cap.PrincipalID, PrincipalType: cap.PrincipalType, CausalRequestID: reqIDFromCtx(r.Context()), Entities: dec.Accepted})
+	rcpt, err := s.store.CommitMutation(r.Context(), kernel.MutationBatch{BranchID: targetID, CommitPlane: "intended", PrincipalID: cap.PrincipalID, PrincipalType: cap.PrincipalType, ActorID: cap.ActorID, CausalRequestID: reqIDFromCtx(r.Context()), Entities: dec.Accepted})
 	if !s.ok(w, err, "Commit mutation failed.") {
 		if created {
 			_, _ = s.store.AbortBranch(r.Context(), targetID, cap.PrincipalID, cap.IssuedAt)
@@ -568,8 +574,11 @@ func (s *Server) handleMergeBranch(w http.ResponseWriter, r *http.Request) {
 	if srcBranch.Status == "open" && !s.evalDiffOwnership(w, r.Context(), cap, id, req.TargetBranchID) {
 		return
 	}
+	if !s.check4EyesMerge(w, r, cap, id, req.ProposalID, req.BreakGlass, req.BreakGlassRationale) {
+		return
+	}
 	sum := sha256.Sum256([]byte(r.Method + "\n" + r.URL.Path + "\n" + strconv.FormatInt(id, 10) + "\n" + string(raw)))
-	if res, err := s.store.MergeBranch(r.Context(), kernel.MergeRequest{SourceBranchID: id, TargetBranchID: req.TargetBranchID, ExpectedBundleID: req.ExpectedBundleID, PrincipalID: cap.PrincipalID, PrincipalType: cap.PrincipalType, CausalRequestID: reqIDFromCtx(r.Context()), ProposalID: req.ProposalID, IdempotencyKey: cmpOr(strings.TrimSpace(r.Header.Get("Idempotency-Key")), strings.TrimSpace(req.IdempotencyKey)), ExpectedIntendedSeq: req.ExpectedIntendedSeq, TokenIssuedAt: cap.IssuedAt, RequestDigest: sum[:], SecretFields: s.secretFields, UpdateManagedFields: req.UpdateManagedFields}); s.ok(w, err, "Merge branch failed.") {
+	if res, err := s.store.MergeBranch(r.Context(), kernel.MergeRequest{SourceBranchID: id, TargetBranchID: req.TargetBranchID, ExpectedBundleID: req.ExpectedBundleID, PrincipalID: cap.PrincipalID, PrincipalType: cap.PrincipalType, ActorID: cap.ActorID, CausalRequestID: reqIDFromCtx(r.Context()), ProposalID: req.ProposalID, IdempotencyKey: cmpOr(strings.TrimSpace(r.Header.Get("Idempotency-Key")), strings.TrimSpace(req.IdempotencyKey)), ExpectedIntendedSeq: req.ExpectedIntendedSeq, TokenIssuedAt: cap.IssuedAt, RequestDigest: sum[:], SecretFields: s.secretFields, UpdateManagedFields: req.UpdateManagedFields}); s.ok(w, err, "Merge branch failed.") {
 		s.writeMergeResult(w, res, cap, nil)
 	}
 }
@@ -733,7 +742,7 @@ func (s *Server) commitChecked(w http.ResponseWriter, ctx context.Context, cap a
 				return nil, false
 			}
 		}
-		rcpt, err := s.store.CommitMutation(ctx, kernel.MutationBatch{BranchID: branch.BranchID, CommitPlane: p, PrincipalID: cap.PrincipalID, PrincipalType: cap.PrincipalType, CausalRequestID: reqIDFromCtx(ctx), Entities: g, DAGEdges: dagEdges})
+		rcpt, err := s.store.CommitMutation(ctx, kernel.MutationBatch{BranchID: branch.BranchID, CommitPlane: p, PrincipalID: cap.PrincipalID, PrincipalType: cap.PrincipalType, ActorID: cap.ActorID, CausalRequestID: reqIDFromCtx(ctx), Entities: g, DAGEdges: dagEdges, SecretFields: s.secretFields})
 		if !s.ok(w, err, "Commit mutation failed.") {
 			return nil, false
 		}
@@ -954,7 +963,7 @@ func (s *Server) writeStoreErr(w http.ResponseWriter, err error, fb string) {
 	}
 }
 func (s *Server) writeMergeResult(w http.ResponseWriter, res kernel.MergeResult, cap auth.Capability, rejected []map[string]any) {
-	out := map[string]any{"code": res.ErrorCode, "message": redactLogString(res.Message), "fix_hint": redactLogString(res.FixHint), "replayed": res.Replayed, "branch_id": res.BranchID, "snapshot_seq": res.SnapshotSeq, "snapshot_id": res.SnapshotID, "provenance_id": res.ProvenanceID, "outbox_seq": res.OutboxSeq, "drift_ids": res.DriftIDs, "conflicts": mapSlice(res.Conflicts, func(c kernel.MergeConflict) conflictDTO { return redactConflict(c, cap, s.secretFields) })}
+	out := map[string]any{"code": res.ErrorCode, "message": redactLogString(res.Message), "fix_hint": redactLogString(res.FixHint), "replayed": res.Replayed, "branch_id": res.BranchID, "snapshot_seq": res.SnapshotSeq, "snapshot_id": res.SnapshotID, "provenance_id": res.ProvenanceID, "outbox_seq": res.OutboxSeq, "drift_ids": res.DriftIDs, "conflicts": mapSlice(res.Conflicts, func(c kernel.MergeConflict) conflictDTO { return redactConflict(c, cap, s.secretFields, s.fieldSensitivities) })}
 	if len(rejected) > 0 {
 		out["rejected"] = rejected
 	}
@@ -1189,8 +1198,8 @@ func scalarString(v any) string {
 	return strings.TrimSpace(fmt.Sprint(v))
 }
 func (s *Server) findOverlayField(kindID, field string) (schema.FieldDescriptor, bool, bool) {
-	if s.overlay != nil {
-		for _, kd := range s.overlay.kinds {
+	if ov := s.currentOverlay(); ov != nil {
+		for _, kd := range ov.kinds {
 			if kd.KindID == kindID {
 				i := slices.IndexFunc(kd.Fields, func(f schema.FieldDescriptor) bool { return f.Name == field })
 				if i >= 0 {

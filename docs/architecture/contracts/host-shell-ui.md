@@ -114,16 +114,23 @@ Any edit to `ui_hints` classifies as `additive_compatible` with zero Storage Epo
 
 ---
 
-## 7. Operator Appearance and Declarative View Overrides
+## 7. 3-Layer UI Cascade and Declarative View Overrides
 
 Operators customize views without forking core or any `marrow.pack/v1` Schema Pack.
 Overrides are non-executable JSON or YAML config rows with zero Storage Epoch change.
+
+| Layer | Source | Authority and Rule |
+| :--- | :--- | :--- |
+| **Layer 1** | `pack.yaml` `ui_hints` | Baseline 6-key defaults shipped inside each Schema Pack. |
+| **Layer 2** | `workspace/ui/theme.yaml`, `views.yaml` | Operator overrides for tokens, density, columns, and sections. Optional `locked: true` enforces a team SOP lock. |
+| **Layer 3** | `/v1/me/preferences` + `IndexedDB` | Per-user preferences capped at `16 KiB`. Blocked for any key or Kind locked by Layer 2. |
 
 - **Theme and Density:** Override any of the 13 `--marrow-*` tokens and set `density: "compact" | "default"`.
   `TokenSyncService` sends the merged tokens to every Tier B UI Extension.
 - **Per-Kind View Overrides:** Reorder or hide `list_columns` and `field_sections` per Schema Kind and Principal role.
 - **Toolbar Action Buttons:** Bind custom toolbar buttons to static Proposal templates or registered Tier A actions.
   Buttons never execute raw scripts and always submit through the Active Branch Context.
+- **1-Click Export:** Operators export Layer 3 personal adjustments as a `views.yaml` snippet for promotion into Layer 2.
 
 ---
 
@@ -136,13 +143,16 @@ The shell persists clamped pane dimensions to IndexedDB on `pointerup`.
 
 | Region | Landmark and Selector | Track Size and Collapse Rule |
 | :--- | :--- | :--- |
-| **Topbar** | `<header>` (`.marrow-topbar`) | `auto` row (`min-height: 36px`). Hosts Branch switcher and global actions. |
+| **Topbar** | `<header>` (`.marrow-topbar`) | `auto` row (`min-height: 36px`). Hosts Branch switcher, Namespace Switcher, Bulk Import/Export trigger, and global actions. |
 | **Activity Rail** | `<nav>` (`[data-workbench-region="rail"]`) | Fixed `48px` column. Switches domains and toggles collapsible panes. |
 | **Primary Nav** | `<aside>` (`[data-workbench-region="nav"]`) | `var(--ui-nav-eff-w, 240px)` (`160px..480px`). Collapses via `Ctrl+B` to `0px`. |
 | **Center Stage** | `<main>` (`[data-workbench-region="stage"]`) | `minmax(480px, 1fr)`. Hosts active views and `1x2` compare splits. |
 | **Right Inspector** | `<aside>` (`[data-workbench-region="inspector"]`) | Default `400px` (`280px..640px`), clamped to preserve the `480px` stage floor. |
 | **Bottom Drawer** | `<section>` (`[data-workbench-region="drawer"]`) | `var(--ui-drawer-eff-h, 0px)` (`160px..480px`). Collapses by default (`Ctrl+J`). |
 | **Status Bar** | `<footer>` (`.marrow-statusbar`) | Fixed `24px` mono row showing Branch, Drift count, epoch, and `CSP: air-gap`. |
+
+- **Topbar Namespace Switcher:** Selecting a Namespace scopes all Entity reads and creates to that `namespace_id`.
+- Switching Namespaces resets transient cursors while preserving the Active Branch Context.
 
 ---
 
@@ -157,6 +167,7 @@ The host shell synchronizes Active Branch Context and stage location with `/@{br
 | `/@{branch}/entities/{kindId}/{entityId}` | Entity Detail (`?lens=relations` opens Relation Inspector) | `pushState` on Entity open |
 | `/@{branch}/drift` | Drift Inbox for `branch` | `pushState` on domain switch |
 | `/@{branch}/branches` | Branch Diff and merge readiness | `pushState` on domain switch |
+| `/@{branch}/system` | System and Extensions Control View | `pushState` on domain switch |
 | `/@{branch}/ext/{pluginKey}` | Tier B `app.full_page` UI Extension | `pushState` on page open |
 
 - Transient filters (`q`, `cursor`) debounce `replaceState` updates and never push duplicate history entries.
@@ -172,3 +183,24 @@ The host shell synchronizes Active Branch Context and stage location with `/@{br
 - `j` and `k` move real DOM focus across interactive `.marrow-main` table rows.
 - `CommandBar`, slide-over `Drawer` sheets, and `MutationProposalSheet` mount native `<dialog>` elements via `showModal()`.
 - Native top-layer `<dialog>` modals trap focus, block background interaction, and close cleanly on `Escape`.
+
+---
+
+## 11. Branch-Staged Bulk Import and Export Drawer
+
+- The Topbar and List View open a native slide-over `<dialog>` drawer for bulk operations.
+- The drawer supports `YAML`, `NDJSON`, and `CSV` formats for Entity export and import.
+- Bulk import never writes directly to `main`.
+- If the user views `main`, the host opens a new Branch before staging imported rows.
+- The kernel checks each imported row against Schema Kind rules, `namespace_id`, Field Owners, and Constraint Primitives.
+- Export obeys `sensitivity` redaction rules and writes a `Security Audit Record`.
+
+---
+
+## 12. System and Extensions Control View (`/@{branch}/system`)
+
+- Displays active Schema Packs, UI Plugins, and `marrow.theme/v1` Theme Packs with version and Ed25519 signature status.
+- Lists `disabled[]` entries with exact reasons such as signature failure, contrast failure, crash threshold, or policy block.
+- Shows pending Schema Upgrades and compatibility classes (`additive_compatible`, `tightening_narrowing`, `breaking_incompatible`).
+- Renders the caller's Effective ACLs, including allowed Namespaces, Branches, planes, operations, and redaction scopes.
+- Provides a **Reload Extensions** control calling `POST /v1/admin/extensions/reload` (disabled under `--immutable-extensions`).

@@ -1,0 +1,283 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://marrow.dev/schemas/acl.v1.schema.json",
+  "title": "Marrow ACL Policy v1",
+  "description": "Strict schema for workspace/auth/acl.yaml using api_version marrow.acl/v1.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "api_version",
+    "policy_profile",
+    "enabled_adapters",
+    "roles",
+    "bindings"
+  ],
+  "properties": {
+    "api_version": {
+      "const": "marrow.acl/v1"
+    },
+    "policy_profile": {
+      "type": "string",
+      "enum": ["standard", "enterprise"]
+    },
+    "enabled_adapters": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": [
+          "cli-login",
+          "passkey",
+          "bot-keypair",
+          "oidc",
+          "iap",
+          "mtls",
+          "userpass"
+        ]
+      }
+    },
+    "roles": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9._-]{0,63}$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/roleDefinition"
+      }
+    },
+    "bindings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/binding"
+      }
+    },
+    "approval_policies": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/approvalPolicy"
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "policy_profile": {
+            "const": "enterprise"
+          }
+        },
+        "required": ["policy_profile"]
+      },
+      "then": {
+        "properties": {
+          "enabled_adapters": {
+            "not": {
+              "contains": {
+                "const": "userpass"
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "roleDefinition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "allowed_namespaces",
+        "allowed_branches",
+        "allowed_planes",
+        "allowed_operations"
+      ],
+      "properties": {
+        "description": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "is_admin": {
+          "type": "boolean"
+        },
+        "allowed_namespaces": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "allowed_branches": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "allowed_planes": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": ["intended", "observed"]
+          }
+        },
+        "allowed_operations": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        },
+        "schema_scopes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/schemaScope"
+          }
+        },
+        "mutation_budget": {
+          "$ref": "#/$defs/mutationBudget"
+        }
+      }
+    },
+    "schemaScope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pack_id", "kind"],
+      "properties": {
+        "pack_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "field_mask": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "entity_filter": {
+          "type": "string",
+          "maxLength": 1024
+        }
+      }
+    },
+    "mutationBudget": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_entities_per_batch": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "max_mutations_per_minute": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000
+        }
+      }
+    },
+    "binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["roles"],
+      "anyOf": [
+        { "required": ["principal_id"] },
+        { "required": ["oidc_group"] },
+        { "required": ["mtls_san"] },
+        { "required": ["principal_type"] }
+      ],
+      "properties": {
+        "principal_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "oidc_group": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "mtls_san": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "principal_type": {
+          "type": "string",
+          "enum": ["human", "agent", "reconciler", "system"]
+        },
+        "roles": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9._-]{0,63}$"
+          }
+        },
+        "namespaces": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        }
+      }
+    },
+    "approvalPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "namespace",
+        "require_4eyes",
+        "enforce_on_admins",
+        "break_glass_allowed"
+      ],
+      "properties": {
+        "namespace": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "require_4eyes": {
+          "type": "boolean"
+        },
+        "enforce_on_admins": {
+          "type": "boolean"
+        },
+        "break_glass_allowed": {
+          "type": "boolean"
+        },
+        "max_break_glass_ttl_seconds": {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 900
+        }
+      }
+    }
+  }
+}

@@ -436,8 +436,8 @@ func TestPG_GCBatchWatermarkCapAndRetention(t *testing.T) {
 	// Seed provenance_records and drift_records (must NEVER be deleted by GC).
 	entID, _ := newUUIDv7String()
 	if _, err := conn.Exec(ctx, `
-		INSERT INTO provenance_records (provenance_id, branch_id, snapshot_seq, principal_id, principal_type, schema_bundle_id, causal_request_id, diff_digest, diff_summary)
-		VALUES ('prov_keep_1', 0, 1, 'admin', 'human', $1, 'req-keep', '\x01', '{}'::jsonb)`, defaultBundleID); err != nil {
+		INSERT INTO provenance_records (provenance_id, branch_id, snapshot_seq, principal_id, principal_type, schema_bundle_id, causal_request_id, diff_digest, diff_summary, prev_provenance_hash, entry_hash)
+		VALUES ('prov_keep_1', 0, 1, 'admin', 'human', $1, 'req-keep', '\x01', '{}'::jsonb, decode(repeat('00', 32), 'hex'), decode(repeat('00', 32), 'hex'))`, defaultBundleID); err != nil {
 		t.Fatalf("seed provenance: %v", err)
 	}
 	if _, err := conn.Exec(ctx, `
@@ -511,5 +511,60 @@ func TestPG_GCBatchWatermarkCapAndRetention(t *testing.T) {
 	}
 	if remainingSlots != 2 || remainingIdem != 1 || provCount != 1 || driftCount != 1 || !hasDefault {
 		t.Fatalf("post-GC state mismatch: slots=%d idem=%d prov=%d drift=%d hasDefault=%v", remainingSlots, remainingIdem, provCount, driftCount, hasDefault)
+	}
+}
+
+func TestPG_ResolvedDriftGC(t *testing.T) {
+	store, _ := openTestPGStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	oldTime := now.AddDate(0, 0, -95)
+	recentTime := now.AddDate(0, 0, -30)
+	e1, _ := newUUIDv7String()
+	e2, _ := newUUIDv7String()
+	e3, _ := newUUIDv7String()
+
+	rows := []struct {
+		id, eid, status string
+		observedAt      time.Time
+	}{
+		{"drf_old_resolved", e1, "resolved", oldTime},
+		{"drf_recent_resolved", e2, "resolved", recentTime},
+		{"drf_old_open", e3, "open", oldTime},
+	}
+	for _, r := range rows {
+		if _, err := store.pool.Exec(ctx, `
+			INSERT INTO drift_records (drift_id, branch_id, entity_id, kind_id, field_name, status, severity, detected_snap_seq, first_diverged_at, last_observed_at, sys_range)
+			VALUES ($1, 0, $2::uuid, 'gc_pack.item', 'code', $3, 'warning', 1, $4, $4, '[1,)')`,
+			r.id, r.eid, r.status, r.observedAt); err != nil {
+			t.Fatalf("seed drift %s: %v", r.id, err)
+		}
+	}
+
+	rep, err := store.RunGCBatch(ctx, GCConfig{Now: now, DriftRetentionDays: 90, MaxRowsPerBatch: 100})
+	if err != nil {
+		t.Fatalf("RunGCBatch: %v", err)
+	}
+	if rep.PurgedResolvedDrift != 1 {
+		t.Fatalf("expected PurgedResolvedDrift=1, got %+v", rep)
+	}
+
+	var left []string
+	qRows, err := store.pool.Query(ctx, `SELECT drift_id FROM drift_records ORDER BY drift_id ASC`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer qRows.Close()
+	for qRows.Next() {
+		var id string
+		if err := qRows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		left = append(left, id)
+	}
+	if len(left) != 2 || left[0] != "drf_old_open" || left[1] != "drf_recent_resolved" {
+		t.Fatalf("unexpected remaining drift rows: %v", left)
 	}
 }

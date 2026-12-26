@@ -36,8 +36,9 @@ type Config struct {
 	Store          kernel.KernelStore
 	Verifier       *auth.Verifier
 	Policy         PolicyEvaluatorSeam
-	SecretFields   map[string][]string
-	FieldRules     map[string]map[string]ownership.FieldRule
+	SecretFields       map[string][]string
+	FieldSensitivities map[string]map[string]string
+	FieldRules         map[string]map[string]ownership.FieldRule
 	CursorKeys     []kernel.CursorKey
 	MaxBodyBytes   int64
 	DefaultToken   string
@@ -51,12 +52,14 @@ type Server struct {
 	store          kernel.KernelStore
 	verifier       *auth.Verifier
 	policy         PolicyEvaluatorSeam
-	secretFields   map[string][]string
-	fieldRules     map[string]map[string]ownership.FieldRule
+	secretFields       map[string][]string
+	fieldSensitivities map[string]map[string]string
+	fieldRules         map[string]map[string]ownership.FieldRule
 	cursorKeys     []kernel.CursorKey
 	maxBodyBytes   int64
 	defaultToken   string
 	readActiveView func(string) (map[string]any, bool)
+	rateLimiter    auth.MutationRateLimiter
 	logger         *slog.Logger
 	now            func() time.Time
 	tools          map[string]toolHandler
@@ -122,13 +125,18 @@ func NewServer(cfg Config) (*Server, error) {
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	s := &Server{store: cfg.Store, verifier: cfg.Verifier, policy: cfg.Policy, secretFields: cfg.SecretFields, fieldRules: cfg.FieldRules, cursorKeys: cursorKeys, maxBodyBytes: maxB, defaultToken: strings.TrimSpace(cfg.DefaultToken), readActiveView: cfg.ReadActiveView, logger: wrapRedactingLogger(cfg.Logger), now: nowFn}
+	s := &Server{store: cfg.Store, verifier: cfg.Verifier, policy: cfg.Policy, secretFields: cfg.SecretFields, fieldSensitivities: cfg.FieldSensitivities, fieldRules: cfg.FieldRules, cursorKeys: cursorKeys, maxBodyBytes: maxB, defaultToken: strings.TrimSpace(cfg.DefaultToken), readActiveView: cfg.ReadActiveView, logger: wrapRedactingLogger(cfg.Logger), now: nowFn}
 	s.tools = map[string]toolHandler{
 		"schema.digest": s.toolSchemaDigest, "schema.describe": s.toolSchemaDescribe, "entity.query": s.toolEntityQuery, "graph.neighborhood": s.toolGraphNeighborhood, "drift.list": s.toolDriftList,
 		"branch.open": s.toolBranchOpen, "branch.patch": s.toolBranchPatch, "branch.diff": s.toolBranchDiff, "branch.rebase_preview": s.toolBranchRebasePreview, "rebase_branch": s.toolRebaseBranch, "branch.abort": s.toolBranchAbort,
 		"proposal.submit": s.toolProposalSubmit, "proposal.revert": s.toolProposalRevert,
 	}
 	return s, nil
+}
+
+// SetFieldSensitivities configures per-kind field sensitivity redaction tags on the server.
+func (s *Server) SetFieldSensitivities(sens map[string]map[string]string) {
+	s.fieldSensitivities = sens
 }
 
 // NewHTTPHandler constructs an MCP HTTP handler wired with shared cursor keys and optional CEL policy rules.

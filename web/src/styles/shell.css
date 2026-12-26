@@ -850,6 +850,80 @@
     padding: 0;
   }
 
+  .marrow-auth-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+  }
+
+  .marrow-auth-section {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    margin: 0;
+    padding: 12px 0 0 0;
+    border-top: 1px solid var(--marrow-border-default);
+  }
+
+  .marrow-auth-notice {
+    margin: 0;
+    padding: 8px 12px;
+    border: 1px solid var(--marrow-border-default);
+    border-left: 4px solid var(--marrow-status-drift);
+    border-radius: var(--marrow-radius-sm);
+    background-color: var(--marrow-bg-canvas);
+    color: var(--marrow-fg-primary);
+    font-size: 0.75rem;
+    line-height: 1.4;
+  }
+
+  .marrow-auth-disclosure {
+    margin: 0;
+    padding: 12px 0 0 0;
+    border-top: 1px solid var(--marrow-border-default);
+  }
+
+  .marrow-auth-disclosure-summary {
+    cursor: pointer;
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--marrow-fg-muted);
+    margin: 0;
+    padding: 4px 0;
+  }
+
+  .marrow-auth-disclosure-summary:focus-visible {
+    outline: 2px solid var(--marrow-accent);
+    outline-offset: 2px;
+  }
+
+  .marrow-auth-disclosure-body {
+    padding-top: 12px;
+  }
+
+  .marrow-acl-revoke-form {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    margin: 0;
+    padding: 12px;
+  }
+
+  .marrow-acl-confirm {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 0;
+    padding: 8px 12px;
+    border: 1px solid var(--marrow-border-default);
+    border-left: 4px solid var(--marrow-status-error);
+    border-radius: var(--marrow-radius-sm);
+    background-color: var(--marrow-bg-canvas);
+  }
+
   .marrow-drawer-stack {
     display: flex;
     flex-direction: column;

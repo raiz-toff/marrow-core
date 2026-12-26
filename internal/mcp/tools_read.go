@@ -129,7 +129,7 @@ func (s *Server) toolEntityQuery(ctx context.Context, cap auth.Capability, raw j
 		}
 		ev.Intended = ownership.FilterReadMap(cap, ev.KindID, ev.Intended)
 		ev.Observed = ownership.FilterReadMap(cap, ev.KindID, ev.Observed)
-		items = append(items, redactEntityView(ev, cap, a.IncludeUntrustedText, s.secretFields, maxF, &truncF))
+		items = append(items, redactEntityView(ev, cap, a.IncludeUntrustedText, s.secretFields, maxF, &truncF, s.fieldSensitivities))
 	}
 	resp := map[string]any{"snapshot_id": pg.SnapshotID, "items": items, "next_cursor": pg.NextCursor, "truncated": pg.Truncated, "scanned_rows": pg.ScannedRows}
 	if pg.Truncated {
@@ -200,7 +200,7 @@ func (s *Server) toolGraphNeighborhood(ctx context.Context, cap auth.Capability,
 		} else {
 			ev.Observed = ownership.FilterReadMap(cap, ev.KindID, ev.Observed)
 		}
-		ents = append(ents, redactEntityView(ev, cap, a.IncludeUntrustedText, s.secretFields, maxF, &truncF))
+		ents = append(ents, redactEntityView(ev, cap, a.IncludeUntrustedText, s.secretFields, maxF, &truncF, s.fieldSensitivities))
 	}
 	for _, rel := range pg.Relations {
 		if !cap.AllowsPlane(rel.Plane) || !cap.AllowsNamespace(firstNonEmpty(rel.NamespaceID, defaultNS)) {
@@ -258,12 +258,13 @@ func (s *Server) toolDriftList(ctx context.Context, cap auth.Capability, raw jso
 	items := make([]map[string]any, 0, len(filtered))
 	for _, r := range filtered {
 		item := map[string]any{"drift_id": r.DriftID, "branch_id": r.BranchID, "entity_id": r.EntityID, "kind_id": r.KindID, "field_name": r.FieldName, "intended_snapshot_id": r.IntendedSnapshotID, "observed_snapshot_id": r.ObservedSnapshotID, "status": r.Status, "severity": r.Severity}
+		pol := redactPolicy{secrets: s.secretFields, sens: s.fieldSensitivities, cap: cap}
 		if allowInt {
-			iv, _ := redactValue(r.IntendedValue, r.KindID, r.FieldName, false, s.secretFields, maxF, &truncF)
+			iv, _ := redactValueWithPolicy(r.IntendedValue, r.KindID, r.FieldName, false, pol, maxF, &truncF)
 			item["intended_value"] = iv
 		}
 		if allowObs {
-			ov, red := redactValue(r.ObservedValue, r.KindID, r.FieldName, strip, s.secretFields, maxF, &truncF)
+			ov, red := redactValueWithPolicy(r.ObservedValue, r.KindID, r.FieldName, strip, pol, maxF, &truncF)
 			item["observed_value"] = ov
 			markUntrusted(item, red)
 		}

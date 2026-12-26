@@ -31,6 +31,7 @@ export interface BootstrapTheme {
   color_scheme?: string;
   density?: string;
   tokens?: Record<string, string>;
+  locked?: boolean;
 }
 
 export interface DefaultSortHint {
@@ -120,6 +121,7 @@ export interface KindViewOverride {
   field_sections?: string[] | FieldSectionHint[];
   default_sort?: DefaultSortHint;
   default_plugin?: string;
+  locked?: boolean;
 }
 
 export interface ViewsOverride {
@@ -222,6 +224,30 @@ export interface ExpandBlueprintResponse {
   provenance_id: string;
 }
 
+export interface ThemePackDescriptor {
+  id: string;
+  version: string;
+  name: string;
+  color_scheme: ColorScheme;
+  density: ThemeDensity;
+  tokens: Record<string, string>;
+  source: string;
+}
+
+export interface LockedViewsDescriptor {
+  theme: boolean;
+  kinds: Record<string, boolean>;
+}
+
+export interface UserPreferencesPayload {
+  theme_id?: string;
+  color_scheme?: ColorScheme;
+  density?: ThemeDensity;
+  default_namespace_id?: string;
+  view_overrides?: Record<string, Record<string, unknown>>;
+  slot_winners?: Record<string, string>;
+}
+
 export interface UIBootstrapPayload {
   layers: string[];
   theme: BootstrapTheme;
@@ -233,6 +259,8 @@ export interface UIBootstrapPayload {
   kinds?: KindDescriptor[];
   relations?: RelationDescriptor[];
   blueprints?: BlueprintDescriptor[];
+  themes?: ThemePackDescriptor[];
+  locked_views?: LockedViewsDescriptor;
 }
 
 export interface BranchRecord {
@@ -542,4 +570,158 @@ export interface ApiErrorPayload {
   fix_hint?: string;
   retryable?: boolean;
   rejected?: ReadonlyArray<RejectedFieldOwnership>;
+}
+
+export interface AuthMethodsResponse {
+  mode: "local" | "external";
+  policy_profile: "standard" | "enterprise";
+  adapters: string[];
+  session_ttl_seconds: number;
+  idle_timeout_seconds: number;
+}
+
+export type AuthLoginInput =
+  | { adapter: "cli-login"; ticket: string }
+  | { adapter: "userpass"; username: string; password: string };
+
+export interface AuthSessionResponse {
+  principal_id: string;
+  actor_id?: string;
+  principal_type: string;
+  expires_at: string;
+  token: string;
+}
+
+export interface PasskeyBeginResponse {
+  challenge_id: string;
+  challenge: string;
+  rp_id: string;
+  allow_credentials?: string[];
+  timeout_ms: number;
+}
+
+export interface PasskeyFinishInput {
+  challenge_id: string;
+  credential_id: string;
+  authenticator_data: string;
+  client_data_json: string;
+  signature: string;
+}
+
+export interface AuthLogoutResponse {
+  status: string;
+}
+
+export interface AuthRevokeInput {
+  principal_id: string;
+  reason?: string;
+}
+
+export interface AuthRevokeResponse {
+  status: string;
+  principal_id: string;
+  min_issued_at: string;
+}
+
+export interface EffectiveAclNamespacePolicy {
+  require_4eyes: boolean;
+  enforce_on_admins: boolean;
+}
+
+export interface EffectiveAclApprovalPolicies {
+  require_4eyes: boolean;
+  enforce_on_admins: boolean;
+  namespaces: Record<string, EffectiveAclNamespacePolicy>;
+}
+
+export interface EffectiveAclResponse {
+  principal_id: string;
+  actor_id?: string;
+  principal_type: string;
+  policy_profile: "standard" | "enterprise";
+  roles: string[];
+  allowed_namespaces: string[];
+  allowed_branches: string[];
+  allowed_planes: string[];
+  allowed_operations: string[];
+  approval_policies: EffectiveAclApprovalPolicies;
+  can_revoke: boolean;
+  expires_at: string;
+}
+
+export const DEFAULT_NAMESPACE_ID = "00000000-0000-0000-0000-000000000000";
+
+export type BulkDataFormat = "yaml" | "ndjson" | "csv";
+
+export interface NamespaceRecord {
+  namespace_id: string;
+  name: string;
+  description?: string;
+  enforce_4eyes_on_admins: boolean;
+  archived_at?: string;
+  created_at: string;
+}
+
+export interface CreateNamespaceInput {
+  name: string;
+  description?: string;
+  enforce_4eyes_on_admins?: boolean;
+}
+
+export interface UpdateNamespaceInput {
+  description?: string;
+  enforce_4eyes_on_admins?: boolean;
+  archived?: boolean;
+}
+
+export interface BulkImportInput {
+  format: BulkDataFormat;
+  kind?: string;
+  namespace_id?: string;
+  create_branch_name?: string;
+  payload: string;
+}
+
+export interface BulkImportRowError {
+  index: number;
+  code: string;
+  message: string;
+}
+
+export interface BulkImportResponse {
+  branch_id: number;
+  branch_name: string;
+  snapshot_id: string;
+  staged_count: number;
+  skipped_count: number;
+  errors: BulkImportRowError[];
+}
+
+export interface BulkExportParams {
+  kind: string;
+  format: BulkDataFormat;
+  namespaceId?: string;
+}
+
+export interface BulkExportResponse {
+  body: string;
+  content_type: string;
+  filename: string;
+}
+
+export interface SchemaUpgradeViolationRecord {
+  violation_id: string;
+  entity_id: string;
+  field_or_relation: string;
+  error_code: string;
+  message?: string;
+}
+
+export interface SchemaUpgradeRecord {
+  upgrade_id: string;
+  from_bundle_id: string;
+  to_bundle_id: string;
+  status: string;
+  pending_violations_count: number;
+  violations?: SchemaUpgradeViolationRecord[];
 }

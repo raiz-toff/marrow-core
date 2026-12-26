@@ -924,7 +924,7 @@ extensions:
 	if err := os.WriteFile(filepath.Join(packDir, "pack.yaml"), []byte(packYAML), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	sf, fr, ps, err := loadWorkspaceMCPConfig(wsDir, "")
+	sf, _, fr, ps, err := loadWorkspaceMCPConfig(wsDir, "")
 	if err != nil {
 		t.Fatalf("loadWorkspaceMCPConfig: %v", err)
 	}

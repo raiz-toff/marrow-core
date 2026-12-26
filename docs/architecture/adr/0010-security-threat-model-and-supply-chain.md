@@ -6,7 +6,9 @@
 
 ## Context & Problem Statement
 - `THE SYSTEM SHALL` prevent plaintext secrets from entering the database, outbox, logs, Branch diffs, or MCP responses (`NG-2`).
-- `THE SYSTEM SHALL` verify Ed25519 signatures and `sha256` digests on every Schema Pack, Migration Bundle, and UI Extension before activation.
+- `THE SYSTEM SHALL` verify Ed25519 signatures and `.tar.gz`/OCI digests across Schema Packs, Migration Bundles, UI Extensions, and Theme Packs.
+- `THE SYSTEM SHALL` classify field `sensitivity` (`public | internal | confidential | pii`) in `marrow.pack/v1` and redact restricted values.
+- `THE SYSTEM SHALL` chain SHA-256 hashes across `provenance_records` and `security_audit_log` for offline verification via `marrow audit verify`.
 - `THE SYSTEM SHALL` contain indirect prompt injection (`RES-04`), Reconciler key compromise, and browser XSS inside Tier B `<iframe>` UI Extensions.
 
 ## Considered Alternatives
@@ -28,13 +30,13 @@
 | Threat | Target Surface | Control | Residual Risk |
 | :--- | :--- | :--- | :--- |
 | **Spoofing** | API / Reconciler / UI | OIDC/mTLS + PASETO `v4.public` + `handshake_nonce` | Stolen short-lived token (`<= 15m`) |
-| **Tampering** | Schema Packs / `migration.yaml` | Ed25519 trust roots + `sha256` digest pinning + fail-closed capability diffs | Compromised org signing key |
-| **Repudiation** | `main` mutations | Immutable `provenance_records` + `causal_request_id` + `diff_digest` | External clock skew on client logs |
-| **Info Disclosure** | Secrets & host cookies | **Zero-dereference `secret_ref` kernel** (no Vault/SOPS/K8s SDKs in binary) + Profile 1 eTLD+1 / Profile 2 `null` origin | Operator embeds raw secret inside a `string` field |
+| **Tampering** | Packs, Bundles, UI, Themes | Ed25519 signatures + `.tar.gz`/OCI `sha256` digest pinning + fail-closed capability diffs | Compromised org signing key |
+| **Repudiation** | `main` & control-plane actions | SHA-256 hash-chained `provenance_records` and `security_audit_log` verified by `marrow audit verify` | External clock skew on client logs |
+| **Info Disclosure** | Secrets, PII & host cookies | Zero-dereference `secret_ref`, `sensitivity` field redaction, Profile 1/2 sandbox origins | Operator embeds secret in `public` string |
 | **DoS** | CEL / Queries / `dry_run` | `max_cost_units <= 10000`, `dry_run` semaphore `8`, `500ms` timeout, `LIMIT 10001` DAG cap | Burst `DRY_RUN_BUSY` shedding |
 | **Elevation** | Agents & Tier B XSS | `DIRECT_MAIN_WRITE_FORBIDDEN`, `untrusted_observed` stripping, host-chrome diff sheet, no `revert:force` for agents | Schema-valid bad intent (`RES-04`) |
 
-- **Strictly IN Core:** Ed25519 trust-root keyring, `sha256` digest checks, `secret_ref` URI regex rejection, CSP header enforcement, and default-untrusted `observed` string redaction.
+- **Strictly IN Core:** Ed25519 keyring, `.tar.gz`/OCI `sha256` verification, `sensitivity` classification, hash-chain verification, `secret_ref` URI rejection, CSP headers, and `observed` text redaction.
 - **Strictly OUT of Core:** Vault, SOPS, or Kubernetes Secret client libraries, KMS decryption inside the kernel, secret scanning ML models, and plaintext secret storage (`NG-2`).
 
 ## Consequences

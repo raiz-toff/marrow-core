@@ -63,6 +63,7 @@ type schemaKindSpec struct {
 type fieldSpec struct {
 	Type                string            `yaml:"type"`
 	Plane               string            `yaml:"plane"`
+	Sensitivity         string            `yaml:"sensitivity" json:"sensitivity,omitempty"`
 	FieldOwner          string            `yaml:"field_owner"`
 	Owners              map[string]string `yaml:"owners"`
 	Required            bool              `yaml:"required"`

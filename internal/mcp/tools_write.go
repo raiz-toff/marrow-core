@@ -136,6 +136,9 @@ func (s *Server) toolBranchPatch(ctx context.Context, cap auth.Capability, raw j
 		}
 	}()
 	if !a.DryRun {
+		if allowed, retryAfter := s.rateLimiter.Allow(cap.PrincipalID, cap.MaxMutationsPerMinute, len(a.Entities)+len(a.Relations), s.now()); !allowed {
+			return nil, &toolErr{Code: "RATE_LIMIT_EXCEEDED", Message: fmt.Sprintf("Principal exceeded max_mutations_per_minute; retry after %s.", retryAfter.Round(time.Second)), FixHint: "Wait before submitting more mutations.", Retryable: true}
+		}
 		for _, pa := range a.PoolAllocations {
 			l, err := s.store.AllocateFromPool(ctx, kernel.PoolAllocRequest{BranchID: a.BranchID, BindingID: pa.BindingID, NamespaceID: pa.NamespaceID, SupernetCIDR: pa.SupernetCIDR, ScopeValues: pa.ScopeValues, PrefixLen: pa.PrefixLen, RangeKind: pa.RangeKind, PoolMin: pa.PoolMin, PoolMax: pa.PoolMax, SpanSize: pa.SpanSize, TTL: time.Duration(pa.TTLSeconds) * time.Second})
 			if err != nil {
@@ -169,7 +172,7 @@ func (s *Server) toolBranchPatch(ctx context.Context, cap auth.Capability, raw j
 			return nil, kernelToToolErr(err)
 		}
 		if mr.HTTPStatus >= 400 {
-			return nil, mergeResultToToolErr(mr, cap, s.secretFields)
+			return nil, mergeResultToToolErr(mr, cap, s.secretFields, s.fieldSensitivities)
 		}
 		return map[string]any{"dry_run": true, "branch_id": mr.BranchID, "snapshot_id": mr.SnapshotID, "accepted_count": len(dec.Accepted), "rejected_count": len(dec.Rejected)}, nil
 	}
@@ -178,7 +181,7 @@ func (s *Server) toolBranchPatch(ctx context.Context, cap auth.Capability, raw j
 		resp["rejected"] = formatRejectedFields(dec.Rejected)
 	}
 	if len(dec.Accepted) > 0 {
-		rec, err := s.store.CommitMutation(ctx, kernel.MutationBatch{BranchID: a.BranchID, CommitPlane: plane, PrincipalID: cap.PrincipalID, PrincipalType: cap.PrincipalType, CausalRequestID: a.CausalRequestID, Entities: dec.Accepted})
+		rec, err := s.store.CommitMutation(ctx, kernel.MutationBatch{BranchID: a.BranchID, CommitPlane: plane, PrincipalID: cap.PrincipalID, PrincipalType: cap.PrincipalType, CausalRequestID: a.CausalRequestID, Entities: dec.Accepted, SecretFields: s.secretFields})
 		if err != nil {
 			return nil, kernelToToolErr(err)
 		}
@@ -223,7 +226,7 @@ func (s *Server) toolBranchDiff(ctx context.Context, cap auth.Capability, raw js
 			continue
 		}
 		scoped := ownership.FilterReadMap(cap, m.KindID, m.Fields)
-		fields, red := redactMap(scoped, m.KindID, m.Plane == "observed" && st, s.secretFields, maxF, &truncF)
+		fields, red := redactMapWithPolicy(scoped, m.KindID, m.Plane == "observed" && st, redactPolicy{secrets: s.secretFields, sens: s.fieldSensitivities, cap: cap}, maxF, &truncF)
 		item := map[string]any{"op": m.Op, "kind_id": m.KindID, "entity_id": m.EntityID, "plane": m.Plane, "fields": fields}
 		if m.TemplateOriginRef != "" {
 			item["template_origin_ref"] = m.TemplateOriginRef
@@ -233,7 +236,7 @@ func (s *Server) toolBranchDiff(ctx context.Context, cap auth.Capability, raw js
 		}
 		muts = append(muts, item)
 	}
-	cf, tw := formatConflicts(filterVisibleConflicts(diff.Conflicts, cap), cap, a.IncludeUntrustedText, s.secretFields, maxF, &truncF)
+	cf, tw := formatConflicts(filterVisibleConflicts(diff.Conflicts, cap), cap, a.IncludeUntrustedText, s.secretFields, maxF, &truncF, s.fieldSensitivities)
 	return finishBudget(map[string]any{"source_branch_id": diff.SourceBranchID, "target_branch_id": diff.TargetBranchID, "base_snapshot_seq": diff.BaseSnapshotSeq, "source_snapshot_seq": diff.SourceSnapshotSeq, "target_snapshot_seq": diff.TargetSnapshotSeq, "mutations": muts, "conflicts": cf, "truncated_witnesses": tw}, truncF, a.MaxBytes, "mutations"), nil
 }
 
@@ -257,7 +260,7 @@ func (s *Server) toolBranchRebasePreview(ctx context.Context, cap auth.Capabilit
 		return nil, kernelToToolErr(err)
 	}
 	var truncF []string
-	cf, tw := formatConflicts(filterVisibleConflicts(mr.Conflicts, cap), cap, a.IncludeUntrustedText, s.secretFields, clampBound(a.MaxFieldBytes, maxFieldBytesCap), &truncF)
+	cf, tw := formatConflicts(filterVisibleConflicts(mr.Conflicts, cap), cap, a.IncludeUntrustedText, s.secretFields, clampBound(a.MaxFieldBytes, maxFieldBytesCap), &truncF, s.fieldSensitivities)
 	return finishBudget(map[string]any{"branch_id": a.BranchID, "target_branch_id": a.TargetBranchID, "would_succeed": mr.HTTPStatus < 400, "status_code": mr.ErrorCode, "message": redactLogString(mr.Message), "fix_hint": redactLogString(mr.FixHint), "conflicts": cf, "truncated_witnesses": tw}, truncF, a.MaxBytes, "conflicts"), nil
 }
 
@@ -372,7 +375,7 @@ func (s *Server) toolProposalSubmit(ctx context.Context, cap auth.Capability, ra
 	if dry, err := s.store.DryRunMerge(ctx, mrReq); err != nil {
 		return nil, kernelToToolErr(err)
 	} else if dry.HTTPStatus >= 400 {
-		te := mergeResultToToolErr(dry, cap, s.secretFields)
+		te := mergeResultToToolErr(dry, cap, s.secretFields, s.fieldSensitivities)
 		if dry.ErrorCode == "DRY_RUN_BUSY" {
 			return nil, te
 		}
@@ -444,7 +447,7 @@ func (s *Server) toolProposalSubmit(ctx context.Context, cap auth.Capability, ra
 		return nil, kernelToToolErr(err)
 	}
 	if mr.HTTPStatus >= 400 {
-		te := mergeResultToToolErr(mr, cap, s.secretFields)
+		te := mergeResultToToolErr(mr, cap, s.secretFields, s.fieldSensitivities)
 		if mr.ErrorCode == "IDEMPOTENCY_KEY_REUSED" || mr.ErrorCode == "DRY_RUN_BUSY" {
 			return nil, te
 		}
@@ -475,7 +478,7 @@ func (s *Server) toolProposalRevert(ctx context.Context, cap auth.Capability, ra
 	}
 	res, err := s.store.PrepareRevert(ctx, kernel.RevertRequest{TargetProvenanceID: a.ProvenanceID, BranchName: a.BranchName, TargetBranchID: a.TargetBranchID, PrincipalID: cap.PrincipalID, PrincipalType: cap.PrincipalType, HasRevertForceCap: a.ForcePreImage, RationaleRef: a.RationaleRef, SecretFields: s.secretFields})
 	var truncF []string
-	cf, tw := formatConflicts(res.Conflicts, cap, false, s.secretFields, maxFieldBytesCap, &truncF)
+	cf, tw := formatConflicts(res.Conflicts, cap, false, s.secretFields, maxFieldBytesCap, &truncF, s.fieldSensitivities)
 	if err != nil {
 		te := kernelToToolErr(err)
 		if len(cf) > 0 {
@@ -552,20 +555,20 @@ func filterVisibleConflicts(in []kernel.MergeConflict, cap auth.Capability) []ke
 	return out
 }
 
-func formatConflicts(in []kernel.MergeConflict, cap auth.Capability, inc bool, secrets map[string][]string, maxF int, truncF *[]string) ([]map[string]any, bool) {
+func formatConflicts(in []kernel.MergeConflict, cap auth.Capability, inc bool, secrets map[string][]string, maxF int, truncF *[]string, sens ...map[string]map[string]string) ([]map[string]any, bool) {
 	trunc := len(in) > maxWitnesses
 	if trunc {
 		in = in[:maxWitnesses]
 	}
 	out := make([]map[string]any, 0, len(in))
 	for _, c := range in {
-		out = append(out, redactConflict(c, cap, inc, secrets, maxF, truncF))
+		out = append(out, redactConflict(c, cap, inc, secrets, maxF, truncF, sens...))
 	}
 	return out, trunc
 }
-func mergeResultToToolErr(mr kernel.MergeResult, cap auth.Capability, secrets map[string][]string) *toolErr {
+func mergeResultToToolErr(mr kernel.MergeResult, cap auth.Capability, secrets map[string][]string, sens ...map[string]map[string]string) *toolErr {
 	var truncF []string
-	cf, tw := formatConflicts(mr.Conflicts, cap, false, secrets, maxFieldBytesCap, &truncF)
+	cf, tw := formatConflicts(mr.Conflicts, cap, false, secrets, maxFieldBytesCap, &truncF, sens...)
 	var w map[string]any
 	if len(cf) > 0 {
 		w = map[string]any{"conflicts": cf, "truncated_witnesses": tw}

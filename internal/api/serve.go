@@ -50,6 +50,7 @@ type ServeConfig struct {
 	Addr                   string
 	Verifier               *auth.Verifier
 	SecretFields           map[string][]string
+	FieldSensitivities     map[string]map[string]string
 	FieldRules             map[string]map[string]ownership.FieldRule
 	AllowedOrigins         []string
 	CursorKeys             []kernel.CursorKey
@@ -66,6 +67,16 @@ type ServeConfig struct {
 	OutboxSink             OutboxSinkAdapter
 	SyncDDL                bool
 	GCInterval             time.Duration
+	SessionIdleTimeout     time.Duration
+	SessionTTL             time.Duration
+	SigningKey             ed25519.PrivateKey
+	SigningKID             string
+	ACLPath                string
+	ACLStore               *auth.ACLStore
+	ImmutableExtensions    bool
+	PluginSandboxOrigin    string
+	CatalogPath            string
+	EnterpriseAuth         EnterpriseAuthConfig
 	ExtraHandlers          map[string]http.Handler
 	Logger                 *slog.Logger
 	OnReady                func(addr string)
@@ -82,6 +93,9 @@ func RunServe(ctx context.Context, cfg ServeConfig) error {
 	}
 	if cfg.GCInterval < 0 {
 		return errors.New("serve gc interval must not be negative")
+	}
+	if cfg.SessionIdleTimeout < 0 {
+		return errors.New("serve session idle timeout must not be negative")
 	}
 
 	logger := cfg.Logger
@@ -111,6 +125,11 @@ func RunServe(ctx context.Context, cfg ServeConfig) error {
 		uiFS = os.DirFS(resolvedUIDir)
 	}
 
+	if strings.TrimSpace(cfg.PluginSandboxOrigin) != "" {
+		if err := validatePluginSandboxOrigin(cfg.PluginSandboxOrigin); err != nil {
+			return fmt.Errorf("invalid plugin-sandbox-origin: %w", err)
+		}
+	}
 	overlay := cfg.Overlay
 	if overlay == nil {
 		if err := verifyServeLockfile(cfg.WorkspaceDir, cfg.SystemDir, cfg.PubKeys, cfg.AllowUnlockedWorkspace); err != nil {
@@ -122,7 +141,11 @@ func RunServe(ctx context.Context, cfg ServeConfig) error {
 			return fmt.Errorf("load overlay: %s", sanitizeSecret(err.Error(), rawPass))
 		}
 	}
+	if strings.TrimSpace(cfg.PluginSandboxOrigin) != "" {
+		overlay.PluginSandboxOrigin = strings.TrimSpace(cfg.PluginSandboxOrigin)
+	}
 	secretFields, fieldRules := mergeFieldPolicy(overlay, cfg.SecretFields, cfg.FieldRules)
+	fieldSens := mergeFieldSensitivities(overlay, cfg.FieldSensitivities)
 
 	store, err := kernel.OpenPGStore(ctx, cfg.DSN)
 	if err != nil {
@@ -147,17 +170,45 @@ func RunServe(ctx context.Context, cfg ServeConfig) error {
 		}
 	}
 
+	aclStore := cfg.ACLStore
+	if aclStore == nil && strings.TrimSpace(cfg.ACLPath) != "" {
+		aclStore = &auth.ACLStore{}
+		if err := aclStore.ReloadFile(strings.TrimSpace(cfg.ACLPath)); err != nil {
+			if errors.Is(err, auth.ErrAuthPolicyViolation) {
+				return fmt.Errorf("AUTH_POLICY_VIOLATION: %w", err)
+			}
+			return fmt.Errorf("load acl: %w", err)
+		}
+	}
+
+	reloadFn := func(context.Context) (*Overlay, error) {
+		if err := verifyServeLockfile(cfg.WorkspaceDir, cfg.SystemDir, cfg.PubKeys, cfg.AllowUnlockedWorkspace); err != nil {
+			return nil, err
+		}
+		return LoadOverlay(cfg.WorkspaceDir, cfg.SystemDir, cfg.PubKeys)
+	}
 	broadcaster := NewOutboxBroadcaster()
 	apiSrv, err := NewServer(Config{
-		Store:          store,
-		Verifier:       cfg.Verifier,
-		SecretFields:   secretFields,
-		FieldRules:     fieldRules,
-		AllowedOrigins: cfg.AllowedOrigins,
-		CursorKeys:     sharedCursorKeys,
-		Overlay:        overlay,
-		Broadcaster:    broadcaster,
-		Logger:         logger,
+		Store:               store,
+		Verifier:            cfg.Verifier,
+		SecretFields:        secretFields,
+		FieldSensitivities:  fieldSens,
+		FieldRules:          fieldRules,
+		AllowedOrigins:      cfg.AllowedOrigins,
+		CursorKeys:          sharedCursorKeys,
+		Overlay:             overlay,
+		Broadcaster:         broadcaster,
+		SessionIdleTimeout:  cfg.SessionIdleTimeout,
+		SessionTTL:          cfg.SessionTTL,
+		SigningKey:          cfg.SigningKey,
+		SigningKID:          cfg.SigningKID,
+		ACLStore:            aclStore,
+		ImmutableExtensions: cfg.ImmutableExtensions,
+		ReloadOverlay:       reloadFn,
+		PluginSandboxOrigin: strings.TrimSpace(cfg.PluginSandboxOrigin),
+		CatalogPath:         strings.TrimSpace(cfg.CatalogPath),
+		EnterpriseAuth:      cfg.EnterpriseAuth,
+		Logger:              logger,
 	})
 	if err != nil {
 		store.Close()
@@ -179,6 +230,9 @@ func RunServe(ctx context.Context, cfg ServeConfig) error {
 			store.Close()
 			return fmt.Errorf("build mcp handler: %s", sanitizeSecret(err.Error(), rawPass))
 		}
+		if setter, ok := mcpHandler.(interface{ SetFieldSensitivities(map[string]map[string]string) }); ok {
+			setter.SetFieldSensitivities(fieldSens)
+		}
 		extra["/mcp"] = mcpHandler
 	}
 
@@ -199,9 +253,15 @@ func RunServe(ctx context.Context, cfg ServeConfig) error {
 		return fmt.Errorf("listen %s: %s", addr, sanitizeSecret(err.Error(), rawPass))
 	}
 
+	tlsCfg, err := buildTLSConfig(cfg.EnterpriseAuth)
+	if err != nil {
+		store.Close()
+		return fmt.Errorf("build tls config: %w", err)
+	}
 	httpSrv := &http.Server{
 		Handler:           rootHandler,
 		ReadHeaderTimeout: 10 * time.Second,
+		TLSConfig:         tlsCfg,
 	}
 
 	workerCtx, workerCancel := context.WithCancel(context.Background())
@@ -226,8 +286,38 @@ func RunServe(ctx context.Context, cfg ServeConfig) error {
 		go runGCLoop(workerCtx, &wg, store, cfg.GCInterval, logger, rawPass)
 	}
 
+	hupCh := make(chan os.Signal, 1)
+	signal.Notify(hupCh, syscall.SIGHUP)
+	defer signal.Stop(hupCh)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-workerCtx.Done():
+				return
+			case <-hupCh:
+				if cfg.ImmutableExtensions {
+					logger.Warn("extensions_reload_skipped_immutable")
+					continue
+				}
+				next, rErr := reloadFn(workerCtx)
+				if rErr != nil {
+					logger.Warn("extensions_reload_failed", "err", sanitizeSecret(rErr.Error(), rawPass))
+					continue
+				}
+				apiSrv.overlay.Store(next)
+				logger.Info("extensions_reloaded", "source", "sighup")
+			}
+		}
+	}()
+
 	serveErrCh := make(chan error, 1)
 	go func() {
+		if tlsCfg != nil {
+			serveErrCh <- httpSrv.ServeTLS(ln, cfg.EnterpriseAuth.TLSCert, cfg.EnterpriseAuth.TLSKey)
+			return
+		}
 		serveErrCh <- httpSrv.Serve(ln)
 	}()
 
@@ -320,7 +410,25 @@ func runServeCLI(
 	dsn := fs.String("dsn", "", "PostgreSQL connection URL")
 	addr := fs.String("addr", defaultServeAddr, "HTTP listen address")
 	pubkeysPath := fs.String("pubkeys", "", "optional pack verification pubkeys JSON file")
-	pasetoKeyPath := fs.String("paseto-key", "", "required Ed25519 public keyring JSON file")
+	pasetoKeyPath := fs.String("paseto-key", "", "Ed25519 public keyring JSON file (required unless --signing-key is set)")
+	signingKeyPath := fs.String("signing-key", "", "optional Ed25519 private signing key JSON/PEM enabling built-in auth")
+	aclPath := fs.String("acl", "", "optional marrow.acl/v1 YAML policy path")
+	immutableExtensions := fs.Bool("immutable-extensions", false, "disable runtime extension hot-reload")
+	pluginSandboxOrigin := fs.String("plugin-sandbox-origin", "", "sandbox origin enabling Profile 1 webview plugins")
+	catalogPath := fs.String("catalog", "", "optional marrow.catalog/v1 index path")
+	oidcIssuer := fs.String("oidc-issuer", "", "OIDC issuer URL")
+	oidcClientID := fs.String("oidc-client-id", "", "OIDC client ID")
+	oidcAuthURL := fs.String("oidc-auth-url", "", "OIDC authorization endpoint URL")
+	oidcTokenURL := fs.String("oidc-token-url", "", "OIDC token endpoint URL")
+	oidcJWKSURL := fs.String("oidc-jwks-url", "", "OIDC JWKS URL")
+	oidcRedirectURL := fs.String("oidc-redirect-url", "", "OIDC callback redirect URL")
+	iapHeader := fs.String("iap-header", defaultIAPHeader, "IAP JWT header name")
+	iapIssuer := fs.String("iap-issuer", "", "IAP JWT issuer")
+	iapAudience := fs.String("iap-audience", "", "IAP JWT audience")
+	iapJWKSURL := fs.String("iap-jwks-url", "", "IAP JWKS URL")
+	tlsCert := fs.String("tls-cert", "", "TLS server certificate PEM path")
+	tlsKey := fs.String("tls-key", "", "TLS server private key PEM path")
+	tlsClientCA := fs.String("tls-client-ca", "", "PEM client CA bundle enabling mTLS")
 	cursorKeysPath := fs.String("cursor-keys", "", "optional HMAC cursor keyring JSON file")
 	workspaceDir := fs.String("workspace", "", "optional workspace overlay directory")
 	allowUnlockedWorkspace := fs.Bool("allow-unlocked-workspace", false, "allow workspace with active extensions without extensions.lock.yaml")
@@ -329,6 +437,7 @@ func runServeCLI(
 	outboxEnable := fs.Bool("outbox-enable", false, "enable outbox poller loop")
 	syncDDL := fs.Bool("sync-ddl", false, "apply additive workspace Schema Pack DDL on startup")
 	gcInterval := fs.Duration("gc-interval", defaultGCInterval, "background GC interval (0 disables)")
+	sessionIdleTimeout := fs.Duration("session-idle-timeout", defaultSessionIdleTimeout, "cookie session idle timeout")
 
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -341,13 +450,23 @@ func runServeCLI(
 		fmt.Fprintln(stderr, "marrow serve: --dsn is required")
 		return 2
 	}
-	if strings.TrimSpace(*pasetoKeyPath) == "" {
-		fmt.Fprintln(stderr, "marrow serve: --paseto-key is required")
+	if strings.TrimSpace(*pasetoKeyPath) == "" && strings.TrimSpace(*signingKeyPath) == "" {
+		fmt.Fprintln(stderr, "marrow serve: --paseto-key or --signing-key is required")
 		return 2
 	}
 	if *gcInterval < 0 {
 		fmt.Fprintln(stderr, "marrow serve: --gc-interval must not be negative")
 		return 2
+	}
+	if *sessionIdleTimeout < 0 {
+		fmt.Fprintln(stderr, "marrow serve: --session-idle-timeout must not be negative")
+		return 2
+	}
+	if strings.TrimSpace(*pluginSandboxOrigin) != "" {
+		if err := validatePluginSandboxOrigin(*pluginSandboxOrigin); err != nil {
+			fmt.Fprintf(stderr, "marrow serve: invalid --plugin-sandbox-origin: %s\n", redactLogString(err.Error()))
+			return 2
+		}
 	}
 	if strings.TrimSpace(*uiDir) != "" {
 		if _, err := resolveUIDir(*uiDir); err != nil {
@@ -378,10 +497,43 @@ func runServeCLI(
 		}
 	}
 
-	keys, err := loadEd25519Keyring(*pasetoKeyPath)
-	if err != nil {
-		fmt.Fprintf(stderr, "marrow serve: invalid --paseto-key: %s\n", redactLogString(err.Error()))
-		return 2
+	var signingKID string
+	var signingKey ed25519.PrivateKey
+	if strings.TrimSpace(*signingKeyPath) != "" {
+		var err error
+		signingKID, signingKey, err = loadEd25519SigningKey(strings.TrimSpace(*signingKeyPath))
+		if err != nil {
+			fmt.Fprintf(stderr, "marrow serve: invalid --signing-key: %s\n", redactLogString(err.Error()))
+			return 2
+		}
+	}
+	var aclStore *auth.ACLStore
+	if strings.TrimSpace(*aclPath) != "" {
+		aclStore = &auth.ACLStore{}
+		if err := aclStore.ReloadFile(strings.TrimSpace(*aclPath)); err != nil {
+			if errors.Is(err, auth.ErrAuthPolicyViolation) {
+				fmt.Fprintf(stderr, "marrow serve: AUTH_POLICY_VIOLATION: %s\n", redactLogString(err.Error()))
+			} else {
+				fmt.Fprintf(stderr, "marrow serve: invalid --acl: %s\n", redactLogString(err.Error()))
+			}
+			return 2
+		}
+	}
+
+	var keys []auth.KeyEntry
+	if strings.TrimSpace(*pasetoKeyPath) != "" {
+		var err error
+		keys, err = loadEd25519Keyring(*pasetoKeyPath)
+		if err != nil {
+			fmt.Fprintf(stderr, "marrow serve: invalid --paseto-key: %s\n", redactLogString(err.Error()))
+			return 2
+		}
+	}
+	if len(signingKey) == ed25519.PrivateKeySize {
+		pub := signingKey.Public().(ed25519.PublicKey)
+		if !slices.ContainsFunc(keys, func(e auth.KeyEntry) bool { return e.KID == signingKID }) {
+			keys = append(keys, auth.KeyEntry{KID: signingKID, PublicKey: pub})
+		}
 	}
 	verifier, err := auth.NewVerifier(keys)
 	if err != nil {
@@ -408,6 +560,22 @@ func runServeCLI(
 		OutboxEnable:           *outboxEnable,
 		SyncDDL:                *syncDDL,
 		GCInterval:             *gcInterval,
+		SessionIdleTimeout:     *sessionIdleTimeout,
+		SigningKey:             signingKey,
+		SigningKID:             signingKID,
+		ACLPath:                *aclPath,
+		ACLStore:               aclStore,
+		ImmutableExtensions:    *immutableExtensions,
+		PluginSandboxOrigin:    strings.TrimSpace(*pluginSandboxOrigin),
+		CatalogPath:            strings.TrimSpace(*catalogPath),
+		EnterpriseAuth: EnterpriseAuthConfig{
+			OIDCIssuer: strings.TrimSpace(*oidcIssuer), OIDCClientID: strings.TrimSpace(*oidcClientID),
+			OIDCAuthURL: strings.TrimSpace(*oidcAuthURL), OIDCTokenURL: strings.TrimSpace(*oidcTokenURL),
+			OIDCJWKSURL: strings.TrimSpace(*oidcJWKSURL), OIDCRedirectURL: strings.TrimSpace(*oidcRedirectURL),
+			IAPHeader: strings.TrimSpace(*iapHeader), IAPIssuer: strings.TrimSpace(*iapIssuer),
+			IAPAudience: strings.TrimSpace(*iapAudience), IAPJWKSURL: strings.TrimSpace(*iapJWKSURL),
+			TLSCert: strings.TrimSpace(*tlsCert), TLSKey: strings.TrimSpace(*tlsKey), TLSClientCA: strings.TrimSpace(*tlsClientCA),
+		},
 		Logger:                 logger,
 	})
 	if err != nil {
@@ -445,6 +613,44 @@ func mergeFieldPolicy(ov *Overlay, sec map[string][]string, rules map[string]map
 		}
 	}
 	return outSec, outRules
+}
+
+func mergeFieldSensitivities(ov *Overlay, extra map[string]map[string]string) map[string]map[string]string {
+	out := make(map[string]map[string]string)
+	if ov != nil {
+		for k, sm := range ov.FieldSensitivities {
+			if out[k] == nil {
+				out[k] = make(map[string]string, len(sm))
+			}
+			for f, level := range sm {
+				out[k][f] = level
+			}
+		}
+	}
+	for k, sm := range extra {
+		if out[k] == nil {
+			out[k] = make(map[string]string, len(sm))
+		}
+		for f, level := range sm {
+			out[k][f] = level
+		}
+	}
+	return out
+}
+
+func validatePluginSandboxOrigin(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return errors.New("expected origin URL such as https://plugins.example.com")
+	}
+	if u.Scheme == "https" {
+		return nil
+	}
+	host := strings.ToLower(u.Hostname())
+	if u.Scheme == "http" && (host == "127.0.0.1" || host == "localhost" || host == "::1") {
+		return nil
+	}
+	return errors.New("sandbox origin must use https:// or http://127.0.0.1")
 }
 
 func runGCLoop(ctx context.Context, wg *sync.WaitGroup, store kernel.KernelStore, interval time.Duration, logger *slog.Logger, rawPass string) {

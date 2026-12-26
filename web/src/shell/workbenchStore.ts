@@ -416,7 +416,10 @@ export class WorkbenchStore implements Subscribable<WorkbenchSnapshot> {
         } else {
           this.pendingBranchRef = parsed.branchRef;
         }
-        activeView = parsed.domain === "ext" ? "entities" : parsed.domain;
+        activeView =
+          parsed.domain === "ext" || parsed.domain === "system"
+            ? "entities"
+            : parsed.domain;
         activeExtensionPageKey =
           parsed.domain === "ext" ? (parsed.targetId ?? null) : null;
         selectedKindId =
@@ -1283,7 +1286,9 @@ export class WorkbenchStore implements Subscribable<WorkbenchSnapshot> {
       nextActiveBranch.snapshot_id !== prev.activeBranch.snapshot_id;
 
     const nextActiveView: "entities" | "branches" | "drift" =
-      parsed.domain === "ext" ? "entities" : parsed.domain;
+      parsed.domain === "ext" || parsed.domain === "system"
+        ? "entities"
+        : parsed.domain;
     const nextExtensionPageKey =
       parsed.domain === "ext" ? (parsed.targetId ?? null) : null;
     const nextSelectedKindId =

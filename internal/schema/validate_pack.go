@@ -34,6 +34,7 @@ var (
 	validSecretSchemes = map[string]bool{"vault": true, "env": true, "sops": true, "k8s-secret": true}
 	validRangeTypes    = map[string]bool{"int4range": true, "int8range": true, "tstzrange": true}
 	validPlanes        = map[string]bool{"intended": true, "observed": true, "paired": true}
+	validSensitivities = map[string]bool{"": true, "public": true, "internal": true, "confidential": true, "pii": true}
 	validStatusColors  = map[string]bool{"ok": true, "warn": true, "error": true, "muted": true}
 	validGateVerdicts  = map[string]bool{"": true, "ALLOW": true, "REQUIRE_HUMAN": true, "DENY": true}
 	validCIDRModes     = map[string]bool{"disjoint_flat": true, "hierarchy_disjoint_peers": true, "hierarchy_allow_overlap": true}
@@ -106,6 +107,9 @@ func validateSchemaKind(path string, k schemaKindSpec) []Diagnostic {
 		}
 		if !validPlanes[f.Plane] {
 			add("INVALID_PLANE", fp, "schema_kind", fmt.Sprintf("Field plane %q is invalid.", f.Plane), "Set plane to intended, observed, or paired.")
+		}
+		if !validSensitivities[f.Sensitivity] {
+			add("INVALID_FIELD_SENSITIVITY", fp, "schema_kind", fmt.Sprintf("Field sensitivity %q is invalid.", f.Sensitivity), "Set sensitivity to public, internal, confidential, or pii.")
 		}
 		if f.Plane == "paired" {
 			if f.Owners["intended"] == "" || f.Owners["observed"] == "" {

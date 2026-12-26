@@ -53,13 +53,13 @@ type RelationEdge struct {
 
 // ProvenanceRecord holds one committed snapshot audit record from provenance_records.
 type ProvenanceRecord struct {
-	ProvenanceID, ProposalID, PrincipalID, PrincipalType, CapabilityID string
-	SchemaBundleID, CausalRequestID, RationaleRef, RevertsProvenanceID string
-	BranchID, SnapshotSeq                                              int64
-	ParentSnapshotSeq                                                  *int64
-	DiffDigest, PolicyEvalDigest                                       []byte
-	DiffSummary                                                        map[string]any
-	CommittedAt                                                        time.Time
+	ProvenanceID, ProposalID, PrincipalID, ActorID, PrincipalType, CapabilityID string
+	SchemaBundleID, CausalRequestID, RationaleRef, RevertsProvenanceID          string
+	BranchID, SnapshotSeq                                                       int64
+	ParentSnapshotSeq                                                           *int64
+	DiffDigest, PolicyEvalDigest, PrevProvenanceHash, EntryHash                 []byte
+	DiffSummary                                                                 map[string]any
+	CommittedAt                                                                 time.Time
 }
 
 // ConstraintBindingRecord represents one row from constraint_bindings.
@@ -70,7 +70,7 @@ type ConstraintBindingRecord struct {
 	Config                                                                               map[string]any
 }
 
-const provenanceCols = `provenance_id,proposal_id,branch_id,snapshot_seq,parent_snapshot_seq,principal_id,principal_type,capability_id,schema_bundle_id,causal_request_id,diff_digest,diff_summary,policy_eval_digest,rationale_ref,reverts_provenance_id,committed_at`
+const provenanceCols = `provenance_id,proposal_id,branch_id,snapshot_seq,parent_snapshot_seq,principal_id,actor_id,principal_type,capability_id,schema_bundle_id,causal_request_id,diff_digest,diff_summary,policy_eval_digest,rationale_ref,reverts_provenance_id,prev_provenance_hash,entry_hash,committed_at`
 
 // ListActiveKinds returns all active rows from schema_kind_registry ordered by kind_id ASC.
 func (s *PGStore) ListActiveKinds(ctx context.Context) ([]KindTableRecord, error) {
@@ -279,10 +279,23 @@ func (s *PGStore) StageRelations(ctx context.Context, branchID int64, plane stri
 		digestRaw, _ := json.Marshal(maskedRels)
 		diffSum := sha256.Sum256(digestRaw)
 		outboxSeq, oErr := nextOutboxSeqAndNotifyTx(ctx, tx, branchID)
+		parentSnap := b.LastSnapshotSeq
 		if err = firstErr(pErr, eErr, mErr, oErr,
 			execTx(ctx, tx, `UPDATE branches SET last_snapshot_seq=$1,last_intended_seq=$2,last_observed_seq=$3 WHERE branch_id=$4`, newSnapSeq, nextI, nextO, branchID),
-			execTx(ctx, tx, `INSERT INTO snapshots (branch_id,snapshot_seq,parent_snapshot_seq,schema_bundle_id,commit_plane,provenance_id) VALUES ($1,$2,$3,$4,$5,$6)`, branchID, newSnapSeq, b.LastSnapshotSeq, b.PinnedSchemaBundleID, plane, provID),
-			execTx(ctx, tx, `INSERT INTO provenance_records (provenance_id,branch_id,snapshot_seq,parent_snapshot_seq,principal_id,principal_type,schema_bundle_id,causal_request_id,diff_digest,diff_summary,committed_at) VALUES ($1,$2,$3,$4,'system','system',$5,'stage_relations',$6,$7::jsonb,$8)`, provID, branchID, newSnapSeq, b.LastSnapshotSeq, b.PinnedSchemaBundleID, diffSum[:], summaryJSON, nowUTC),
+			execTx(ctx, tx, `INSERT INTO snapshots (branch_id,snapshot_seq,parent_snapshot_seq,schema_bundle_id,commit_plane,provenance_id) VALUES ($1,$2,$3,$4,$5,$6)`, branchID, newSnapSeq, parentSnap, b.PinnedSchemaBundleID, plane, provID),
+			insertProvenanceChainedTx(ctx, tx, provenanceInsert{
+				provenanceID:      provID,
+				branchID:          branchID,
+				snapshotSeq:       newSnapSeq,
+				parentSnapshotSeq: &parentSnap,
+				principalID:       "system",
+				principalType:     "system",
+				schemaBundleID:    b.PinnedSchemaBundleID,
+				causalRequestID:   "stage_relations",
+				diffDigest:        diffSum[:],
+				diffSummary:       summaryJSON,
+				committedAt:       nowUTC,
+			}),
 			execTx(ctx, tx, `INSERT INTO outbox_events (`+outboxCols+`) VALUES ($1::date,$2::bigint,$3,0,$4,$5::uuid,'mutation.committed',$6,'system','stage_relations',$7,$8::uuid[],$9::jsonb,$10)`, nowUTC.Format("2006-01-02"), branchID, newSnapSeq, outboxSeq, evUUID, b.PinnedSchemaBundleID, []string{plane}, uniqueEntityAndRelRefs(nil, norm), summaryJSON, nowUTC),
 		); err != nil {
 			return err
@@ -481,13 +494,13 @@ func hydrateEntitiesTx(ctx context.Context, tx pgx.Tx, branch BranchRecord, snap
 
 func scanProvenanceRow(row pgx.Row) (ProvenanceRecord, error) {
 	var r ProvenanceRecord
-	var propID, capID, ratRef, revID *string
+	var propID, actorID, capID, ratRef, revID *string
 	var summaryRaw []byte
-	err := row.Scan(&r.ProvenanceID, &propID, &r.BranchID, &r.SnapshotSeq, &r.ParentSnapshotSeq, &r.PrincipalID, &r.PrincipalType, &capID, &r.SchemaBundleID, &r.CausalRequestID, &r.DiffDigest, &summaryRaw, &r.PolicyEvalDigest, &ratRef, &revID, &r.CommittedAt)
+	err := row.Scan(&r.ProvenanceID, &propID, &r.BranchID, &r.SnapshotSeq, &r.ParentSnapshotSeq, &r.PrincipalID, &actorID, &r.PrincipalType, &capID, &r.SchemaBundleID, &r.CausalRequestID, &r.DiffDigest, &summaryRaw, &r.PolicyEvalDigest, &ratRef, &revID, &r.PrevProvenanceHash, &r.EntryHash, &r.CommittedAt)
 	if err != nil {
 		return ProvenanceRecord{}, err
 	}
-	for _, p := range [][2]any{{propID, &r.ProposalID}, {capID, &r.CapabilityID}, {ratRef, &r.RationaleRef}, {revID, &r.RevertsProvenanceID}} {
+	for _, p := range [][2]any{{propID, &r.ProposalID}, {actorID, &r.ActorID}, {capID, &r.CapabilityID}, {ratRef, &r.RationaleRef}, {revID, &r.RevertsProvenanceID}} {
 		if sp := p[0].(*string); sp != nil {
 			*p[1].(*string) = *sp
 		}

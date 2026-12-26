@@ -19,12 +19,16 @@ import {
   clearBearerToken,
   fetchBootstrap,
   getEntity,
-  hasBearerToken,
+  getUserPreferences,
+  hasActiveSession,
   listBranches,
   listDrift,
   listKinds,
+  logoutSession,
   onAuthInvalidated,
   publishActiveUiContext,
+  saveUserPreferences,
+  setActiveNamespaceId,
   streamOutboxEvents,
 } from "../api/client";
 import { MarrowApiError, formatApiError } from "../api/errors";
@@ -34,9 +38,11 @@ import {
   maskSecretsInText,
 } from "../api/secretMask";
 import { resetThemeOverride } from "../api/themeGuard";
-import type {
-  BlueprintDescriptor,
+import {
+  DEFAULT_NAMESPACE_ID,
+  type BlueprintDescriptor,
   BootstrapPlugin,
+  type BootstrapTheme,
   DriftListPage,
   DriftRecord,
   EntityRecord,
@@ -45,6 +51,7 @@ import type {
   PluginSlot,
   SchemaKindRecord,
   UIBootstrapPayload,
+  type UserPreferencesPayload,
 } from "../api/types";
 import {
   DeclarativeWorkerHost,
@@ -59,7 +66,9 @@ import {
 import { AdoptDriftDrawer } from "../views/AdoptDriftDrawer";
 import { BlueprintExpandDrawer } from "../views/BlueprintExpandDrawer";
 import { BranchDiffView } from "../views/BranchDiffView";
+import { BulkDataDrawer } from "../views/BulkDataDrawer";
 import { DriftInboxView } from "../views/DriftInboxView";
+import { EffectiveAclDrawer } from "../views/EffectiveAclDrawer";
 import { EntityDetailView } from "../views/EntityDetailView";
 import { ListView } from "../views/ListView";
 import {
@@ -68,19 +77,23 @@ import {
 } from "../views/OwnershipCutoverDrawer";
 import { ProvenanceRevertDrawer } from "../views/ProvenanceRevertDrawer";
 import { RelationInspectorView } from "../views/RelationInspectorView";
+import { SystemControlView } from "../views/SystemControlView";
 import { TypedFormDrawer } from "../views/TypedFormDrawer";
 import { isSecretRefField } from "../views/schemaHints";
 import { AuthGate } from "./AuthGate";
 import { BranchSwitcher } from "./BranchSwitcher";
 import { KeyboardRouter, type ShellViewId } from "./KeyboardRouter";
+import { NamespaceSwitcher } from "./NamespaceSwitcher";
 import {
   DEFAULT_WORKBENCH_LAYOUT,
   createLayoutPersistence,
+  createPreferencesCache,
   sanitizeWorkbenchLayout,
   type LayoutPersistence,
   type WorkbenchLayoutRecord,
 } from "./layoutPersistence";
 import { StatusBanner } from "./StatusBanner";
+import { formatWorkbenchUrl, parseWorkbenchUrl } from "./urlRouteCodec";
 import {
   ActiveBranchProvider,
   useActiveBranch,
@@ -293,6 +306,27 @@ function collectPreviewFieldNames(
     addKey(key);
   }
   return ordered.slice(0, 6);
+}
+
+function resolveEffectiveTheme(
+  bootstrap: UIBootstrapPayload | null,
+  prefs: UserPreferencesPayload,
+): BootstrapTheme {
+  const layer2 = bootstrap?.theme ?? {};
+  const locked = Boolean(bootstrap?.locked_views?.theme || layer2.locked);
+  if (locked) {
+    return layer2;
+  }
+  const chosenPack =
+    prefs.theme_id !== undefined && prefs.theme_id.length > 0
+      ? bootstrap?.themes?.find((t) => t.id === prefs.theme_id)
+      : undefined;
+  return {
+    color_scheme:
+      prefs.color_scheme ?? chosenPack?.color_scheme ?? layer2.color_scheme,
+    density: prefs.density ?? chosenPack?.density ?? layer2.density,
+    tokens: chosenPack?.tokens ?? layer2.tokens,
+  };
 }
 
 function ShellWorkspace({
@@ -600,6 +634,17 @@ function ShellWorkspace({
 
   const [tokenSync] = useState<TokenSyncService>(() => new TokenSyncService());
   const [bootstrap, setBootstrap] = useState<UIBootstrapPayload | null>(null);
+  const [preferences, setPreferences] = useState<UserPreferencesPayload>({});
+  const [systemViewOpen, setSystemViewOpen] = useState<boolean>(() => {
+    if (typeof window === "undefined") {
+      return false;
+    }
+    return (
+      parseWorkbenchUrl(window.location.pathname, window.location.search)
+        .domain === "system"
+    );
+  });
+  const [prefsCache] = useState(() => createPreferencesCache());
   const [kinds, setKinds] = useState<ReadonlyArray<SchemaKindRecord>>([]);
   const [metadataReady, setMetadataReady] = useState<boolean>(false);
   const [activePaletteAction, setActivePaletteAction] = useState<{
@@ -631,6 +676,11 @@ function ShellWorkspace({
   const [provenanceOpen, setProvenanceOpen] = useState<boolean>(
     () => store.getSnapshot().query.drawer === "provenance",
   );
+  const [aclDrawerOpen, setAclDrawerOpen] = useState<boolean>(false);
+  const [bulkDataOpen, setBulkDataOpen] = useState<boolean>(false);
+  const [activeNamespaceId, setActiveNamespaceIdState] = useState<string>(
+    DEFAULT_NAMESPACE_ID,
+  );
   const [pendingExtensionProposal, setPendingExtensionProposal] =
     useState<PendingMutationProposal | null>(null);
 
@@ -645,6 +695,66 @@ function ShellWorkspace({
   } | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [refreshTick, setRefreshTick] = useState<number>(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    void prefsCache.load().then((cached) => {
+      if (!cancelled && Object.keys(cached).length > 0) {
+        const typed = cached as UserPreferencesPayload;
+        setPreferences(typed);
+        if (typed.default_namespace_id) {
+          setActiveNamespaceIdState(typed.default_namespace_id);
+          setActiveNamespaceId(typed.default_namespace_id);
+        }
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [prefsCache]);
+
+  useEffect(() => {
+    setActiveNamespaceId(activeNamespaceId);
+  }, [activeNamespaceId]);
+
+  useEffect(() => {
+    if (bootstrap === null) {
+      return;
+    }
+    tokenSync.applyAndBroadcast(resolveEffectiveTheme(bootstrap, preferences));
+  }, [bootstrap, preferences, tokenSync]);
+
+  const handleUpdatePreferences = useCallback(
+    async (next: UserPreferencesPayload): Promise<void> => {
+      setPreferences(next);
+      void prefsCache.save(next as Record<string, unknown>);
+      try {
+        const saved = await saveUserPreferences(next);
+        setPreferences(saved);
+        void prefsCache.save(saved as Record<string, unknown>);
+      } catch (err) {
+        if (err instanceof MarrowApiError && err.code === "VIEW_LOCKED_BY_POLICY") {
+          setBannerError({ code: err.code, message: err.userMessage });
+        }
+      }
+    },
+    [prefsCache],
+  );
+
+  const handleSelectNamespace = useCallback(
+    (nextId: string) => {
+      setActiveNamespaceIdState(nextId);
+      setActiveNamespaceId(nextId);
+      setRefreshTick((t) => t + 1);
+      const nextPrefs: UserPreferencesPayload = {
+        ...preferences,
+        default_namespace_id: nextId,
+      };
+      void prefsCache.save(nextPrefs as Record<string, unknown>);
+      setPreferences(nextPrefs);
+    },
+    [preferences, prefsCache],
+  );
 
   const handleApiFailure = useCallback((err: unknown) => {
     if (err instanceof MarrowApiError) {
@@ -709,9 +819,20 @@ function ShellWorkspace({
           return;
         }
         setBootstrap(bootData);
-        tokenSync.applyAndBroadcast(bootData.theme);
         store.setBranches(branchList);
         setKinds(kindList);
+        void getUserPreferences()
+          .then((remotePrefs) => {
+            if (!cancelled && Object.keys(remotePrefs).length > 0) {
+              setPreferences(remotePrefs);
+              void prefsCache.save(remotePrefs as Record<string, unknown>);
+              if (remotePrefs.default_namespace_id) {
+                setActiveNamespaceIdState(remotePrefs.default_namespace_id);
+                setActiveNamespaceId(remotePrefs.default_namespace_id);
+              }
+            }
+          })
+          .catch(() => undefined);
 
         const bootKinds = bootData.kinds ?? [];
         const knownKindIds: string[] = [];
@@ -1022,6 +1143,8 @@ function ShellWorkspace({
       setBlueprintDrawerState({ open: false, rootKindId: "" });
       setAdoptDriftRecords(null);
       setCutoverDrawerState(null);
+      setAclDrawerOpen(false);
+      setBulkDataOpen(false);
       setProvenanceOpen(true);
     } else {
       setProvenanceOpen(false);
@@ -1030,11 +1153,24 @@ function ShellWorkspace({
 
   const navigateToView = useCallback(
     (view: ShellViewId) => {
+      setSystemViewOpen(false);
       updateSelectedRowIndex(0);
       store.navigateToView(view);
     },
     [store, updateSelectedRowIndex],
   );
+
+  const openSystemView = useCallback(() => {
+    setSystemViewOpen(true);
+    if (typeof window !== "undefined") {
+      const nextUrl = formatWorkbenchUrl({
+        branchRef: activeBranch.name,
+        domain: "system",
+        query: {},
+      });
+      window.history.pushState(null, "", nextUrl);
+    }
+  }, [activeBranch.name]);
 
   const selectKindAndNavigate = useCallback(
     (kindId: string) => {
@@ -1218,11 +1354,35 @@ function ShellWorkspace({
     setBlueprintDrawerState({ open: false, rootKindId: "" });
     setAdoptDriftRecords(null);
     setCutoverDrawerState(null);
+    setAclDrawerOpen(false);
+    setBulkDataOpen(false);
     setProvenanceOpen(true);
     if (store.getSnapshot().query.drawer !== "provenance") {
       store.updateQueryImmediate({ drawer: "provenance" });
     }
   }, [dismissPendingExtensionProposal, store]);
+
+  const openAclDrawer = useCallback(() => {
+    dismissPendingExtensionProposal();
+    setTypedFormState(null);
+    setBlueprintDrawerState({ open: false, rootKindId: "" });
+    setAdoptDriftRecords(null);
+    setCutoverDrawerState(null);
+    setBulkDataOpen(false);
+    closeProvenanceDrawer();
+    setAclDrawerOpen(true);
+  }, [dismissPendingExtensionProposal, closeProvenanceDrawer]);
+
+  const openBulkDataDrawer = useCallback(() => {
+    dismissPendingExtensionProposal();
+    setTypedFormState(null);
+    setBlueprintDrawerState({ open: false, rootKindId: "" });
+    setAdoptDriftRecords(null);
+    setCutoverDrawerState(null);
+    setAclDrawerOpen(false);
+    closeProvenanceDrawer();
+    setBulkDataOpen(true);
+  }, [dismissPendingExtensionProposal, closeProvenanceDrawer]);
 
   const anyDrawerOpen =
     typedFormState !== null ||
@@ -1230,6 +1390,8 @@ function ShellWorkspace({
     adoptDriftRecords !== null ||
     cutoverDrawerState !== null ||
     provenanceOpen ||
+    aclDrawerOpen ||
+    bulkDataOpen ||
     pendingExtensionProposal !== null;
 
   const handleCloseDrawer = useCallback(() => {
@@ -1253,6 +1415,14 @@ function ShellWorkspace({
       setCutoverDrawerState(null);
       return;
     }
+    if (bulkDataOpen) {
+      setBulkDataOpen(false);
+      return;
+    }
+    if (aclDrawerOpen) {
+      setAclDrawerOpen(false);
+      return;
+    }
     if (provenanceOpen) {
       closeProvenanceDrawer();
     }
@@ -1263,6 +1433,8 @@ function ShellWorkspace({
     blueprintDrawerState.open,
     adoptDriftRecords,
     cutoverDrawerState,
+    bulkDataOpen,
+    aclDrawerOpen,
     provenanceOpen,
     closeProvenanceDrawer,
   ]);
@@ -1718,7 +1890,21 @@ function ShellWorkspace({
         </section>
       )}
 
-      {activeFullPageMount === null &&
+      {systemViewOpen && (
+        <SystemControlView
+          branch={activeBranch}
+          bootstrap={bootstrap}
+          preferences={preferences}
+          activeNamespaceId={activeNamespaceId}
+          onUpdatePreferences={handleUpdatePreferences}
+          onOpenAclDrawer={openAclDrawer}
+          onBack={() => navigateToView("entities")}
+          onError={handleApiFailure}
+        />
+      )}
+
+      {!systemViewOpen &&
+        activeFullPageMount === null &&
         activeView === "entities" &&
         entitiesSubView.mode === "list" && (
           <ListView
@@ -1758,7 +1944,8 @@ function ShellWorkspace({
           />
         )}
 
-      {activeFullPageMount === null &&
+      {!systemViewOpen &&
+        activeFullPageMount === null &&
         activeView === "entities" &&
         entitiesSubView.mode === "detail" && (
           <EntityDetailView
@@ -1808,7 +1995,8 @@ function ShellWorkspace({
           />
         )}
 
-      {activeFullPageMount === null &&
+      {!systemViewOpen &&
+        activeFullPageMount === null &&
         activeView === "entities" &&
         entitiesSubView.mode === "relations" && (
           <RelationInspectorView
@@ -1840,7 +2028,9 @@ function ShellWorkspace({
           />
         )}
 
-      {activeFullPageMount === null && activeView === "branches" && (
+      {!systemViewOpen &&
+        activeFullPageMount === null &&
+        activeView === "branches" && (
         <BranchDiffView
           branch={activeBranch}
           branches={branches}
@@ -1859,7 +2049,9 @@ function ShellWorkspace({
         />
       )}
 
-      {activeFullPageMount === null && activeView === "drift" && (
+      {!systemViewOpen &&
+        activeFullPageMount === null &&
+        activeView === "drift" && (
         <DriftInboxView
           branch={activeBranch}
           items={driftRows}
@@ -1908,6 +2100,11 @@ function ShellWorkspace({
               </span>
             </span>
             <BranchSwitcher />
+            <NamespaceSwitcher
+              activeNamespaceId={activeNamespaceId}
+              onSelectNamespace={handleSelectNamespace}
+              refreshTick={refreshTick}
+            />
           </div>
 
           <div className="marrow-topbar-group">
@@ -1918,6 +2115,22 @@ function ShellWorkspace({
               onClick={openProvenanceDrawer}
             >
               Provenance
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              compact
+              onClick={openBulkDataDrawer}
+            >
+              Data
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              compact
+              onClick={openAclDrawer}
+            >
+              Access
             </Button>
             <Button
               type="button"
@@ -1942,9 +2155,11 @@ function ShellWorkspace({
               variant="ghost"
               compact
               onClick={() => {
-                clearBearerToken();
-                resetThemeOverride();
-                onSignOut();
+                void logoutSession().finally(() => {
+                  clearBearerToken();
+                  resetThemeOverride();
+                  onSignOut();
+                });
               }}
             >
               Sign Out
@@ -1990,11 +2205,23 @@ function ShellWorkspace({
                 aria-label="Branches and Diff View"
                 title="Branches (g b)"
                 aria-pressed={
-                  activeFullPageMount === null && activeView === "branches"
+                  !systemViewOpen &&
+                  activeFullPageMount === null &&
+                  activeView === "branches"
                 }
                 onClick={() => navigateToView("branches")}
               >
                 <span aria-hidden="true">BR</span>
+              </button>
+              <button
+                type="button"
+                className="marrow-activity-btn"
+                aria-label="System and Extensions View"
+                title="System and Extensions"
+                aria-pressed={systemViewOpen}
+                onClick={openSystemView}
+              >
+                <span aria-hidden="true">SY</span>
               </button>
             </div>
 
@@ -2664,6 +2891,24 @@ function ShellWorkspace({
             }}
           />
 
+          <EffectiveAclDrawer
+            open={aclDrawerOpen}
+            onClose={() => setAclDrawerOpen(false)}
+          />
+
+          <BulkDataDrawer
+            open={bulkDataOpen}
+            branch={activeBranch}
+            kinds={kinds}
+            activeNamespaceId={activeNamespaceId}
+            defaultKindId={selectedKindId}
+            onClose={() => setBulkDataOpen(false)}
+            onImported={(targetBranchId) => {
+              selectBranch(targetBranchId);
+              setRefreshTick((t) => t + 1);
+            }}
+          />
+
           <MutationProposalSheet
             proposal={pendingExtensionProposal}
             currentBranch={activeBranch}
@@ -2736,7 +2981,7 @@ export interface AppShellProps {
 
 export function AppShell({ layoutPersistence }: AppShellProps = {}) {
   const [authenticated, setAuthenticated] = useState<boolean>(() =>
-    hasBearerToken(),
+    hasActiveSession(),
   );
   const [authReason, setAuthReason] = useState<{
     code?: string;

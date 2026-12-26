@@ -1,0 +1,131 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://marrow.dev/schemas/theme.v1.schema.json",
+  "title": "Marrow Theme Pack v1",
+  "description": "Strict token-only schema for marrow.theme/v1 Theme Packs with zero raw CSS.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "api_version",
+    "id",
+    "version",
+    "signature",
+    "themes"
+  ],
+  "properties": {
+    "api_version": {
+      "const": "marrow.theme/v1"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9._-]{1,63}$"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-((?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\\+([0-9a-zA-Z-]+(?:\\.[0-9a-zA-Z-]+)*))?$"
+    },
+    "signature": {
+      "$ref": "#/$defs/ed25519Signature"
+    },
+    "themes": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/themeEntry"
+      }
+    }
+  },
+  "$defs": {
+    "ed25519Signature": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["alg", "key_id", "digest", "sig"],
+      "properties": {
+        "alg": {
+          "const": "ed25519"
+        },
+        "key_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "sig": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9+/=_-]{64,128}$"
+        }
+      }
+    },
+    "themeEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "color_scheme", "density", "tokens"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9._-]{0,63}$"
+        },
+        "color_scheme": {
+          "type": "string",
+          "enum": ["light", "dark"]
+        },
+        "density": {
+          "type": "string",
+          "enum": ["default", "compact"]
+        },
+        "tokens": {
+          "$ref": "#/$defs/marrowTokens"
+        }
+      }
+    },
+    "marrowTokens": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "--marrow-bg-canvas",
+        "--marrow-bg-surface",
+        "--marrow-fg-primary",
+        "--marrow-fg-muted",
+        "--marrow-border-default",
+        "--marrow-accent",
+        "--marrow-status-ok",
+        "--marrow-status-drift",
+        "--marrow-status-error",
+        "--marrow-font-sans",
+        "--marrow-font-mono",
+        "--marrow-radius-sm",
+        "--marrow-radius-md"
+      ],
+      "properties": {
+        "--marrow-bg-canvas": { "$ref": "#/$defs/hexColor" },
+        "--marrow-bg-surface": { "$ref": "#/$defs/hexColor" },
+        "--marrow-fg-primary": { "$ref": "#/$defs/hexColor" },
+        "--marrow-fg-muted": { "$ref": "#/$defs/hexColor" },
+        "--marrow-border-default": { "$ref": "#/$defs/hexColor" },
+        "--marrow-accent": { "$ref": "#/$defs/hexColor" },
+        "--marrow-status-ok": { "$ref": "#/$defs/hexColor" },
+        "--marrow-status-drift": { "$ref": "#/$defs/hexColor" },
+        "--marrow-status-error": { "$ref": "#/$defs/hexColor" },
+        "--marrow-font-sans": { "$ref": "#/$defs/fontFamily" },
+        "--marrow-font-mono": { "$ref": "#/$defs/fontFamily" },
+        "--marrow-radius-sm": { "$ref": "#/$defs/radiusPx" },
+        "--marrow-radius-md": { "$ref": "#/$defs/radiusPx" }
+      }
+    },
+    "hexColor": {
+      "type": "string",
+      "pattern": "^#[0-9a-fA-F]{6}$"
+    },
+    "fontFamily": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9 ,'\"-]{1,128}$"
+    },
+    "radiusPx": {
+      "type": "string",
+      "pattern": "^(?:0|[1-9][0-9]?)px$"
+    }
+  }
+}

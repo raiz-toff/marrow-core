@@ -89,6 +89,7 @@ var (
 type ThemeOverride struct {
 	ColorScheme string            `yaml:"color_scheme" json:"color_scheme,omitempty"`
 	Density     string            `yaml:"density" json:"density,omitempty"`
+	Locked      bool              `yaml:"locked,omitempty" json:"locked,omitempty"`
 	Tokens      map[string]string `yaml:"tokens" json:"tokens,omitempty"`
 	DarkTokens  map[string]string `yaml:"dark_tokens" json:"dark_tokens,omitempty"`
 }
@@ -109,6 +110,7 @@ type ViewsOverride struct {
 
 // KindViewOverride configures columns, sections, sort order, and default plugin for one kind.
 type KindViewOverride struct {
+	Locked        bool     `yaml:"locked,omitempty" json:"locked,omitempty"`
 	ListColumns   []string `yaml:"list_columns" json:"list_columns,omitempty"`
 	FieldSections []string `yaml:"field_sections" json:"field_sections,omitempty"`
 	DefaultSort   *struct {

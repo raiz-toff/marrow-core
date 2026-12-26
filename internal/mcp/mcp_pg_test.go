@@ -542,7 +542,7 @@ func TestPG_NewHTTPHandler_CELPolicySharedCursorKeysAndReadScopes(t *testing.T) 
 	}
 	bid, pid := int64(bo["branch_id"].(float64)), bo["proposal_id"].(string)
 	if res, isErr := invokeHandlerTool(t, hPol, writeTok, "branch.patch", map[string]any{
-		"branch_id": bid, "entities": []map[string]any{{"Op": "update", "KindID": kindID, "EntityID": e1, "Plane": "intended", "Fields": map[string]any{"mtu": 1600, "secret_note": "branch-secret"}}},
+		"branch_id": bid, "entities": []map[string]any{{"Op": "update", "KindID": kindID, "EntityID": e1, "Plane": "intended", "Fields": map[string]any{"mtu": 1600, "secret_note": "vault://prod/pg/branch-secret"}}},
 	}); isErr {
 		t.Fatalf("branch.patch: %+v", res)
 	}

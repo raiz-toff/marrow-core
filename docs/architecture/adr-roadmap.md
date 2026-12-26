@@ -98,6 +98,6 @@ flowchart TD
 
 ## Pre-Implementation Exit Checklist
 - [x] Wave 0, Wave 1, `ADR-0012` (real PG 18.7 6/6 PASS), `ADR-0017`, `ADR-0018`, Wave 2 (`0006`, merged `0007`, `0009`–`0011`), `ADR-0019`, and `ARCHITECTURE.md` accepted.
-- [ ] Executable contract artifacts (OpenAPI/Protobuf for `KernelStore` + Reconciler API, JSON Schema for `marrow.pack/v1` + `marrow.migration/v1` + `marrow.ui.sdk/v1`, MCP tool schemas).
-- [ ] Reference `marrow-packs` fixtures proving `net.dcim`, `net.ipam`, and `net.topology` pass `marrow pack lint` and `marrow pack test`.
-- [ ] Bootstrap `marrow` Go repo with `tools/repocheck/` (`GOV-01`–`GOV-11`) active on commit 1.
+- [x] Executable contract artifacts published in `docs/schemas/` (OpenAPI 3.1 plus JSON Schemas for `marrow.pack/v1`, `marrow.migration/v1`, `marrow.acl/v1`, `marrow.theme/v1`, `marrow.catalog/v1`, UI plugins, and lockfiles).
+- [x] Reference `marrow-packs` fixtures proving `net.dcim`, `net.ipam`, and `net.topology` pass `marrow pack lint` and `marrow pack test`.
+- [x] Bootstrap `marrow` Go repo with `tools/repocheck/` (`GOV-01`–`GOV-11`) active on commit 1.

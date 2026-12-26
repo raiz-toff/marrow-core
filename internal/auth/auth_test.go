@@ -322,3 +322,49 @@ func TestCapabilityAllowsHelpers(t *testing.T) {
 		t.Fatal("wildcard check mismatch")
 	}
 }
+
+func TestActorIDAndSensitivityOps(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatalf("gen key: %v", err)
+	}
+	v, err := NewVerifier([]KeyEntry{{KID: "k1", PublicKey: pub}})
+	if err != nil {
+		t.Fatalf("new verifier: %v", err)
+	}
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	footer := []byte(`{"kid":"k1"}`)
+	ns := []string{"ns-1"}
+
+	withActor := makeCapability("human", now, now.Add(30*time.Minute), []string{"read_snapshot", "read:confidential", "read:pii"}, []string{"main"}, ns)
+	withActor.ActorID = "agt_01950000-0000-7000-8000-000000000001"
+	got, err := v.Verify(signCap(t, priv, footer, withActor), now)
+	if err != nil {
+		t.Fatalf("verify with actor_id: %v", err)
+	}
+	if got.ActorID != withActor.ActorID {
+		t.Fatalf("actor_id mismatch: got %q want %q", got.ActorID, withActor.ActorID)
+	}
+	if !got.AllowsOperation("read:confidential") || !got.AllowsOperation("read:pii") {
+		t.Fatal("expected read:confidential and read:pii allowed")
+	}
+
+	legacy := makeCapability("agent", now, now.Add(10*time.Minute), []string{"read_snapshot", "read:confidential", "read:pii"}, []string{"main"}, ns)
+	raw, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatalf("marshal legacy cap: %v", err)
+	}
+	if strings.Contains(string(raw), "actor_id") {
+		t.Fatalf("expected actor_id omitted when empty, got %s", raw)
+	}
+	gotLegacy, err := v.Verify(signCap(t, priv, footer, legacy), now)
+	if err != nil {
+		t.Fatalf("verify legacy without actor_id: %v", err)
+	}
+	if gotLegacy.ActorID != "" {
+		t.Fatalf("expected empty actor_id, got %q", gotLegacy.ActorID)
+	}
+	if !gotLegacy.AllowsOperation("read:confidential") || !gotLegacy.AllowsOperation("read:pii") {
+		t.Fatal("expected agent read:confidential and read:pii allowed on main")
+	}
+}

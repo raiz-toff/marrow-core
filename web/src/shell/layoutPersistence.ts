@@ -358,3 +358,99 @@ export function createLayoutPersistence(
     },
   };
 }
+
+const MAX_PREFS_BYTES = 16384;
+
+export interface PreferencesCache {
+  load(workspaceKey?: string): Promise<Record<string, unknown>>;
+  save(prefs: Record<string, unknown>, workspaceKey?: string): Promise<void>;
+}
+
+function sanitizePrefsObject(raw: unknown): Record<string, unknown> {
+  if (!isPlainObject(raw)) {
+    return {};
+  }
+  const out: Record<string, unknown> = {};
+  if (typeof raw.theme_id === "string" && raw.theme_id.trim().length > 0) {
+    out.theme_id = raw.theme_id.trim();
+  }
+  if (raw.color_scheme === "light" || raw.color_scheme === "dark") {
+    out.color_scheme = raw.color_scheme;
+  }
+  if (raw.density === "default" || raw.density === "compact") {
+    out.density = raw.density;
+  }
+  if (
+    typeof raw.default_namespace_id === "string" &&
+    raw.default_namespace_id.trim().length > 0 &&
+    !UNSAFE_WORKSPACE_TOKEN_RE.test(raw.default_namespace_id)
+  ) {
+    out.default_namespace_id = raw.default_namespace_id.trim();
+  }
+  if (isPlainObject(raw.view_overrides)) {
+    out.view_overrides = raw.view_overrides;
+  }
+  if (isPlainObject(raw.slot_winners)) {
+    const cleanWinners: Record<string, string> = {};
+    for (const [k, v] of Object.entries(raw.slot_winners)) {
+      if (typeof v === "string" && v.trim().length > 0) {
+        cleanWinners[k] = v.trim();
+      }
+    }
+    out.slot_winners = cleanWinners;
+  }
+  try {
+    if (new TextEncoder().encode(JSON.stringify(out)).byteLength > MAX_PREFS_BYTES) {
+      return {};
+    }
+  } catch {
+    return {};
+  }
+  return out;
+}
+
+export function createPreferencesCache(
+  idbFactory?: IDBFactory | null,
+): PreferencesCache {
+  const memoryStore = new Map<string, Record<string, unknown>>();
+  const factory = resolveIdbFactory(idbFactory);
+
+  return {
+    async load(workspaceKey?: string): Promise<Record<string, unknown>> {
+      const safeKey = `prefs:${sanitizeWorkspaceKey(workspaceKey)}`;
+      if (factory !== undefined) {
+        try {
+          const raw = await readFromIdb(factory, safeKey);
+          if (raw !== undefined) {
+            const clean = sanitizePrefsObject(raw);
+            memoryStore.set(safeKey, clean);
+            return clean;
+          }
+        } catch {
+          // Fall back to in-memory cache when IndexedDB fails.
+        }
+      }
+      return memoryStore.get(safeKey) ?? {};
+    },
+
+    async save(
+      prefs: Record<string, unknown>,
+      workspaceKey?: string,
+    ): Promise<void> {
+      const safeKey = `prefs:${sanitizeWorkspaceKey(workspaceKey)}`;
+      const clean = sanitizePrefsObject(prefs);
+      memoryStore.set(safeKey, clean);
+      if (factory !== undefined) {
+        try {
+          await writeToIdb(
+            factory,
+            safeKey,
+            clean as unknown as WorkbenchLayoutRecord,
+          );
+        } catch {
+          // Keep sanitized prefs in memoryStore when IndexedDB fails.
+        }
+      }
+    },
+  };
+}

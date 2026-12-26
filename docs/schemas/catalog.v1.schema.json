@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://marrow.dev/schemas/catalog.v1.schema.json",
+  "title": "Marrow Extension Catalog Index v1",
+  "description": "Strict decentralized index schema for marrow.catalog/v1 Packs, UI Plugins, and Theme Packs.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "api_version",
+    "catalog_id",
+    "generated_at",
+    "entries"
+  ],
+  "properties": {
+    "api_version": { "const": "marrow.catalog/v1" },
+    "catalog_id": { "type": "string", "pattern": "^[a-z][a-z0-9._-]{1,63}$" },
+    "generated_at": { "type": "string", "minLength": 1 },
+    "signature": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["alg", "key_id", "digest", "sig"],
+      "properties": {
+        "alg": { "const": "ed25519" },
+        "key_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+        "sig": { "type": "string", "pattern": "^[A-Za-z0-9+/=_-]{64,128}$" }
+      }
+    },
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "kind",
+          "title",
+          "description",
+          "publisher",
+          "latest_version",
+          "versions"
+        ],
+        "properties": {
+          "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "kind": { "type": "string", "enum": ["pack", "plugin", "theme"] },
+          "title": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "description": { "type": "string", "maxLength": 512 },
+          "publisher": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "latest_version": { "type": "string", "minLength": 1 },
+          "color_schemes": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": { "type": "string", "enum": ["light", "dark"] }
+          },
+          "requested_capabilities": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": { "type": "string", "minLength": 1, "maxLength": 64 }
+          },
+          "versions": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["version", "download_url", "bundle_digest"],
+              "properties": {
+                "version": { "type": "string", "minLength": 1 },
+                "download_url": { "type": "string", "pattern": "^(?:https|oci)://\\S+$" },
+                "bundle_digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+                "key_id": { "type": "string", "minLength": 1, "maxLength": 256 }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

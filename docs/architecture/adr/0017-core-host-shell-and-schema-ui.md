@@ -2,7 +2,7 @@
 
 ## Title: Schema-Driven Core Host Shell with Closed 6-Key `ui_hints`
 
-## Status: Accepted
+## Status: Accepted (Amended 2026-12-25)
 
 ## Context & Problem Statement
 - `WHEN` a user installs a `marrow.pack/v1` Schema Pack without UI Extensions, `THE SYSTEM SHALL` render all baseline Entity views automatically.
@@ -50,3 +50,17 @@ Adopt the Core Host Shell in [host-shell-ui.md](../contracts/host-shell-ui.md) a
 - The default Relation Inspector stops at 2 hops, 50 Entities, and 100 Relations; deep graphs need a Tier B canvas plugin.
 - Read-only locks on externally owned Intended Plane fields stop quick edits until an ownership handoff runs.
 - `secret_ref` rejection forces operators to store secrets in Vault, SOPS, or Kubernetes before saving Marrow Entities.
+
+## Amendment (2026-12-25)
+
+### Context
+- `WHEN` teams customize views, `THE SYSTEM SHALL` preserve Schema Pack defaults and enforce operator SOP locks without code forks.
+- `WHEN` operators apply a visual theme, `THE SYSTEM SHALL` accept token-only `marrow.theme/v1` Theme Packs with zero raw CSS.
+- `WHEN` operators inspect runtime extensions or access policy, `THE SYSTEM SHALL` expose one control view at `/@{branch}/system`.
+
+### Decision
+- **3-Layer UI Cascade:** Resolve `pack.yaml` `ui_hints` first, then `workspace/ui/theme.yaml` and `views.yaml` (`locked: true` SOP lock). Apply `/v1/me/preferences` (`<= 16 KiB`) last with 1-click YAML export.
+- **Token-Only Theme Packs:** Validate `marrow.theme/v1` against the 13 `--marrow-*` tokens and zero raw CSS. Enforce WCAG `>= 4.5:1` text and `>= 3:1` border contrast.
+- **System & Extensions Control View:** Mount `/@{branch}/system` for active Packs, UI Plugins, Theme Packs, and `disabled[]` reasons. Show Schema Upgrades and Effective ACLs.
+- **Strictly IN Core:** 3-Layer UI Cascade loader, `marrow.theme/v1` contrast gate, and `/@{branch}/system` view.
+- **Strictly OUT of Core:** Raw CSS injection in Theme Packs and user preferences larger than `16 KiB`.

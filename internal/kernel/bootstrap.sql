@@ -12,14 +12,62 @@ CREATE TABLE IF NOT EXISTS kernel_meta (
 ALTER TABLE kernel_meta ADD COLUMN IF NOT EXISTS last_outbox_seq bigint NOT NULL DEFAULT 0;
 
 CREATE TABLE IF NOT EXISTS namespaces (
-    namespace_id uuid        PRIMARY KEY,
-    name         text        UNIQUE NOT NULL,
-    created_at   timestamptz NOT NULL DEFAULT now()
+    namespace_id            uuid        PRIMARY KEY,
+    name                    text        UNIQUE NOT NULL,
+    description             text,
+    enforce_4eyes_on_admins boolean     NOT NULL DEFAULT false,
+    archived_at             timestamptz,
+    created_at              timestamptz NOT NULL DEFAULT now()
 );
+
+ALTER TABLE namespaces ADD COLUMN IF NOT EXISTS description text;
+ALTER TABLE namespaces ADD COLUMN IF NOT EXISTS enforce_4eyes_on_admins boolean NOT NULL DEFAULT false;
+ALTER TABLE namespaces ADD COLUMN IF NOT EXISTS archived_at timestamptz;
 
 CREATE TABLE IF NOT EXISTS revoked_principals (
     principal_id  text        PRIMARY KEY,
     min_issued_at timestamptz NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS auth_principals (
+    principal_id   text        PRIMARY KEY,
+    principal_type text        NOT NULL,
+    external_sub   text        UNIQUE,
+    display_name   text,
+    email          text,
+    erased_at      timestamptz,
+    created_at     timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS auth_credentials (
+    credential_id      text        PRIMARY KEY,
+    principal_id       text        NOT NULL REFERENCES auth_principals(principal_id),
+    adapter_kind       text        NOT NULL,
+    public_key_or_hash bytea       NOT NULL,
+    metadata_json      jsonb       NOT NULL DEFAULT '{}'::jsonb,
+    disabled_at        timestamptz,
+    created_at         timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS security_audit_log (
+    audit_seq    bigint      PRIMARY KEY,
+    audit_id     text        UNIQUE NOT NULL,
+    event_kind   text        NOT NULL,
+    principal_id text        NOT NULL,
+    actor_id     text,
+    namespace_id uuid,
+    outcome      text        NOT NULL,
+    reason_code  text,
+    detail_json  jsonb       NOT NULL DEFAULT '{}'::jsonb,
+    prev_hash    bytea       NOT NULL,
+    entry_hash   bytea       NOT NULL,
+    occurred_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS principal_ui_prefs (
+    principal_id text        PRIMARY KEY,
+    prefs_json   jsonb       NOT NULL CHECK (pg_column_size(prefs_json) <= 16384),
+    updated_at   timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE TABLE IF NOT EXISTS schema_bundles (
@@ -346,6 +394,7 @@ CREATE TABLE IF NOT EXISTS provenance_records (
     snapshot_seq          bigint      NOT NULL,
     parent_snapshot_seq   bigint,
     principal_id          text        NOT NULL,
+    actor_id              text,
     principal_type        text        NOT NULL,
     capability_id         text,
     schema_bundle_id      text        NOT NULL,
@@ -355,8 +404,14 @@ CREATE TABLE IF NOT EXISTS provenance_records (
     policy_eval_digest    bytea,
     rationale_ref         text,
     reverts_provenance_id text,
+    prev_provenance_hash  bytea       NOT NULL,
+    entry_hash            bytea       NOT NULL,
     committed_at          timestamptz NOT NULL DEFAULT now()
 );
+
+ALTER TABLE provenance_records ADD COLUMN IF NOT EXISTS actor_id text;
+ALTER TABLE provenance_records ADD COLUMN IF NOT EXISTS prev_provenance_hash bytea NOT NULL DEFAULT decode(repeat('00', 32), 'hex');
+ALTER TABLE provenance_records ADD COLUMN IF NOT EXISTS entry_hash bytea NOT NULL DEFAULT decode(repeat('00', 32), 'hex');
 
 CREATE TABLE IF NOT EXISTS idempotency_keys (
     principal_id    text        NOT NULL,

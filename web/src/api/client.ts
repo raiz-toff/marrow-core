@@ -5,18 +5,31 @@ import type {
   AdoptDriftInput,
   AdoptDriftResponse,
   ApiErrorPayload,
+  AuthLoginInput,
+  AuthLogoutResponse,
+  AuthMethodsResponse,
+  AuthRevokeInput,
+  AuthRevokeResponse,
+  AuthSessionResponse,
   BlueprintDescriptor,
   BlueprintEmitSummary,
   BlueprintParamDescriptor,
   BootstrapPlugin,
   BranchDiffReport,
   BranchRecord,
+  BulkExportParams,
+  BulkExportResponse,
+  BulkImportInput,
+  BulkImportResponse,
+  BulkImportRowError,
   CommitMutationResponse,
   ConstraintDescriptor,
+  CreateNamespaceInput,
   DefaultSortHint,
   DiffMutationItem,
   DriftListPage,
   DriftRecord,
+  EffectiveAclResponse,
   EntityListPage,
   EntityMutationInput,
   EntityRecord,
@@ -27,11 +40,15 @@ import type {
   FieldSectionHint,
   KindDescriptor,
   ListEntitiesParams,
+  LockedViewsDescriptor,
   MergeConflictItem,
+  NamespaceRecord,
   NeighborhoodPage,
   NeighborhoodRelation,
   OwnershipCutoverInput,
   OwnershipCutoverResponse,
+  PasskeyBeginResponse,
+  PasskeyFinishInput,
   PluginCapabilities,
   PluginSlot,
   PluginSlotLayout,
@@ -43,9 +60,14 @@ import type {
   RelationDescriptor,
   RevertResponse,
   SchemaKindRecord,
+  SchemaUpgradeRecord,
+  SchemaUpgradeViolationRecord,
   SidecarAspectDescriptor,
+  ThemePackDescriptor,
   UIBootstrapPayload,
   UIHintsDescriptor,
+  UpdateNamespaceInput,
+  UserPreferencesPayload,
   ValidateMergeReport,
 } from "./types";
 
@@ -109,7 +131,18 @@ export interface OutboxStreamEvent {
 }
 
 let inMemoryBearerToken: string | null = null;
+let cookieSessionActive = false;
+let activeNamespaceScopeId: string | null = null;
 const authInvalidatedListeners = new Set<AuthInvalidatedListener>();
+
+export function setActiveNamespaceId(namespaceId: string | null): void {
+  const trimmed = namespaceId?.trim() ?? "";
+  activeNamespaceScopeId = trimmed.length > 0 ? trimmed : null;
+}
+
+export function getActiveNamespaceId(): string | null {
+  return activeNamespaceScopeId;
+}
 
 export function setBearerToken(token: string): void {
   const trimmed = token.trim();
@@ -125,10 +158,15 @@ export function setBearerToken(token: string): void {
 
 export function clearBearerToken(): void {
   inMemoryBearerToken = null;
+  cookieSessionActive = false;
 }
 
 export function hasBearerToken(): boolean {
   return inMemoryBearerToken !== null && inMemoryBearerToken.length > 0;
+}
+
+export function hasActiveSession(): boolean {
+  return hasBearerToken() || cookieSessionActive;
 }
 
 export function onAuthInvalidated(
@@ -142,6 +180,7 @@ export function onAuthInvalidated(
 
 function invalidateAuthSession(reason: string): void {
   inMemoryBearerToken = null;
+  cookieSessionActive = false;
   for (const listener of Array.from(authInvalidatedListeners)) {
     listener(reason);
   }
@@ -1236,6 +1275,9 @@ export function normalizeBootstrapPayload(raw: unknown): UIBootstrapPayload {
       density:
         typeof rawTheme.density === "string" ? rawTheme.density : undefined,
       tokens: rawTokens !== undefined ? cleanTokens : undefined,
+      ...(typeof rawTheme.locked === "boolean"
+        ? { locked: rawTheme.locked }
+        : {}),
     },
     views: isRecord(sanitized.views)
       ? (sanitized.views as UIBootstrapPayload["views"])
@@ -1278,6 +1320,55 @@ export function normalizeBootstrapPayload(raw: unknown): UIBootstrapPayload {
       }
     }
     payload.relations = relations;
+  }
+
+  if (Array.isArray(sanitized.themes)) {
+    const themes: ThemePackDescriptor[] = [];
+    for (const entry of sanitized.themes) {
+      if (!isRecord(entry)) {
+        continue;
+      }
+      const id = readString(entry.id, "").trim();
+      const name = readString(entry.name, "").trim();
+      if (id.length === 0 || name.length === 0) {
+        continue;
+      }
+      const tokMap: Record<string, string> = {};
+      if (isRecord(entry.tokens)) {
+        for (const [k, v] of Object.entries(entry.tokens)) {
+          if (typeof v === "string") {
+            tokMap[k] = v;
+          }
+        }
+      }
+      themes.push({
+        id,
+        version: readString(entry.version, "0.0.0"),
+        name,
+        color_scheme: entry.color_scheme === "dark" ? "dark" : "light",
+        density: entry.density === "compact" ? "compact" : "default",
+        tokens: tokMap,
+        source: readString(entry.source, "workspace"),
+      });
+    }
+    payload.themes = themes;
+  }
+
+  if (isRecord(sanitized.locked_views)) {
+    const rawLockedKinds = isRecord(sanitized.locked_views.kinds)
+      ? sanitized.locked_views.kinds
+      : {};
+    const lockedKinds: Record<string, boolean> = {};
+    for (const [k, v] of Object.entries(rawLockedKinds)) {
+      if (typeof v === "boolean") {
+        lockedKinds[k] = v;
+      }
+    }
+    const lockedViews: LockedViewsDescriptor = {
+      theme: Boolean(sanitized.locked_views.theme),
+      kinds: lockedKinds,
+    };
+    payload.locked_views = lockedViews;
   }
 
   const rawBlueprints = sanitized.blueprints ?? sanitized.Blueprints;
@@ -2311,6 +2402,7 @@ async function requestJson(
   path: string,
   init: RequestInit = {},
   options: ApiClientOptions = {},
+  skipAuthInvalidation = false,
 ): Promise<unknown> {
   if (init.signal?.aborted) {
     const reason: unknown = init.signal.reason;
@@ -2337,7 +2429,7 @@ async function requestJson(
     response = await fetchFn(`${baseUrl}${path}`, {
       ...init,
       headers,
-      credentials: "omit",
+      credentials: "same-origin",
     });
   } catch (err) {
     if (init.signal?.aborted || isAbortError(err)) {
@@ -2423,7 +2515,10 @@ async function requestJson(
           fix_hint: "Check request credentials and parameters.",
         };
 
-    if (response.status === 401 || payload.code === "PRINCIPAL_REVOKED") {
+    if (
+      !skipAuthInvalidation &&
+      (response.status === 401 || payload.code === "PRINCIPAL_REVOKED")
+    ) {
       invalidateAuthSession(payload.code);
     }
 
@@ -2435,6 +2530,741 @@ async function requestJson(
 
 export function createApiClient(options: ApiClientOptions = {}) {
   return {
+    async getAuthMethods(
+      reqOptions?: { signal?: AbortSignal },
+    ): Promise<AuthMethodsResponse> {
+      const body = await requestJson(
+        "/v1/auth/methods",
+        {
+          method: "GET",
+          ...(reqOptions?.signal !== undefined
+            ? { signal: reqOptions.signal }
+            : {}),
+        },
+        options,
+        true,
+      );
+      if (!isRecord(body)) {
+        throw new MarrowApiError(502, {
+          code: "INVALID_RESPONSE",
+          message: "Auth methods payload is not an object.",
+          fix_hint: "Check /v1/auth/methods response format.",
+        });
+      }
+      return {
+        mode: body.mode === "local" ? "local" : "external",
+        policy_profile:
+          body.policy_profile === "enterprise" ? "enterprise" : "standard",
+        adapters: readStringArray(body.adapters),
+        session_ttl_seconds: readSafeNonNegativeInt(
+          body.session_ttl_seconds,
+          0,
+        ),
+        idle_timeout_seconds: readSafeNonNegativeInt(
+          body.idle_timeout_seconds,
+          0,
+        ),
+      };
+    },
+
+    async loginWithAdapter(
+      input: AuthLoginInput,
+    ): Promise<AuthSessionResponse> {
+      const body = await requestJson(
+        "/v1/auth/login",
+        {
+          method: "POST",
+          body: JSON.stringify(input),
+        },
+        options,
+        true,
+      );
+      if (!isRecord(body)) {
+        throw new MarrowApiError(502, {
+          code: "INVALID_RESPONSE",
+          message: "Auth login payload is not an object.",
+          fix_hint: "Check /v1/auth/login response format.",
+        });
+      }
+      cookieSessionActive = true;
+      const session: AuthSessionResponse = {
+        principal_id: readString(body.principal_id, ""),
+        principal_type: readString(body.principal_type, ""),
+        expires_at: readString(body.expires_at, ""),
+        token: readString(body.token, ""),
+      };
+      const actorId = readString(body.actor_id, "").trim();
+      if (actorId.length > 0) {
+        session.actor_id = actorId;
+      }
+      return session;
+    },
+
+    async beginPasskeyAuth(
+      principalId?: string,
+    ): Promise<PasskeyBeginResponse> {
+      const payload =
+        principalId !== undefined && principalId.trim().length > 0
+          ? { principal_id: principalId.trim() }
+          : {};
+      const body = await requestJson(
+        "/v1/auth/passkey/begin",
+        {
+          method: "POST",
+          body: JSON.stringify(payload),
+        },
+        options,
+        true,
+      );
+      if (!isRecord(body)) {
+        throw new MarrowApiError(502, {
+          code: "INVALID_RESPONSE",
+          message: "Passkey begin payload is not an object.",
+          fix_hint: "Check /v1/auth/passkey/begin response format.",
+        });
+      }
+      const out: PasskeyBeginResponse = {
+        challenge_id: readString(body.challenge_id, ""),
+        challenge: readString(body.challenge, ""),
+        rp_id: readString(body.rp_id, ""),
+        timeout_ms: readSafeNonNegativeInt(body.timeout_ms, 60000),
+      };
+      const allow = readStringArray(body.allow_credentials);
+      if (allow.length > 0) {
+        out.allow_credentials = allow;
+      }
+      return out;
+    },
+
+    async finishPasskeyAuth(
+      input: PasskeyFinishInput,
+    ): Promise<AuthSessionResponse> {
+      const body = await requestJson(
+        "/v1/auth/passkey/finish",
+        {
+          method: "POST",
+          body: JSON.stringify(input),
+        },
+        options,
+        true,
+      );
+      if (!isRecord(body)) {
+        throw new MarrowApiError(502, {
+          code: "INVALID_RESPONSE",
+          message: "Passkey finish payload is not an object.",
+          fix_hint: "Check /v1/auth/passkey/finish response format.",
+        });
+      }
+      cookieSessionActive = true;
+      const session: AuthSessionResponse = {
+        principal_id: readString(body.principal_id, ""),
+        principal_type: readString(body.principal_type, ""),
+        expires_at: readString(body.expires_at, ""),
+        token: readString(body.token, ""),
+      };
+      const actorId = readString(body.actor_id, "").trim();
+      if (actorId.length > 0) {
+        session.actor_id = actorId;
+      }
+      return session;
+    },
+
+    async logoutSession(): Promise<AuthLogoutResponse | null> {
+      try {
+        const body = await requestJson(
+          "/v1/auth/logout",
+          { method: "POST" },
+          options,
+          true,
+        );
+        if (isRecord(body)) {
+          return { status: readString(body.status, "logged_out") };
+        }
+        return { status: "logged_out" };
+      } catch {
+        return null;
+      } finally {
+        clearBearerToken();
+      }
+    },
+
+    async getEffectiveAcl(
+      reqOptions?: { signal?: AbortSignal },
+    ): Promise<EffectiveAclResponse> {
+      const body = await requestJson(
+        "/v1/auth/effective-acl",
+        {
+          method: "GET",
+          ...(reqOptions?.signal !== undefined
+            ? { signal: reqOptions.signal }
+            : {}),
+        },
+        options,
+      );
+      if (!isRecord(body)) {
+        throw new MarrowApiError(502, {
+          code: "INVALID_RESPONSE",
+          message: "Effective ACL payload is not an object.",
+          fix_hint: "Check /v1/auth/effective-acl response format.",
+        });
+      }
+      const rawApproval = isRecord(body.approval_policies)
+        ? body.approval_policies
+        : {};
+      const rawNamespaces = isRecord(rawApproval.namespaces)
+        ? rawApproval.namespaces
+        : {};
+      const namespaces: EffectiveAclResponse["approval_policies"]["namespaces"] =
+        {};
+      for (const [ns, pol] of Object.entries(rawNamespaces)) {
+        if (isRecord(pol)) {
+          namespaces[ns] = {
+            require_4eyes: Boolean(pol.require_4eyes),
+            enforce_on_admins: Boolean(pol.enforce_on_admins),
+          };
+        }
+      }
+      const out: EffectiveAclResponse = {
+        principal_id: readString(body.principal_id, ""),
+        principal_type: readString(body.principal_type, ""),
+        policy_profile:
+          body.policy_profile === "enterprise" ? "enterprise" : "standard",
+        roles: readStringArray(body.roles),
+        allowed_namespaces: readStringArray(body.allowed_namespaces),
+        allowed_branches: readStringArray(body.allowed_branches),
+        allowed_planes: readStringArray(body.allowed_planes),
+        allowed_operations: readStringArray(body.allowed_operations),
+        approval_policies: {
+          require_4eyes: Boolean(rawApproval.require_4eyes),
+          enforce_on_admins: Boolean(rawApproval.enforce_on_admins),
+          namespaces,
+        },
+        can_revoke: Boolean(body.can_revoke),
+        expires_at: readString(body.expires_at, ""),
+      };
+      const actorId = readString(body.actor_id, "").trim();
+      if (actorId.length > 0) {
+        out.actor_id = actorId;
+      }
+      return out;
+    },
+
+    async revokePrincipal(
+      input: AuthRevokeInput,
+    ): Promise<AuthRevokeResponse> {
+      const body = await requestJson(
+        "/v1/auth/revoke",
+        {
+          method: "POST",
+          body: JSON.stringify(input),
+        },
+        options,
+      );
+      if (!isRecord(body)) {
+        throw new MarrowApiError(502, {
+          code: "INVALID_RESPONSE",
+          message: "Auth revoke payload is not an object.",
+          fix_hint: "Check /v1/auth/revoke response format.",
+        });
+      }
+      return {
+        status: readString(body.status, "revoked"),
+        principal_id: readString(body.principal_id, input.principal_id),
+        min_issued_at: readString(body.min_issued_at, ""),
+      };
+    },
+
+    async listNamespaces(
+      includeArchived = false,
+      reqOptions?: { signal?: AbortSignal },
+    ): Promise<NamespaceRecord[]> {
+      const suffix = includeArchived ? "?include_archived=true" : "";
+      const body = await requestJson(
+        `/v1/namespaces${suffix}`,
+        {
+          method: "GET",
+          ...(reqOptions?.signal !== undefined
+            ? { signal: reqOptions.signal }
+            : {}),
+        },
+        options,
+      );
+      if (!isRecord(body) || !Array.isArray(body.items)) {
+        return [];
+      }
+      const items: NamespaceRecord[] = [];
+      for (const raw of body.items) {
+        if (!isRecord(raw)) {
+          continue;
+        }
+        const nsId = readString(raw.namespace_id, "").trim();
+        const name = readString(raw.name, "").trim();
+        if (nsId.length === 0 || name.length === 0) {
+          continue;
+        }
+        const rec: NamespaceRecord = {
+          namespace_id: nsId,
+          name,
+          enforce_4eyes_on_admins: Boolean(raw.enforce_4eyes_on_admins),
+          created_at: readString(raw.created_at, ""),
+        };
+        const desc = readString(raw.description, "").trim();
+        if (desc.length > 0) {
+          rec.description = desc;
+        }
+        const archivedAt = readString(raw.archived_at, "").trim();
+        if (archivedAt.length > 0) {
+          rec.archived_at = archivedAt;
+        }
+        items.push(rec);
+      }
+      return items;
+    },
+
+    async createNamespace(
+      input: CreateNamespaceInput,
+    ): Promise<NamespaceRecord> {
+      const body = await requestJson(
+        "/v1/namespaces",
+        {
+          method: "POST",
+          body: JSON.stringify(input),
+        },
+        options,
+      );
+      if (!isRecord(body)) {
+        throw new MarrowApiError(502, {
+          code: "INVALID_RESPONSE",
+          message: "Create namespace payload is not an object.",
+          fix_hint: "Check /v1/namespaces response format.",
+        });
+      }
+      const rec: NamespaceRecord = {
+        namespace_id: readString(body.namespace_id, ""),
+        name: readString(body.name, input.name),
+        enforce_4eyes_on_admins: Boolean(body.enforce_4eyes_on_admins),
+        created_at: readString(body.created_at, ""),
+      };
+      const desc = readString(body.description, "").trim();
+      if (desc.length > 0) {
+        rec.description = desc;
+      }
+      const archivedAt = readString(body.archived_at, "").trim();
+      if (archivedAt.length > 0) {
+        rec.archived_at = archivedAt;
+      }
+      return rec;
+    },
+
+    async updateNamespace(
+      idOrName: string,
+      input: UpdateNamespaceInput,
+    ): Promise<NamespaceRecord> {
+      const body = await requestJson(
+        `/v1/namespaces/${encodeURIComponent(idOrName)}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify(input),
+        },
+        options,
+      );
+      if (!isRecord(body)) {
+        throw new MarrowApiError(502, {
+          code: "INVALID_RESPONSE",
+          message: "Update namespace payload is not an object.",
+          fix_hint: "Check /v1/namespaces/{id} response format.",
+        });
+      }
+      const rec: NamespaceRecord = {
+        namespace_id: readString(body.namespace_id, idOrName),
+        name: readString(body.name, ""),
+        enforce_4eyes_on_admins: Boolean(body.enforce_4eyes_on_admins),
+        created_at: readString(body.created_at, ""),
+      };
+      const desc = readString(body.description, "").trim();
+      if (desc.length > 0) {
+        rec.description = desc;
+      }
+      const archivedAt = readString(body.archived_at, "").trim();
+      if (archivedAt.length > 0) {
+        rec.archived_at = archivedAt;
+      }
+      return rec;
+    },
+
+    async importBranchData(
+      branchId: number,
+      input: BulkImportInput,
+    ): Promise<BulkImportResponse> {
+      const safeId = assertSafeBranchId(branchId);
+      const body = await requestJson(
+        `/v1/branches/${safeId}/import`,
+        {
+          method: "POST",
+          body: JSON.stringify(input),
+        },
+        options,
+      );
+      if (!isRecord(body)) {
+        throw new MarrowApiError(502, {
+          code: "INVALID_RESPONSE",
+          message: "Bulk import payload is not an object.",
+          fix_hint: "Check /v1/branches/{id}/import response format.",
+        });
+      }
+      const errors: BulkImportRowError[] = [];
+      if (Array.isArray(body.errors)) {
+        for (const rawErr of body.errors) {
+          if (!isRecord(rawErr)) {
+            continue;
+          }
+          errors.push({
+            index: readSafeNonNegativeInt(rawErr.index, 0),
+            code: readString(rawErr.code, "IMPORT_ERROR"),
+            message: readString(rawErr.message, "Row import failed."),
+          });
+        }
+      }
+      return {
+        branch_id: assertSafeBranchId(
+          typeof body.branch_id === "number" ? body.branch_id : safeId,
+        ),
+        branch_name: readString(body.branch_name, ""),
+        snapshot_id: readString(body.snapshot_id, ""),
+        staged_count: readSafeNonNegativeInt(body.staged_count, 0),
+        skipped_count: readSafeNonNegativeInt(body.skipped_count, 0),
+        errors,
+      };
+    },
+
+    async exportBranchData(
+      branchId: number,
+      params: BulkExportParams,
+    ): Promise<BulkExportResponse> {
+      const safeId = assertSafeBranchId(branchId);
+      const query = new URLSearchParams();
+      query.set("kind", params.kind);
+      query.set("format", params.format);
+      const ns = params.namespaceId?.trim() || activeNamespaceScopeId || "";
+      if (ns.length > 0 && ns !== "*") {
+        query.set("namespace", ns);
+      }
+
+      const fetchFn = options.fetchImpl ?? globalThis.fetch;
+      const baseUrl = (options.baseUrl ?? "").replace(/\/+$/, "");
+      const headers = new Headers();
+      headers.set("Cache-Control", "no-store");
+      if (inMemoryBearerToken !== null && inMemoryBearerToken.length > 0) {
+        headers.set("Authorization", `Bearer ${inMemoryBearerToken}`);
+      }
+
+      let response: Response;
+      try {
+        response = await fetchFn(
+          `${baseUrl}/v1/branches/${safeId}/export?${query.toString()}`,
+          {
+            method: "GET",
+            headers,
+            credentials: "same-origin",
+          },
+        );
+      } catch {
+        throw new MarrowApiError(0, {
+          code: "NETWORK_UNAVAILABLE",
+          message: "The host shell could not reach the Marrow API server.",
+          fix_hint: "Check network connectivity and server status.",
+          retryable: true,
+        });
+      }
+
+      const body = await response.text();
+      if (!response.ok) {
+        let parsed: ApiErrorPayload = {
+          code:
+            response.status === 401
+              ? "UNAUTHENTICATED"
+              : `HTTP_${response.status}`,
+          message: `The server returned HTTP ${response.status}.`,
+          fix_hint: "Check export parameters and permissions.",
+        };
+        try {
+          const jsonBody = JSON.parse(body) as unknown;
+          if (isRecord(jsonBody)) {
+            parsed = {
+              code: readString(jsonBody.code, parsed.code),
+              message: readString(jsonBody.message, parsed.message),
+              fix_hint: readString(jsonBody.fix_hint, parsed.fix_hint),
+              retryable: Boolean(jsonBody.retryable),
+            };
+          }
+        } catch {
+          // Keep default error envelope when body is not JSON.
+        }
+        if (response.status === 401 || parsed.code === "PRINCIPAL_REVOKED") {
+          invalidateAuthSession(parsed.code);
+        }
+        throw new MarrowApiError(response.status, parsed);
+      }
+
+      const contentType =
+        response.headers.get("content-type") ??
+        (params.format === "csv"
+          ? "text/csv"
+          : params.format === "ndjson"
+            ? "application/x-ndjson"
+            : "application/yaml");
+      const ext = params.format === "yaml" ? "yaml" : params.format;
+      const safeKind = params.kind.replace(/[^A-Za-z0-9._-]/g, "_");
+      return {
+        body,
+        content_type: contentType,
+        filename: `${safeKind}-b${safeId}.${ext}`,
+      };
+    },
+
+    async getUserPreferences(
+      reqOptions?: { signal?: AbortSignal },
+    ): Promise<UserPreferencesPayload> {
+      const body = await requestJson(
+        "/v1/me/preferences",
+        {
+          method: "GET",
+          ...(reqOptions?.signal !== undefined
+            ? { signal: reqOptions.signal }
+            : {}),
+        },
+        options,
+      );
+      if (!isRecord(body)) {
+        return {};
+      }
+      const out: UserPreferencesPayload = {};
+      if (typeof body.theme_id === "string" && body.theme_id.trim().length > 0) {
+        out.theme_id = body.theme_id.trim();
+      }
+      if (body.color_scheme === "light" || body.color_scheme === "dark") {
+        out.color_scheme = body.color_scheme;
+      }
+      if (body.density === "default" || body.density === "compact") {
+        out.density = body.density;
+      }
+      if (
+        typeof body.default_namespace_id === "string" &&
+        body.default_namespace_id.trim().length > 0
+      ) {
+        out.default_namespace_id = body.default_namespace_id.trim();
+      }
+      if (isRecord(body.view_overrides)) {
+        const cleanViews: Record<string, Record<string, unknown>> = {};
+        for (const [k, v] of Object.entries(body.view_overrides)) {
+          if (isRecord(v)) {
+            cleanViews[k] = v;
+          }
+        }
+        out.view_overrides = cleanViews;
+      }
+      if (isRecord(body.slot_winners)) {
+        const cleanWinners: Record<string, string> = {};
+        for (const [k, v] of Object.entries(body.slot_winners)) {
+          if (typeof v === "string" && v.trim().length > 0) {
+            cleanWinners[k] = v.trim();
+          }
+        }
+        out.slot_winners = cleanWinners;
+      }
+      return out;
+    },
+
+    async saveUserPreferences(
+      prefs: UserPreferencesPayload,
+    ): Promise<UserPreferencesPayload> {
+      const body = await requestJson(
+        "/v1/me/preferences",
+        {
+          method: "PUT",
+          body: JSON.stringify(prefs),
+        },
+        options,
+      );
+      if (!isRecord(body)) {
+        return prefs;
+      }
+      return body as UserPreferencesPayload;
+    },
+
+    async exportUserPreferences(
+      target: "views" | "theme" = "views",
+    ): Promise<{ body: string; filename: string }> {
+      const fetchFn = options.fetchImpl ?? globalThis.fetch;
+      const baseUrl = (options.baseUrl ?? "").replace(/\/+$/, "");
+      const headers = new Headers();
+      headers.set("Cache-Control", "no-store");
+      if (inMemoryBearerToken !== null && inMemoryBearerToken.length > 0) {
+        headers.set("Authorization", `Bearer ${inMemoryBearerToken}`);
+      }
+      const response = await fetchFn(
+        `${baseUrl}/v1/me/preferences/export?target=${encodeURIComponent(target)}`,
+        {
+          method: "GET",
+          headers,
+          credentials: "same-origin",
+        },
+      );
+      const text = await response.text();
+      if (!response.ok) {
+        let parsed: ApiErrorPayload = {
+          code: `HTTP_${response.status}`,
+          message: `The server returned HTTP ${response.status}.`,
+          fix_hint: "Check preferences export permissions.",
+        };
+        try {
+          const jsonBody = JSON.parse(text) as unknown;
+          if (isRecord(jsonBody)) {
+            parsed = {
+              code: readString(jsonBody.code, parsed.code),
+              message: readString(jsonBody.message, parsed.message),
+              fix_hint: readString(jsonBody.fix_hint, parsed.fix_hint),
+              retryable: Boolean(jsonBody.retryable),
+            };
+          }
+        } catch {
+          // Keep default envelope.
+        }
+        throw new MarrowApiError(response.status, parsed);
+      }
+      return {
+        body: text,
+        filename: target === "theme" ? "theme.yaml" : "views.yaml",
+      };
+    },
+
+    async listSchemaUpgrades(
+      reqOptions?: { signal?: AbortSignal },
+    ): Promise<{ items: SchemaUpgradeRecord[] }> {
+      try {
+        const body = await requestJson(
+          "/v1/schema-upgrades",
+          {
+            method: "GET",
+            ...(reqOptions?.signal !== undefined
+              ? { signal: reqOptions.signal }
+              : {}),
+          },
+          options,
+        );
+        if (!isRecord(body) || !Array.isArray(body.items)) {
+          return { items: [] };
+        }
+        const items: SchemaUpgradeRecord[] = [];
+        for (const raw of body.items) {
+          if (!isRecord(raw)) {
+            continue;
+          }
+          const id = readString(raw.upgrade_id, "").trim();
+          if (id.length === 0) {
+            continue;
+          }
+          const violations: SchemaUpgradeViolationRecord[] = [];
+          if (Array.isArray(raw.violations)) {
+            for (const v of raw.violations) {
+              if (!isRecord(v)) {
+                continue;
+              }
+              const vio: SchemaUpgradeViolationRecord = {
+                violation_id: readString(v.violation_id, ""),
+                entity_id: readString(v.entity_id, ""),
+                field_or_relation: readString(v.field_or_relation, ""),
+                error_code: readString(v.error_code, ""),
+              };
+              const msg = readString(v.message, "").trim();
+              if (msg.length > 0) {
+                vio.message = msg;
+              }
+              violations.push(vio);
+            }
+          }
+          const rec: SchemaUpgradeRecord = {
+            upgrade_id: id,
+            from_bundle_id: readString(raw.from_bundle_id, ""),
+            to_bundle_id: readString(raw.to_bundle_id, ""),
+            status: readString(raw.status, "pending"),
+            pending_violations_count: readSafeNonNegativeInt(
+              raw.pending_violations_count,
+              violations.length,
+            ),
+            ...(violations.length > 0 ? { violations } : {}),
+          };
+          items.push(rec);
+        }
+        return { items };
+      } catch (err) {
+        if (err instanceof MarrowApiError && err.status === 404) {
+          return { items: [] };
+        }
+        throw err;
+      }
+    },
+
+    async getSchemaUpgrade(
+      upgradeId: string,
+      reqOptions?: { signal?: AbortSignal },
+    ): Promise<SchemaUpgradeRecord | null> {
+      try {
+        const body = await requestJson(
+          `/v1/schema-upgrades/${encodeURIComponent(upgradeId)}`,
+          {
+            method: "GET",
+            ...(reqOptions?.signal !== undefined
+              ? { signal: reqOptions.signal }
+              : {}),
+          },
+          options,
+        );
+        if (!isRecord(body)) {
+          return null;
+        }
+        const id = readString(body.upgrade_id, upgradeId).trim();
+        if (id.length === 0) {
+          return null;
+        }
+        const violations: SchemaUpgradeViolationRecord[] = [];
+        if (Array.isArray(body.violations)) {
+          for (const v of body.violations) {
+            if (!isRecord(v)) {
+              continue;
+            }
+            const vio: SchemaUpgradeViolationRecord = {
+              violation_id: readString(v.violation_id, ""),
+              entity_id: readString(v.entity_id, ""),
+              field_or_relation: readString(v.field_or_relation, ""),
+              error_code: readString(v.error_code, ""),
+            };
+            const msg = readString(v.message, "").trim();
+            if (msg.length > 0) {
+              vio.message = msg;
+            }
+            violations.push(vio);
+          }
+        }
+        return {
+          upgrade_id: id,
+          from_bundle_id: readString(body.from_bundle_id, ""),
+          to_bundle_id: readString(body.to_bundle_id, ""),
+          status: readString(body.status, "pending"),
+          pending_violations_count: readSafeNonNegativeInt(
+            body.pending_violations_count,
+            violations.length,
+          ),
+          ...(violations.length > 0 ? { violations } : {}),
+        };
+      } catch (err) {
+        if (err instanceof MarrowApiError && err.status === 404) {
+          return null;
+        }
+        throw err;
+      }
+    },
+
     async fetchBootstrap(): Promise<UIBootstrapPayload> {
       const body = await requestJson(
         "/v1/ui/bootstrap",
@@ -2556,8 +3386,14 @@ export function createApiClient(options: ApiClientOptions = {}) {
           String(readSafeNonNegativeInt(params.snapshotSeq, 0)),
         );
       }
-      if (params.namespaceId !== undefined && params.namespaceId.length > 0) {
-        query.set("namespace_id", params.namespaceId);
+      const effectiveNs =
+        params.namespaceId !== undefined && params.namespaceId.length > 0
+          ? params.namespaceId
+          : activeNamespaceScopeId !== null && activeNamespaceScopeId !== "*"
+            ? activeNamespaceScopeId
+            : "";
+      if (effectiveNs.length > 0) {
+        query.set("namespace_id", effectiveNs);
       }
       if (params.cursor !== undefined && params.cursor.length > 0) {
         query.set("cursor", params.cursor);
@@ -2638,6 +3474,11 @@ export function createApiClient(options: ApiClientOptions = {}) {
         };
         if (item.namespace_id !== undefined && item.namespace_id.length > 0) {
           dto.namespace_id = item.namespace_id;
+        } else if (
+          activeNamespaceScopeId !== null &&
+          activeNamespaceScopeId !== "*"
+        ) {
+          dto.namespace_id = activeNamespaceScopeId;
         }
         if (item.fields !== undefined) {
           dto.fields = item.fields;
@@ -3233,7 +4074,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
       payload: ActiveUiContextPayload,
       reqOptions?: { signal?: AbortSignal },
     ): Promise<void> {
-      if (!hasBearerToken()) {
+      if (!hasActiveSession()) {
         return;
       }
       const safeBranchId = assertSafeBranchId(payload.branch_id);
@@ -3294,7 +4135,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
       onEvent: (ev: OutboxStreamEvent) => void;
     }): Promise<void> {
       const token = inMemoryBearerToken;
-      if (token === null || token.length === 0 || reqOptions.signal.aborted) {
+      if (!hasActiveSession() || reqOptions.signal.aborted) {
         return;
       }
 
@@ -3306,15 +4147,19 @@ export function createApiClient(options: ApiClientOptions = {}) {
           : "";
       const url = `${baseUrl}/v1/outbox?stream=true${cursorSuffix}`;
 
+      const sseHeaders: Record<string, string> = {
+        Accept: "text/event-stream",
+      };
+      if (token !== null && token.length > 0) {
+        sseHeaders.Authorization = `Bearer ${token}`;
+      }
+
       let response: Response;
       try {
         response = await fetchFn(url, {
           method: "GET",
-          headers: {
-            Accept: "text/event-stream",
-            Authorization: `Bearer ${token}`,
-          },
-          credentials: "omit",
+          headers: sseHeaders,
+          credentials: "same-origin",
           signal: reqOptions.signal,
         });
       } catch (err) {
@@ -3448,6 +4293,23 @@ export function createApiClient(options: ApiClientOptions = {}) {
 
 const defaultClient = createApiClient();
 
+export const getAuthMethods = defaultClient.getAuthMethods;
+export const loginWithAdapter = defaultClient.loginWithAdapter;
+export const beginPasskeyAuth = defaultClient.beginPasskeyAuth;
+export const finishPasskeyAuth = defaultClient.finishPasskeyAuth;
+export const logoutSession = defaultClient.logoutSession;
+export const getEffectiveAcl = defaultClient.getEffectiveAcl;
+export const revokePrincipal = defaultClient.revokePrincipal;
+export const listNamespaces = defaultClient.listNamespaces;
+export const createNamespace = defaultClient.createNamespace;
+export const updateNamespace = defaultClient.updateNamespace;
+export const importBranchData = defaultClient.importBranchData;
+export const exportBranchData = defaultClient.exportBranchData;
+export const getUserPreferences = defaultClient.getUserPreferences;
+export const saveUserPreferences = defaultClient.saveUserPreferences;
+export const exportUserPreferences = defaultClient.exportUserPreferences;
+export const listSchemaUpgrades = defaultClient.listSchemaUpgrades;
+export const getSchemaUpgrade = defaultClient.getSchemaUpgrade;
 export const fetchBootstrap = defaultClient.fetchBootstrap;
 export const listBranches = defaultClient.listBranches;
 export const getBranch = defaultClient.getBranch;

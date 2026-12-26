@@ -11,7 +11,34 @@ import (
 	"github.com/marrow-nsot/marrow/internal/kernel"
 )
 
-const redactedUntrustedObserved = "[REDACTED_UNTRUSTED_OBSERVED]"
+const (
+	redactedUntrustedObserved = "[REDACTED_UNTRUSTED_OBSERVED]"
+	redactedConfidential      = "[REDACTED:CONFIDENTIAL]"
+	redactedPII               = "[REDACTED:PII]"
+)
+
+type redactPolicy struct {
+	secrets map[string][]string
+	sens    map[string]map[string]string
+	cap     auth.Capability
+}
+
+func sensitivityPlaceholder(kindID, field string, p redactPolicy) (string, bool) {
+	if kindID == "" || field == "" || len(p.sens) == 0 {
+		return "", false
+	}
+	switch p.sens[kindID][field] {
+	case "confidential":
+		if !p.cap.AllowsOperation("read:confidential") {
+			return redactedConfidential, true
+		}
+	case "pii":
+		if !p.cap.AllowsOperation("read:pii") {
+			return redactedPII, true
+		}
+	}
+	return "", false
+}
 
 var secretRefRe = regexp.MustCompile(`(?i)(?:vault|env|sops|k8s-secret)://[^\s"',);\]{}>]+`)
 
@@ -63,9 +90,18 @@ func redactLogString(s string) string {
 }
 
 func redactValue(val any, kindID, field string, strip bool, secrets map[string][]string) (any, bool) {
+	return redactValueWithPolicy(val, kindID, field, strip, redactPolicy{secrets: secrets})
+}
+
+func redactValueWithPolicy(val any, kindID, field string, strip bool, p redactPolicy) (any, bool) {
+	if val != nil {
+		if mask, blocked := sensitivityPlaceholder(kindID, field, p); blocked {
+			return mask, false
+		}
+	}
 	switch v := val.(type) {
 	case string:
-		if v != "" && (field != "" && slices.Contains(secrets[kindID], field)) {
+		if v != "" && (field != "" && slices.Contains(p.secrets[kindID], field)) {
 			if isAlreadyMasked(v) {
 				return v, false
 			}
@@ -82,46 +118,60 @@ func redactValue(val any, kindID, field string, strip bool, secrets map[string][
 	case time.Time:
 		return v.UTC().Format(time.RFC3339Nano), false
 	case []string:
-		return redactSlice(v, kindID, field, strip, secrets)
+		return redactSlice(v, kindID, field, strip, p)
 	case []any:
-		return redactSlice(v, kindID, field, strip, secrets)
+		return redactSlice(v, kindID, field, strip, p)
 	case map[string]any:
-		return redactMap(v, kindID, strip, secrets)
+		return redactMapWithPolicy(v, kindID, strip, p)
 	}
 	return val, false
 }
 
-func redactSlice[T any](in []T, kindID, field string, strip bool, secrets map[string][]string) ([]T, bool) {
+func redactSlice[T any](in []T, kindID, field string, strip bool, p redactPolicy) ([]T, bool) {
 	out, red := make([]T, len(in)), false
 	for i, item := range in {
-		rv, r := redactValue(item, kindID, field, strip, secrets)
+		rv, r := redactValueWithPolicy(item, kindID, field, strip, p)
 		out[i], red = rv.(T), red || r
 	}
 	return out, red
 }
 
 func redactMap(m map[string]any, kindID string, strip bool, secrets map[string][]string) (map[string]any, bool) {
+	return redactMapWithPolicy(m, kindID, strip, redactPolicy{secrets: secrets})
+}
+
+func redactMapWithPolicy(m map[string]any, kindID string, strip bool, p redactPolicy) (map[string]any, bool) {
 	if m == nil {
 		return nil, false
 	}
 	out, red := make(map[string]any, len(m)), false
 	for k, v := range m {
-		rv, r := redactValue(v, kindID, k, strip, secrets)
+		rv, r := redactValueWithPolicy(v, kindID, k, strip, p)
 		out[k], red = rv, red || r
 	}
 	return out, red
 }
 
-func redactEntityView(ev kernel.EntityView, c auth.Capability, secrets map[string][]string) entityDTO {
-	i, _ := redactMap(ev.Intended, ev.KindID, false, secrets)
-	o, r := redactMap(ev.Observed, ev.KindID, isAgentRestricted(c), secrets)
+func redactEntityView(ev kernel.EntityView, c auth.Capability, secrets map[string][]string, sens ...map[string]map[string]string) entityDTO {
+	var sm map[string]map[string]string
+	if len(sens) > 0 {
+		sm = sens[0]
+	}
+	p := redactPolicy{secrets: secrets, sens: sm, cap: c}
+	i, _ := redactMapWithPolicy(ev.Intended, ev.KindID, false, p)
+	o, r := redactMapWithPolicy(ev.Observed, ev.KindID, isAgentRestricted(c), p)
 	return entityDTO{BranchID: ev.BranchID, SnapshotID: fmt.Sprintf("%d@%d", ev.BranchID, ev.SnapshotSeq), NamespaceID: ev.NamespaceID, KindID: ev.KindID, EntityID: ev.EntityID, TemplateOriginRef: ev.TemplateOriginRef, Intended: i, Observed: o, UntrustedObserved: ev.Observed != nil, UntrustedRedacted: r}
 }
 
-func redactConflict(c kernel.MergeConflict, cap auth.Capability, secrets map[string][]string) conflictDTO {
+func redactConflict(c kernel.MergeConflict, cap auth.Capability, secrets map[string][]string, sens ...map[string]map[string]string) conflictDTO {
+	var sm map[string]map[string]string
+	if len(sens) > 0 {
+		sm = sens[0]
+	}
+	p := redactPolicy{secrets: secrets, sens: sm, cap: cap}
 	strip := c.Plane == "observed" && isAgentRestricted(cap)
-	bv, br := redactValue(c.BaseValue, c.KindID, c.Field, strip, secrets)
-	sv, sr := redactValue(c.SourceValue, c.KindID, c.Field, strip, secrets)
-	tv, tr := redactValue(c.TargetValue, c.KindID, c.Field, strip, secrets)
+	bv, br := redactValueWithPolicy(c.BaseValue, c.KindID, c.Field, strip, p)
+	sv, sr := redactValueWithPolicy(c.SourceValue, c.KindID, c.Field, strip, p)
+	tv, tr := redactValueWithPolicy(c.TargetValue, c.KindID, c.Field, strip, p)
 	return conflictDTO{Kind: c.Kind, EntityID: c.EntityID, KindID: c.KindID, Plane: c.Plane, Field: c.Field, WitnessID: c.WitnessID, BaseValue: bv, SourceValue: sv, TargetValue: tv, Message: c.Message, FixHint: c.FixHint, UntrustedObserved: c.Plane == "observed", UntrustedRedacted: br || sr || tr}
 }

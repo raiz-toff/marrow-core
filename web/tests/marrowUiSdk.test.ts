@@ -16,7 +16,9 @@ import {
   MARROW_SDK_PROTOCOL_VERSION,
   MCP_APPS_PROTOCOL_VERSION,
   MarrowSdkError,
+  applyDesignTokens,
   connectMarrowPlugin,
+  getDesignToken,
   type MarrowPluginClient,
 } from "../src/sdk/marrowUiSdk";
 
@@ -620,5 +622,150 @@ describe("Slice 6D Frozen @marrow/ui-sdk Client Helper & HostExtensionModal", ()
     await mountModal(null, vi.fn());
     expect(disposeResolve).toHaveBeenCalledTimes(1);
     expect(disposeResolve).toHaveBeenCalledWith({ outcome: "dismissed" });
+  });
+
+  it("applies canonical 13 --marrow-* tokens, rejects rogue CSS keys, and reads tokens via getDesignToken", () => {
+    const res = applyDesignTokens(
+      {
+        "--marrow-bg-canvas": "#09090b",
+        "--marrow-accent": "#60a5fa",
+        "--rogue-prop": "red",
+        "--marrow-fg-primary": "url(javascript:evil)",
+        "background-image": "linear-gradient(red, blue)",
+      },
+      document.documentElement,
+      "dark",
+    );
+
+    expect(res.applied).toEqual(["--marrow-bg-canvas", "--marrow-accent"]);
+    expect(res.rejected).toEqual([
+      "--rogue-prop",
+      "--marrow-fg-primary",
+      "background-image",
+    ]);
+    expect(getDesignToken("--marrow-bg-canvas")).toBe("#09090b");
+    expect(getDesignToken("--marrow-accent")).toBe("#60a5fa");
+    expect(getDesignToken("--rogue-prop")).toBe("");
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(document.documentElement.style.colorScheme).toBe("dark");
+  });
+
+  it("supports subscribeContext/onThemeChanged with unsubscribe and auto-injects/guards proposeMutation epoch & branch_id", async () => {
+    const channel = new MessageChannel();
+    activePorts.push(channel.port1, channel.port2);
+    const receivedMutations: Array<Record<string, unknown>> = [];
+
+    channel.port1.addEventListener("message", (event: MessageEvent<unknown>) => {
+      const req = event.data as {
+        id: string;
+        method: string;
+        params?: Record<string, unknown>;
+      };
+      if (req?.method === "mutation.propose" && req.params) {
+        receivedMutations.push(req.params);
+        channel.port1.postMessage({
+          jsonrpc: "2.0",
+          id: req.id,
+          result: { accepted: true },
+        });
+      }
+    });
+    channel.port1.start();
+
+    const hostWin = {
+      postMessage: () => {
+        window.dispatchEvent(
+          createInitEvent(TEST_NONCE, channel.port2, {
+            protocol_version: MARROW_SDK_PROTOCOL_VERSION,
+            context_epoch: 5,
+            active_branch_context: { branch_id: 12, branch_name: "chg-12" },
+            color_scheme: "light",
+            design_tokens: { ...DEFAULT_LIGHT_TOKENS },
+          }),
+        );
+      },
+    } as unknown as Window;
+
+    const client = await connectMarrowPlugin({ targetWindow: hostWin });
+    activeClients.push(client);
+
+    const ctxEvents: unknown[] = [];
+    const themeEvents: string[] = [];
+    const unsubCtx = client.subscribeContext((ctx) => ctxEvents.push(ctx));
+    const unsubTheme = client.onThemeChanged((_tokens, scheme) =>
+      themeEvents.push(scheme),
+    );
+
+    // Auto-injects expected_context_epoch=5 and expected_branch_id=12.
+    await client.proposeMutation({
+      idempotency_key: "idem-1",
+      ops: [{ op: "update", entity_id: "e1" }],
+    });
+    expect(receivedMutations[0]).toMatchObject({
+      expected_context_epoch: 5,
+      expected_branch_id: 12,
+      idempotency_key: "idem-1",
+    });
+
+    // Rejects mismatched epoch or branch_id with CONTEXT_CHANGED.
+    await expect(
+      client.proposeMutation({
+        expected_context_epoch: 4,
+        idempotency_key: "idem-2",
+        ops: [{ op: "update", entity_id: "e1" }],
+      }),
+    ).rejects.toMatchObject({ code: "CONTEXT_CHANGED" });
+
+    // Broadcast context change and theme change, then unsubscribe cleanly.
+    channel.port1.postMessage({
+      jsonrpc: "2.0",
+      method: "events.notify",
+      params: {
+        topic: "context.branchChanged",
+        data: {
+          context_epoch: 6,
+          active_branch_context: { branch_id: 99, branch_name: "chg-99" },
+        },
+      },
+    });
+    channel.port1.postMessage({
+      jsonrpc: "2.0",
+      method: "theme.sync",
+      params: {
+        color_scheme: "dark",
+        design_tokens: { ...DEFAULT_DARK_TOKENS },
+      },
+    });
+    await vi.waitFor(() => {
+      expect(ctxEvents).toHaveLength(1);
+      expect(themeEvents).toEqual(["dark"]);
+    });
+
+    unsubCtx();
+    unsubTheme();
+
+    channel.port1.postMessage({
+      jsonrpc: "2.0",
+      method: "theme.sync",
+      params: {
+        color_scheme: "light",
+        design_tokens: { ...DEFAULT_LIGHT_TOKENS },
+      },
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    expect(themeEvents).toEqual(["dark"]);
+  });
+
+  it("contains zero React or UI framework imports in marrowUiSdk.ts", async () => {
+    const fs = (await import("node:fs")) as {
+      readFileSync(p: string, enc: "utf8"): string;
+    };
+    const pathMod = (await import("node:path")) as {
+      resolve(...parts: string[]): string;
+    };
+    const sdkPath = pathMod.resolve(process.cwd(), "src/sdk/marrowUiSdk.ts");
+    const src = fs.readFileSync(sdkPath, "utf8");
+    expect(src).not.toMatch(/from\s+["']react|from\s+["']svelte|from\s+["']solid|from\s+["']vue/i);
+    expect(src).not.toContain("import ");
   });
 });

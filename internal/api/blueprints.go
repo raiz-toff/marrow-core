@@ -40,12 +40,13 @@ func (s *Server) handleBranchBlueprintExpand(w http.ResponseWriter, r *http.Requ
 		s.badReq(w, "blueprint_id is required.", "Supply a non-empty blueprint_id.")
 		return
 	}
-	if s.overlay == nil {
+	ov := s.currentOverlay()
+	if ov == nil {
 		s.errJSON(w, http.StatusNotFound, "BLUEPRINT_NOT_FOUND", "No active pack blueprints are loaded.", "Load a workspace pack declaring blueprints.")
 		return
 	}
 	nsID := cmpOr(strings.TrimSpace(body.NamespaceID), defaultNamespaceID)
-	res, found, err := s.overlay.ExpandBlueprint(schema.BlueprintExpandRequest{
+	res, found, err := ov.ExpandBlueprint(schema.BlueprintExpandRequest{
 		BlueprintID: bpID,
 		NamespaceID: nsID,
 		Params:      body.Params,
@@ -64,6 +65,9 @@ func (s *Server) handleBranchBlueprintExpand(w http.ResponseWriter, r *http.Requ
 	}
 	if cap.MaxEntitiesBatch > 0 && len(res.Entities) > cap.MaxEntitiesBatch {
 		s.deny(w, http.StatusForbidden, "CAPABILITY_LIMIT_EXCEEDED", "capability_batch_limit", fmt.Sprintf("Blueprint expands to %d entities, exceeding max_entities_per_batch=%d.", len(res.Entities), cap.MaxEntitiesBatch), "Request a capability with a higher max_entities_per_batch limit.", false)
+		return
+	}
+	if !s.allowMutationRate(w, cap, len(res.Entities)) {
 		return
 	}
 	for i := range res.Entities {

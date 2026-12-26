@@ -622,6 +622,22 @@ type apiStubStore struct {
 	outboxNextCursor string
 	outboxErr        error
 	meta             kernel.MetaState
+	auditMu          sync.Mutex
+	auditEntries     []kernel.SecurityAuditEntry
+}
+
+func (s *apiStubStore) AppendSecurityAudit(_ context.Context, entry kernel.SecurityAuditEntry) (kernel.SecurityAuditRecord, error) {
+	s.auditMu.Lock()
+	defer s.auditMu.Unlock()
+	s.auditEntries = append(s.auditEntries, entry)
+	return kernel.SecurityAuditRecord{
+		AuditSeq:    int64(len(s.auditEntries)),
+		EventKind:   entry.EventKind,
+		PrincipalID: entry.PrincipalID,
+		ActorID:     entry.ActorID,
+		Outcome:     entry.Outcome,
+		ReasonCode:  entry.ReasonCode,
+	}, nil
 }
 
 func (s *apiStubStore) Meta(context.Context) (kernel.MetaState, error) {

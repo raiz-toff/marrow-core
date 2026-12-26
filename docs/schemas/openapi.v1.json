@@ -1,0 +1,76 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Marrow Core API",
+    "version": "1.0.0",
+    "summary": "Branch-first network source of truth HTTP API"
+  },
+  "paths": {
+    "/readyz": { "get": { "summary": "Readiness probe", "responses": { "200": { "description": "Ready" } } } },
+    "/v1/auth/methods": { "get": { "summary": "List enabled authentication adapters", "responses": { "200": { "description": "Auth methods descriptor" } } } },
+    "/v1/auth/login": { "post": { "summary": "Authenticate via cli-login or opt-in userpass", "responses": { "200": { "description": "Session issued" }, "401": { "description": "Unauthenticated" }, "403": { "description": "Policy violation" } } } },
+    "/v1/auth/passkey/begin": { "post": { "summary": "Start WebAuthn passkey assertion challenge", "responses": { "200": { "description": "Challenge issued" } } } },
+    "/v1/auth/passkey/finish": { "post": { "summary": "Finish WebAuthn passkey assertion", "responses": { "200": { "description": "Session issued" } } } },
+    "/v1/auth/passkey/register": { "post": { "summary": "Register passkey credential", "responses": { "201": { "description": "Registered" } } } },
+    "/v1/auth/token": { "post": { "summary": "Exchange bot Ed25519 keypair signature for short-lived token", "responses": { "200": { "description": "Token issued" } } } },
+    "/v1/auth/logout": { "post": { "summary": "Clear session cookies", "responses": { "200": { "description": "Logged out" } } } },
+    "/v1/auth/revoke": { "post": { "summary": "Monotonically revoke a principal", "responses": { "200": { "description": "Revoked" } } } },
+    "/v1/auth/effective-acl": { "get": { "summary": "Read caller effective ACL and approval policy", "responses": { "200": { "description": "Effective ACL" } } } },
+    "/v1/namespaces": {
+      "get": { "summary": "List namespaces", "responses": { "200": { "description": "Namespace list" } } },
+      "post": { "summary": "Create namespace", "responses": { "201": { "description": "Created" }, "409": { "description": "Duplicate" } } }
+    },
+    "/v1/namespaces/{id}": { "patch": { "summary": "Update or archive namespace", "responses": { "200": { "description": "Updated" } } } },
+    "/v1/branches": {
+      "get": { "summary": "List branches", "responses": { "200": { "description": "Branch list" } } },
+      "post": { "summary": "Create branch", "responses": { "201": { "description": "Created" } } }
+    },
+    "/v1/branches/{id}": { "get": { "summary": "Get branch", "responses": { "200": { "description": "Branch record" } } } },
+    "/v1/branches/{id}/entities": { "get": { "summary": "Query projected entities", "responses": { "200": { "description": "Entity page" } } } },
+    "/v1/branches/{id}/entities/{kind}/{entity_id}": { "get": { "summary": "Read single entity", "responses": { "200": { "description": "Entity view" } } } },
+    "/v1/branches/{id}/mutations": { "post": { "summary": "Commit mutation batch", "responses": { "200": { "description": "Receipt" } } } },
+    "/v1/branches/{id}/blueprints": { "post": { "summary": "Expand declarative blueprint", "responses": { "200": { "description": "Expanded receipt" } } } },
+    "/v1/branches/{id}/diff": { "get": { "summary": "Compute 3-way branch diff", "responses": { "200": { "description": "Diff report" } } } },
+    "/v1/branches/{id}/merge": { "post": { "summary": "Merge branch with 4-Eyes check", "responses": { "200": { "description": "Merged" }, "403": { "description": "Forbidden" } } } },
+    "/v1/branches/{id}/validate-merge": { "post": { "summary": "Dry-run merge validation", "responses": { "200": { "description": "Validation result" } } } },
+    "/v1/branches/{id}/rebase": { "post": { "summary": "Rebase branch onto main", "responses": { "200": { "description": "Rebased" } } } },
+    "/v1/branches/{id}/abort": { "post": { "summary": "Abort branch", "responses": { "200": { "description": "Aborted" } } } },
+    "/v1/branches/{id}/neighborhood": { "get": { "summary": "Query bounded graph neighborhood", "responses": { "200": { "description": "Neighborhood page" } } } },
+    "/v1/branches/{id}/drift": { "get": { "summary": "List open paired-plane drift", "responses": { "200": { "description": "Drift records" } } } },
+    "/v1/branches/{id}/drift/adopt": { "post": { "summary": "Adopt drift into intended branch", "responses": { "200": { "description": "Adopted" } } } },
+    "/v1/branches/{id}/proposal": {
+      "get": { "summary": "Get branch proposal", "responses": { "200": { "description": "Proposal" } } },
+      "post": { "summary": "Create branch proposal", "responses": { "201": { "description": "Created" } } }
+    },
+    "/v1/branches/{id}/provenance": { "get": { "summary": "List branch provenance chain", "responses": { "200": { "description": "Provenance records" } } } },
+    "/v1/branches/{id}/import": { "post": { "summary": "Branch-staged bulk import (YAML/NDJSON/CSV)", "responses": { "200": { "description": "Staged summary" }, "403": { "description": "Direct main forbidden" } } } },
+    "/v1/branches/{id}/export": { "get": { "summary": "Redacted snapshot export (YAML/NDJSON/CSV)", "responses": { "200": { "description": "Formatted export" } } } },
+    "/v1/proposals/{id}": { "get": { "summary": "Get proposal", "responses": { "200": { "description": "Proposal" } } } },
+    "/v1/proposals/{id}/checks": {
+      "get": { "summary": "List proposal external checks", "responses": { "200": { "description": "Checks" } } },
+      "post": { "summary": "Record proposal external check", "responses": { "201": { "description": "Recorded" } } }
+    },
+    "/v1/provenance/{id}": { "get": { "summary": "Get provenance record", "responses": { "200": { "description": "Provenance record" } } } },
+    "/v1/provenance/{id}/revert": { "post": { "summary": "Stage inverse revert branch", "responses": { "200": { "description": "Revert staged" } } } },
+    "/v1/kinds": { "get": { "summary": "List active schema kinds", "responses": { "200": { "description": "Kinds" } } } },
+    "/v1/ingest": { "post": { "summary": "Ingest observed telemetry", "responses": { "200": { "description": "Ingested" } } } },
+    "/v1/outbox": { "get": { "summary": "Poll or stream outbox events", "responses": { "200": { "description": "Outbox events" } } } },
+    "/v1/ownership/cutover": { "post": { "summary": "Transfer or release managed_fields ownership", "responses": { "200": { "description": "Cutover completed" } } } },
+    "/v1/ui/bootstrap": { "get": { "summary": "Load Host Shell descriptors, themes, plugins, and locks", "responses": { "200": { "description": "Bootstrap payload" } } } },
+    "/v1/ui/context": {
+      "get": { "summary": "Get active UI context", "responses": { "200": { "description": "Active view" } } },
+      "put": { "summary": "Update active UI context", "responses": { "200": { "description": "Updated" } } }
+    },
+    "/v1/me/preferences": {
+      "get": { "summary": "Read caller UI preferences", "responses": { "200": { "description": "Preferences JSON" } } },
+      "put": { "summary": "Save caller UI preferences", "responses": { "200": { "description": "Saved" }, "403": { "description": "Locked by policy" } } }
+    },
+    "/v1/me/preferences/export": { "get": { "summary": "Export preferences as views.yaml or theme.yaml", "responses": { "200": { "description": "YAML document" } } } },
+    "/v1/admin/extensions/reload": { "post": { "summary": "Atomically reload workspace extensions", "responses": { "200": { "description": "Reloaded" }, "403": { "description": "Immutable" } } } },
+    "/v1/schema-upgrades": {
+      "get": { "summary": "List tracked schema upgrades", "responses": { "200": { "description": "Upgrade list" } } },
+      "post": { "summary": "Start, backfill, or cutover schema upgrade", "responses": { "200": { "description": "Upgrade step result" }, "409": { "description": "Violations block cutover" } } }
+    },
+    "/v1/schema-upgrades/{id}": { "get": { "summary": "Get schema upgrade status and violations", "responses": { "200": { "description": "Upgrade detail" } } } }
+  }
+}

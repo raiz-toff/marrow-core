@@ -598,4 +598,102 @@
       transition: none;
     }
   }
+
+  .marrow-bulk-tabs {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin: 0;
+    padding: 0 0 8px 0;
+    border-bottom: 1px solid var(--marrow-border-default);
+  }
+
+  .marrow-bulk-tab {
+    margin: 0;
+    padding: 6px 12px;
+    border: 1px solid var(--marrow-border-default);
+    border-radius: var(--marrow-radius-sm);
+    background-color: var(--marrow-bg-surface);
+    color: var(--marrow-fg-muted);
+    font-family: var(--marrow-font-sans);
+    font-size: 0.8125rem;
+    font-weight: 500;
+    cursor: pointer;
+    box-shadow: none;
+  }
+
+  .marrow-bulk-tab[aria-selected="true"] {
+    border-color: var(--marrow-accent);
+    background-color: var(--marrow-bg-canvas);
+    color: var(--marrow-fg-primary);
+    font-weight: 600;
+  }
+
+  .marrow-bulk-tab:focus-visible {
+    outline: 2px solid var(--marrow-accent);
+    outline-offset: 0;
+  }
+
+  .marrow-file-input {
+    font-family: var(--marrow-font-sans);
+    font-size: 0.8125rem;
+    color: var(--marrow-fg-primary);
+  }
+
+  .marrow-bulk-textarea {
+    width: 100%;
+    min-height: 160px;
+    margin: 0;
+    padding: 8px;
+    border: 1px solid var(--marrow-border-default);
+    border-radius: var(--marrow-radius-sm);
+    background-color: var(--marrow-bg-surface);
+    color: var(--marrow-fg-primary);
+    font-size: 0.75rem;
+    line-height: 1.5;
+    resize: vertical;
+    box-shadow: none;
+  }
+
+  .marrow-bulk-textarea:focus-visible {
+    outline: 2px solid var(--marrow-accent);
+    outline-offset: 0;
+    border-color: var(--marrow-accent);
+  }
+
+  .marrow-bulk-preview {
+    margin: 0;
+    padding: 12px;
+    max-height: 280px;
+    overflow: auto;
+    background-color: var(--marrow-bg-canvas);
+    color: var(--marrow-fg-primary);
+    font-size: 0.75rem;
+    line-height: 1.45;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  .marrow-system-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    margin: 0;
+    padding: 16px;
+  }
+
+  .marrow-system-controls {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+    margin: 0;
+    padding: 12px;
+    border-bottom: 1px solid var(--marrow-border-default);
+  }
+
+  @container (max-width: 640px) {
+    .marrow-system-controls {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
 }

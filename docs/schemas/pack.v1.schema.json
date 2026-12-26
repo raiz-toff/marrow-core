@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://marrow.dev/schemas/pack.v1.schema.json",
+  "title": "Marrow Schema Pack v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["api_version", "id", "version", "kernel_api_range"],
+  "properties": {
+    "api_version": { "const": "marrow.pack/v1" },
+    "id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$" },
+    "version": { "type": "string", "minLength": 1 },
+    "kernel_api_range": { "type": "string", "minLength": 1 },
+    "signature": { "type": "object" },
+    "dependencies": { "type": "array", "items": { "type": "object" } },
+    "schema_kinds": { "type": "array", "items": { "type": "object" } },
+    "relation_kinds": { "type": "array", "items": { "type": "object" } },
+    "blueprints": { "type": "array", "items": { "type": "object" } },
+    "extensions": { "type": "object" }
+  }
+}

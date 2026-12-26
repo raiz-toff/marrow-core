@@ -9,9 +9,10 @@ import (
 )
 
 const (
-	defaultGCRetentionDays = 14
-	defaultGCMaxRows       = 5000
-	hardCapGCMaxRows       = 5000
+	defaultGCRetentionDays    = 14
+	defaultDriftRetentionDays = 90
+	defaultGCMaxRows          = 5000
+	hardCapGCMaxRows          = 5000
 )
 
 var gcSlotTables = []string{
@@ -23,21 +24,23 @@ var gcSlotTables = []string{
 	"constraint_dag_edges",
 }
 
-// GCConfig configures one bounded maintenance batch for outbox, pins, and closed slot rows.
+// GCConfig configures one bounded maintenance batch for outbox, pins, drift, and closed slot rows.
 type GCConfig struct {
-	Now             time.Time
-	RetentionDays   int
-	MaxRowsPerBatch int
+	Now                time.Time
+	RetentionDays      int
+	DriftRetentionDays int
+	MaxRowsPerBatch    int
 }
 
 // GCReport summarizes the side effects of a single RunGCBatch invocation.
 type GCReport struct {
-	ExpiredPins        int64
-	GCWatermark        int64
-	PurgedIdempotency  int64
-	PurgedSlotRows     int64
-	DetachedPartitions []string
-	CreatedPartitions  []string
+	ExpiredPins         int64
+	GCWatermark         int64
+	PurgedIdempotency   int64
+	PurgedSlotRows      int64
+	PurgedResolvedDrift int64
+	DetachedPartitions  []string
+	CreatedPartitions   []string
 }
 
 // RunGCBatch expires hot pins, purges bounded expired rows, and rotates daily outbox partitions.
@@ -49,6 +52,10 @@ func (s *PGStore) RunGCBatch(ctx context.Context, cfg GCConfig) (GCReport, error
 	retentionDays := cfg.RetentionDays
 	if retentionDays <= 0 {
 		retentionDays = defaultGCRetentionDays
+	}
+	driftRetentionDays := cfg.DriftRetentionDays
+	if driftRetentionDays <= 0 {
+		driftRetentionDays = defaultDriftRetentionDays
 	}
 	maxRows := cfg.MaxRowsPerBatch
 	if maxRows <= 0 || maxRows > hardCapGCMaxRows {
@@ -70,7 +77,7 @@ func (s *PGStore) RunGCBatch(ctx context.Context, cfg GCConfig) (GCReport, error
 		return report, fmt.Errorf("compute gc_watermark: %w", err)
 	}
 
-	if err := s.purgeExpiredRowsTx(ctx, now, maxRows, &report); err != nil {
+	if err := s.purgeExpiredRowsTx(ctx, now, maxRows, driftRetentionDays, &report); err != nil {
 		return report, err
 	}
 	if err := s.rotateOutboxPartitions(ctx, now, retentionDays, &report); err != nil {
@@ -79,7 +86,7 @@ func (s *PGStore) RunGCBatch(ctx context.Context, cfg GCConfig) (GCReport, error
 	return report, nil
 }
 
-func (s *PGStore) purgeExpiredRowsTx(ctx context.Context, now time.Time, maxRows int, report *GCReport) error {
+func (s *PGStore) purgeExpiredRowsTx(ctx context.Context, now time.Time, maxRows, driftRetentionDays int, report *GCReport) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin gc purge tx: %w", err)
@@ -124,6 +131,20 @@ func (s *PGStore) purgeExpiredRowsTx(ctx context.Context, now time.Time, maxRows
 		deleted := tag.RowsAffected()
 		report.PurgedSlotRows += deleted
 		remaining -= deleted
+	}
+	if remaining > 0 {
+		driftCutoff := now.AddDate(0, 0, -driftRetentionDays)
+		tag, err := tx.Exec(ctx, `
+			DELETE FROM drift_records
+			WHERE ctid IN (
+				SELECT ctid FROM drift_records
+				WHERE status = 'resolved' AND last_observed_at < $1
+				LIMIT $2
+			)`, driftCutoff, remaining)
+		if err != nil {
+			return fmt.Errorf("purge resolved drift_records: %w", err)
+		}
+		report.PurgedResolvedDrift = tag.RowsAffected()
 	}
 	return tx.Commit(ctx)
 }

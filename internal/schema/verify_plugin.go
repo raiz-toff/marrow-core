@@ -80,6 +80,7 @@ type VerifiedPlugin struct {
 
 type pluginManifestDoc struct {
 	APIVersion      string            `yaml:"api_version"`
+	Signature       *signatureSpec    `yaml:"signature,omitempty"`
 	UIExtensions    []uiExtensionSpec `yaml:"ui_extensions"`
 	uiExtensionSpec `yaml:",inline"`
 }
@@ -150,6 +151,9 @@ func LoadVerifiedPlugin(target string) ([]VerifiedPlugin, LintReport, error) {
 			p, eDiags := verifyUIExtension(root, fmt.Sprintf("%s:ui_extensions[%d]", label, i), &exts[i])
 			plugins = append(plugins, p)
 			diags = append(diags, eDiags...)
+		}
+		if doc.Signature != nil {
+			diags = append(diags, verifyOptionalSignature(label, raw, doc.Signature, LintOptions{}, "PLUGIN")...)
 		}
 	}
 	sort.Slice(diags, func(i, j int) bool {
