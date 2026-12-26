@@ -1,0 +1,14 @@
+ui_extensions:
+  - id: org/net-telemetry-card
+    version: 0.1.0
+    sdk_protocol_range: "^1.0"
+    entrypoint:
+      tier: declarative_worker
+      asset_bundle: "ui"
+      bundle_digest: "sha256:14f1fdb250326192a9a4743cf46178a8dcd9983683e44908ac20b64b16d54bf2"
+      index: "index.js"
+      csp: "default-src 'none'; script-src 'self'; connect-src 'none'; worker-src 'none'"
+    slots:
+      - { slot_id: "entity.summary_card", target_kinds: ["net.core.Device"], label: "Fabric Telemetry Card" }
+    requested_capabilities: { operations: ["read_entities"], schema_kinds: ["net.core.Device"], planes: ["intended"], clipboard_write: false }
+    network_policy: { connect_allowlist: [] }

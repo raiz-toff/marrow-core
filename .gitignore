@@ -46,8 +46,8 @@ paseto-keys.json
 cursor-keys.json
 credentials.json
 
-# Local runtime workspaces and database dumps
-/workspace/
+# Local runtime auth configs and database dumps (reference workspace packs/plugins stay tracked)
+/workspace/auth/
 /.marrow/
 /tmp/
 *.dump

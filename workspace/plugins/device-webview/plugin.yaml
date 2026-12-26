@@ -1,0 +1,15 @@
+ui_extensions:
+  - id: org/device-webview
+    version: 0.1.0
+    sdk_protocol_range: "^1.0"
+    entrypoint:
+      tier: webview_iframe
+      profile: profile_2
+      asset_bundle: "ui"
+      bundle_digest: "sha256:acd78795f910a6c71feee50b07dc03298b0dfd2e033dd3de9d801e41e4383863"
+      index: "index.html"
+      sandbox: "allow-scripts"
+    slots:
+      - { slot_id: "entity.tab", target_kinds: ["net.core.Device"], label: "Device Inspector", layout: { min_height_px: 200, max_height_px: 800, resizable: true } }
+    requested_capabilities: { operations: ["read_entities"], schema_kinds: ["net.core.Device"], planes: ["intended"], clipboard_write: false, wasm: false }
+    network_policy: { connect_allowlist: [] }

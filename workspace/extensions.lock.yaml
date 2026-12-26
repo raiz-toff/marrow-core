@@ -1,0 +1,40 @@
+api_version: marrow.lock/v1
+bundle_id: bndl_9a202aef7e0ae40f
+extensions:
+    - id: net.bgp
+      kind: pack
+      version: 0.1.0
+      execution_tier: declarative
+      bundle_digest: sha256:1947a39f7311e2fa537d659e7a456d292bf17f7f5290cc443a307f301ab4add1
+    - id: net.core
+      kind: pack
+      version: 2.0.0
+      execution_tier: declarative
+      bundle_digest: sha256:e1a7ee1927d559baec00d30a541a93bd2ba68ce77d4380e7b1bd2e524c7e5281
+    - id: org/device-webview
+      kind: plugin
+      version: 0.1.0
+      execution_tier: webview_iframe
+      profile: profile_2
+      bundle_digest: sha256:acd78795f910a6c71feee50b07dc03298b0dfd2e033dd3de9d801e41e4383863
+      requested_capabilities:
+        operations:
+            - read_entities
+        schema_kinds:
+            - net.core.Device
+        planes:
+            - intended
+        clipboard_write: false
+    - id: org/net-telemetry-card
+      kind: plugin
+      version: 0.1.0
+      execution_tier: declarative_worker
+      bundle_digest: sha256:14f1fdb250326192a9a4743cf46178a8dcd9983683e44908ac20b64b16d54bf2
+      requested_capabilities:
+        operations:
+            - read_entities
+        schema_kinds:
+            - net.core.Device
+        planes:
+            - intended
+        clipboard_write: false

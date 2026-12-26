@@ -1,0 +1,6 @@
+kinds:
+  net.core.Device:
+    list_columns: [hostname, role, admin_state, os_version, oper_status]
+    default_plugin: "org/device-webview"
+  net.core.Endpoint:
+    list_columns: [name, admin_state, mtu, oper_status]
